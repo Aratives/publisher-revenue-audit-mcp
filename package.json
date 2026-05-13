@@ -1,0 +1,74 @@
+{
+  "name": "publisher-revenue-audit-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for directional public publisher revenue-readiness screening.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "publisher-revenue-audit-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.d.ts",
+    "!dist/**/*.test.js",
+    "!dist/**/*.test.js.map",
+    "docs",
+    "scripts",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node dist/test-runner.test.js",
+    "prepare": "npm run build",
+    "prepack": "npm run build",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs",
+    "inspect": "npx @modelcontextprotocol/inspector node dist/index.js"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "publisher",
+    "adtech",
+    "ads-txt",
+    "viewability",
+    "revenue-audit"
+  ],
+  "author": "Sulvo",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aratives/publisher-revenue-audit-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Aratives/publisher-revenue-audit-mcp/issues"
+  },
+  "homepage": "https://github.com/Aratives/publisher-revenue-audit-mcp#readme",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "playwright": "^1.60.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

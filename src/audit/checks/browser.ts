@@ -1,0 +1,395 @@
+import { writeArtifact } from "../artifacts.js";
+import { fetchPublicResource } from "../http.js";
+import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
+
+export interface BrowserDiagnosticsOptions {
+  domain: string;
+  includeScreenshots?: boolean;
+  artifactsDir?: string;
+  timeoutMs?: number;
+}
+
+export interface BrowserDiagnosticsResult {
+  findings: RevenueAuditFinding[];
+  checks: CheckRun[];
+  artifacts: RevenueAuditArtifact[];
+}
+
+interface RenderedSignals {
+  url: string;
+  title: string;
+  slotCount: number;
+  visibleSlotCount: number;
+  collapsedSlotCount: number;
+  aboveFoldSlotCount: number;
+  stickySlotCount: number;
+  cmpApiDetected: boolean;
+  gptSlotCount: number;
+  unloadSignalCount: number;
+}
+
+const DEFAULT_BROWSER_TIMEOUT_MS = Number(process.env.AUDIT_BROWSER_TIMEOUT_MS || 30000);
+
+export async function runBrowserDiagnostics(
+  homepageUrl: string,
+  options: BrowserDiagnosticsOptions,
+): Promise<BrowserDiagnosticsResult> {
+  const findings: RevenueAuditFinding[] = [];
+  const checks: CheckRun[] = [];
+  const artifacts: RevenueAuditArtifact[] = [];
+  const timeoutMs = options.timeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
+
+  let browser: Awaited<ReturnType<(typeof import("playwright"))["chromium"]["launch"]>> | undefined;
+
+  try {
+    const { chromium } = await import("playwright");
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({
+      viewport: { width: 1365, height: 768 },
+      userAgent: "publisher-public-revenue-screen-mcp/0.1 live-browser-diagnostics",
+    });
+    const page = await context.newPage();
+    const blockedHosts = new Set<string>();
+    const adRequests = new Set<string>();
+    const failedAdRequests: string[] = [];
+    const failingAdResponses: string[] = [];
+    const consoleErrors: string[] = [];
+
+    await page.route("**/*", async (route) => {
+      const requestUrl = route.request().url();
+      const method = route.request().method().toUpperCase();
+      if (!["GET", "HEAD"].includes(method)) {
+        blockedHosts.add("non-get-request");
+        await route.abort();
+        return;
+      }
+      if (/^(data|blob|about|chrome|devtools):/i.test(requestUrl)) {
+        await route.continue();
+        return;
+      }
+      try {
+        const resource = await fetchPublicResource(requestUrl, {
+          timeoutMs,
+          maxBytes: 1_500_000,
+          maxRedirects: 3,
+          userAgent: "publisher-public-revenue-screen-mcp/0.1 browser-safe-resource-fetch",
+        });
+        await route.fulfill({
+          status: resource.status,
+          headers: resource.headers,
+          body: Buffer.from(resource.body),
+        });
+      } catch {
+        try {
+          blockedHosts.add(new URL(requestUrl).hostname);
+        } catch {
+          blockedHosts.add("invalid-url");
+        }
+        await route.abort();
+      }
+    });
+
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(clip(message.text()));
+    });
+    page.on("request", (request) => {
+      if (isAdLikeUrl(request.url())) adRequests.add(clipUrl(request.url()));
+    });
+    page.on("requestfailed", (request) => {
+      if (isAdLikeUrl(request.url())) failedAdRequests.push(clipUrl(request.url()));
+    });
+    page.on("response", (response) => {
+      if (isAdLikeUrl(response.url()) && response.status() >= 400) {
+        failingAdResponses.push(`${response.status()} ${clipUrl(response.url())}`);
+      }
+    });
+
+    const response = await page.goto(homepageUrl, {
+      waitUntil: "networkidle",
+      timeout: timeoutMs,
+    });
+    const finalStatus = response?.status() ?? 0;
+    checks.push({
+      name: "live browser render",
+      status: finalStatus >= 200 && finalStatus < 400 ? "pass" : "warn",
+      evidence: `Rendered ${page.url()} with HTTP ${finalStatus || "unknown"}.`,
+    });
+
+    const rendered = await page.evaluate<RenderedSignals>(() => {
+      const selectors = [
+        '[id^="div-gpt-ad"]',
+        '[id*="ad-"]',
+        '[id*="_ad"]',
+        '[class^="ad-"]',
+        '[class*=" ad-"]',
+        '[class*="_ad"]',
+        "ins.adsbygoogle",
+        "[data-ad-slot]",
+        "[data-google-query-id]",
+      ];
+      const seen = new Set<Element>();
+      for (const selector of selectors) {
+        for (const node of Array.from(document.querySelectorAll(selector))) seen.add(node);
+      }
+      const nodes = Array.from(seen).slice(0, 100);
+      const viewportHeight = window.innerHeight || 768;
+      const slotSummaries = nodes.map((node) => {
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
+        const visible =
+          rect.width >= 1 &&
+          rect.height >= 1 &&
+          style.display !== "none" &&
+          style.visibility !== "hidden" &&
+          style.opacity !== "0";
+        return {
+          visible,
+          collapsed: rect.width < 2 || rect.height < 2 || style.display === "none",
+          aboveFold: rect.top < viewportHeight,
+          sticky: style.position === "fixed" || style.position === "sticky",
+        };
+      });
+      const w = window as unknown as {
+        __tcfapi?: unknown;
+        __uspapi?: unknown;
+        __gpp?: unknown;
+        googletag?: { pubads?: () => { getSlots?: () => unknown[] } };
+      };
+      let gptSlotCount = 0;
+      try {
+        gptSlotCount = w.googletag?.pubads?.().getSlots?.().length ?? 0;
+      } catch {
+        gptSlotCount = 0;
+      }
+
+      const unloadAttributeCount = document.querySelectorAll("[onunload], [onbeforeunload]").length;
+      const unloadSignalCount =
+        unloadAttributeCount +
+        (typeof window.onunload === "function" ? 1 : 0) +
+        (typeof window.onbeforeunload === "function" ? 1 : 0);
+
+      return {
+        url: window.location.href,
+        title: document.title || "",
+        slotCount: nodes.length,
+        visibleSlotCount: slotSummaries.filter((slot) => slot.visible).length,
+        collapsedSlotCount: slotSummaries.filter((slot) => slot.collapsed).length,
+        aboveFoldSlotCount: slotSummaries.filter((slot) => slot.aboveFold).length,
+        stickySlotCount: slotSummaries.filter((slot) => slot.sticky).length,
+        cmpApiDetected: Boolean(w.__tcfapi || w.__uspapi || w.__gpp),
+        gptSlotCount,
+        unloadSignalCount,
+      };
+    });
+
+    findings.push(renderedSlotFinding(rendered));
+    findings.push(adRequestFinding(adRequests.size, failedAdRequests, failingAdResponses));
+    findings.push(consoleFinding(consoleErrors));
+    findings.push(cmpRuntimeFinding(rendered.cmpApiDetected));
+    findings.push(bfcacheFinding(rendered.unloadSignalCount));
+
+    checks.push({
+      name: "rendered ad slot inventory",
+      status: rendered.slotCount > 0 || rendered.gptSlotCount > 0 ? "info" : "manual_review",
+      evidence: `${rendered.slotCount} ad-like DOM node(s), ${rendered.gptSlotCount} GPT runtime slot(s), ${rendered.visibleSlotCount} visible slot(s), ${rendered.collapsedSlotCount} collapsed slot(s).`,
+    });
+    checks.push({
+      name: "live ad request sample",
+      status: adRequests.size > 0 ? "info" : "manual_review",
+      evidence: `${adRequests.size} ad-like request URL(s), ${failedAdRequests.length} failed request(s), ${failingAdResponses.length} HTTP error response(s).`,
+    });
+    checks.push({
+      name: "browser console sample",
+      status: consoleErrors.length > 0 ? "warn" : "pass",
+      evidence:
+        consoleErrors.length > 0
+          ? `${consoleErrors.length} console error(s), first: ${consoleErrors[0]}`
+          : "No console errors were observed during the browser sample.",
+    });
+    checks.push({
+      name: "browser SSRF guard",
+      status: blockedHosts.size > 0 ? "warn" : "pass",
+      evidence:
+        blockedHosts.size > 0
+          ? `Blocked private/local or invalid browser request host(s): ${Array.from(blockedHosts).slice(0, 8).join(", ")}.`
+          : "No private/local browser request hosts were blocked.",
+    });
+
+    if (options.includeScreenshots) {
+      try {
+        const screenshot = await page.screenshot({ fullPage: true, type: "png" });
+        artifacts.push(
+          await writeArtifact({
+            artifactsDir: options.artifactsDir,
+            domain: options.domain,
+            name: "homepage-browser-render",
+            extension: "png",
+            mimeType: "image/png",
+            description: "Full-page homepage render captured during live browser diagnostics.",
+            type: "screenshot",
+            body: screenshot,
+          }),
+        );
+      } catch (error) {
+        checks.push({
+          name: "browser screenshot artifact",
+          status: "manual_review",
+          evidence: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    await context.close();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    findings.push({
+      status: "manual_review",
+      title: "Live browser diagnostics unavailable",
+      evidence: safeBrowserError(message),
+      impact: "Static HTML can miss dynamically injected ads, consent sequencing, lazy-loaded slots, and runtime request failures.",
+      recommendation: "Install Chromium with `npx playwright install chromium` and rerun with enableBrowser=true.",
+      confidence: "high",
+    });
+    checks.push({
+      name: "live browser diagnostics",
+      status: "manual_review",
+      evidence: safeBrowserError(message),
+    });
+  } finally {
+    await browser?.close().catch(() => undefined);
+  }
+
+  return { findings, checks, artifacts };
+}
+
+function renderedSlotFinding(rendered: RenderedSignals): RevenueAuditFinding {
+  if (rendered.slotCount === 0 && rendered.gptSlotCount === 0) {
+    return {
+      status: "manual_review",
+      title: "Rendered ad slot inventory",
+      evidence: "No ad-like DOM nodes or GPT runtime slots were observed in the live browser sample.",
+      impact: "A page with no rendered inventory may be under-monetized, blocked by consent, or relying on late injection outside the sample window.",
+      recommendation: "Validate article templates, consent state, lazy-load thresholds, and ad-server slot reporting.",
+      confidence: "medium",
+    };
+  }
+
+  const collapseRate = rendered.slotCount > 0 ? rendered.collapsedSlotCount / rendered.slotCount : 0;
+  return {
+    status: collapseRate > 0.35 ? "warn" : "info",
+    title: "Rendered ad slot inventory",
+    evidence: `${rendered.slotCount} ad-like DOM node(s), ${rendered.gptSlotCount} GPT runtime slot(s), ${rendered.visibleSlotCount} visible, ${rendered.aboveFoldSlotCount} above-fold, ${rendered.stickySlotCount} sticky/fixed, ${rendered.collapsedSlotCount} collapsed.`,
+    impact:
+      collapseRate > 0.35
+        ? "A high collapsed-slot share can indicate fill, lazy-load, sizing, or wrapper timing problems that reduce monetizable opportunities."
+        : "Rendered slot inventory was visible enough to support deeper slot-family validation.",
+    recommendation: "Compare rendered slot counts and families with GAM impressions, fill, Active View, and revenue per session by template.",
+    confidence: "medium",
+  };
+}
+
+function adRequestFinding(
+  adRequestCount: number,
+  failedAdRequests: string[],
+  failingAdResponses: string[],
+): RevenueAuditFinding {
+  if (adRequestCount === 0) {
+    return {
+      status: "manual_review",
+      title: "Live ad request sample",
+      evidence: "No common ad-network request URLs were observed during the live browser sample.",
+      impact: "No visible demand calls can point to consent gating, script blocking, tag-manager delay, or a non-ad-supported template.",
+      recommendation: "Run a first-party browser test by geography/device and compare request timing with ad-server reporting.",
+      confidence: "medium",
+    };
+  }
+
+  const failureCount = failedAdRequests.length + failingAdResponses.length;
+  return {
+    status: failureCount > 0 ? "warn" : "info",
+    title: "Live ad request sample",
+    evidence: `${adRequestCount} ad-like request URL(s) observed. ${failureCount} request failure or HTTP error signal(s).`,
+    impact:
+      failureCount > 0
+        ? "Failed monetization requests can reduce fill, measurement quality, or bidder participation."
+        : "The browser sample observed monetization calls without obvious request-level failures.",
+    recommendation: "Inspect blocked/erroring requests by bidder, consent mode, and device before changing template layout.",
+    confidence: "medium",
+  };
+}
+
+function consoleFinding(consoleErrors: string[]): RevenueAuditFinding {
+  if (consoleErrors.length === 0) {
+    return {
+      status: "pass",
+      title: "Live browser console errors",
+      evidence: "No console errors were observed during the browser sample.",
+      impact: "No obvious runtime JavaScript failure signal was observed.",
+      recommendation: "Continue monitoring console/network health on high-traffic templates after deploys.",
+      confidence: "medium",
+    };
+  }
+  return {
+    status: "warn",
+    title: "Live browser console errors",
+    evidence: `${consoleErrors.length} error(s), first: ${consoleErrors[0]}`,
+    impact: "Runtime JavaScript errors can interrupt consent, header bidding, ad rendering, analytics, or lazy loading.",
+    recommendation: "Triage console errors that occur before consent and ad request sequencing completes.",
+    confidence: "medium",
+  };
+}
+
+function cmpRuntimeFinding(cmpApiDetected: boolean): RevenueAuditFinding {
+  return {
+    status: cmpApiDetected ? "pass" : "manual_review",
+    title: "Runtime consent APIs",
+    evidence: cmpApiDetected
+      ? "A TCF, USP, or GPP API was present in the rendered browser context."
+      : "No TCF, USP, or GPP API was present in the rendered browser context.",
+    impact: cmpApiDetected
+      ? "Runtime consent infrastructure was visible in the sampled browser state."
+      : "Regulated traffic may lose addressability or create compliance risk if consent APIs are unavailable before auctions.",
+    recommendation: "Validate true first-visit behavior in regulated geographies and confirm ad requests carry the expected privacy strings.",
+    confidence: "medium",
+  };
+}
+
+function bfcacheFinding(unloadSignalCount: number): RevenueAuditFinding {
+  return {
+    status: unloadSignalCount > 0 ? "warn" : "info",
+    title: "bfcache eligibility signals",
+    evidence:
+      unloadSignalCount > 0
+        ? `${unloadSignalCount} unload or beforeunload signal(s) were visible in the rendered page.`
+        : "No unload or beforeunload handler signal was visible in the rendered page.",
+    impact:
+      unloadSignalCount > 0
+        ? "Unload handlers can make pages ineligible for bfcache, slowing back/forward navigation and reducing session depth."
+        : "No obvious bfcache-blocking unload signal was observed.",
+    recommendation: "Use Chrome DevTools or PageSpeed bfcache diagnostics to confirm eligibility across article templates.",
+    confidence: "low",
+  };
+}
+
+function isAdLikeUrl(url: string): boolean {
+  return /doubleclick|googlesyndication|googleadservices|adservice|adsystem|prebid|rubicon|openx|pubmatic|indexexchange|casalemedia|lijit|sovrn|adnxs|criteo|taboola|outbrain|amazon-adsystem/i.test(
+    url,
+  );
+}
+
+function clipUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    return `${url.hostname}${url.pathname}`.slice(0, 180);
+  } catch {
+    return clip(value);
+  }
+}
+
+function clip(value: string): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, 220);
+}
+
+function safeBrowserError(value: string): string {
+  return clip(value).replace(/[A-Z]:\\[^ ]+/gi, "[local path]");
+}

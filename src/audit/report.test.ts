@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { buildMarkdownReport } from "./report.js";
+import type { RevenueAuditReport } from "./types.js";
+
+test("buildMarkdownReport renders readable sections instead of dense matrices", () => {
+  const report: Omit<RevenueAuditReport, "markdown"> = {
+    domain: "example.com",
+    generatedAt: "2026-05-12T00:00:00.000Z",
+    status: "completed",
+    summary: "Audit summary.",
+    findings: [
+      {
+        status: "warn",
+        title: "Rendered ad slot inventory",
+        evidence: "10 slots, 4 collapsed.",
+        impact: "Collapsed slots can reduce monetizable opportunities.",
+        recommendation: "Validate rendered slots against GAM.",
+        confidence: "medium",
+      },
+    ],
+    revenueImpactMatrix: [
+      {
+        priority: "P1",
+        issue: "Rendered ad slot inventory",
+        impact: "Collapsed slots can reduce monetizable opportunities.",
+        confidence: "medium",
+        effort: "medium",
+        owner: "Engineering + Ad Ops",
+        validateWith: "Rendered browser diagnostics and GAM.",
+      },
+    ],
+    checksRun: [
+      {
+        name: "rendered ad slot inventory",
+        status: "warn",
+        evidence: "10 slots, 4 collapsed.",
+      },
+    ],
+    artifacts: [
+      {
+        type: "screenshot",
+        name: "homepage-browser-render",
+        relativePath: "audit-artifacts/example.com/homepage-browser-render.png",
+        mimeType: "image/png",
+        description: "Full-page homepage render.",
+      },
+    ],
+    limitations: ["Public samples are directional."],
+  };
+
+  const markdown = buildMarkdownReport(report);
+  assert.match(markdown, /# Publisher Public Revenue Screen: example\.com/);
+  assert.match(markdown, /## Status Legend/);
+  assert.match(markdown, /## What To Do First/);
+  assert.match(markdown, /## Revenue Impact Matrix/);
+  assert.match(markdown, /### 1\. P1: Rendered ad slot inventory/);
+  assert.match(markdown, /Evidence to collect:/);
+  assert.match(markdown, /## Artifacts/);
+  assert.match(markdown, /audit-artifacts\/example\.com\/homepage-browser-render\.png/);
+  assert.doesNotMatch(markdown, /\| Priority \| Issue \| Impact \|/);
+});

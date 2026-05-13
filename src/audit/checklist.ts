@@ -1,0 +1,25 @@
+export function getAuditChecklist(): string {
+  return [
+    "# Publisher Public Revenue Screen Checklist",
+    "",
+    "Use this public evidence screen for publisher sites where only public web evidence and optional caller-supplied metrics are available.",
+    "",
+    "Core checks:",
+    "- Public server-side warning/error output",
+    "- GPT, AdSense, Prebid, Amazon APS/TAM, and other visible demand signals",
+    "- Consent and privacy signals",
+    "- Refresh and ad UX risk",
+    "- ads.txt accessibility and structural hygiene",
+    "- Supply-chain transparency signals",
+    "- Core Web Vitals and bfcache readiness",
+    "- Rendered ad-like slot inventory, collapsed slots, and request signals",
+    "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
+    "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",
+    "",
+    "Interpretation notes:",
+    "- This screen does not prove revenue loss, revenue lift, fill, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
+    "- Live browser samples are directional and should be validated against ad-server, consent, browser, and analytics evidence.",
+    "- Keyword-only policy matches require manual review before being treated as confirmed violations.",
+    "- Consent behavior must be tested in the relevant geography and first-visit state before drawing compliance conclusions.",
+  ].join("\n");
+}
