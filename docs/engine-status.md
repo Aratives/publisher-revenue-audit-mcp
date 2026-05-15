@@ -24,7 +24,7 @@
   - caller-supplied revenue metrics
 - Markdown report assembly using readable Revenue Impact Matrix sections instead of wide tables.
 - Configurable collection concurrency limits.
-- Optional Playwright browser diagnostics for rendered ad-like slot inventory, ad-like network requests, console errors, runtime consent APIs, bfcache signals, and browser SSRF blocking through the guarded Node fetch path.
+- Optional Playwright browser diagnostics for rendered ad-like slot inventory, provider-aware ad-like network request errors, ad-related console errors, selected provider privacy-review signals, runtime consent APIs, bfcache signals, and browser SSRF blocking through the guarded Node fetch path.
 - Optional screenshot artifacts with relative artifact paths only.
 - Optional public PageSpeed/Core Web Vitals diagnostics, including performance score, field metric summary when available, and PageSpeed bfcache audit signals.
 - Compiled stdio smoke test for MCP tool listing and calls.

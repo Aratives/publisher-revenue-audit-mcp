@@ -12,7 +12,7 @@ export function getAuditChecklist(): string {
     "- ads.txt accessibility and structural hygiene",
     "- Supply-chain transparency signals",
     "- Core Web Vitals and bfcache readiness",
-    "- Rendered ad-like slot inventory, collapsed slots, and request signals",
+    "- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals",
     "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
     "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",
     "",

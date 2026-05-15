@@ -30,7 +30,9 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     "Commercial impact should be validated against the publisher's ad server, analytics, consent tooling, and direct browser testing before decisions.",
   ];
   if (!input.options?.enableBrowser) {
-    limitations.push("Live browser diagnostics were not run. Set enableBrowser=true to sample rendered slots, ad requests, console errors, and bfcache signals.");
+    limitations.push(
+      "Live browser diagnostics were not run. Set enableBrowser=true to sample rendered slots, ad requests, provider-aware console/request errors, selected provider privacy-review signals, and bfcache signals.",
+    );
   }
   if (!input.options?.enablePageSpeed) {
     limitations.push("PageSpeed/Core Web Vitals diagnostics were not run. Set enablePageSpeed=true to request public PageSpeed data.");
@@ -266,7 +268,7 @@ function findingRank(finding: RevenueAuditFinding): number {
   };
   let materiality = 30;
   if (/gpt|mixed-content|server-side|ads\.txt not accessible|ad request/.test(title)) materiality = 0;
-  else if (/consent|policy|legal|transparency/.test(title)) materiality = 5;
+  else if (/consent|privacy|vendor|policy|legal|transparency/.test(title)) materiality = 5;
   else if (/rendered ad slot|density|fill|viewability|revenue-driver/.test(title)) materiality = 10;
   else if (/pagespeed|core web vitals|bfcache|console|prebid|refresh/.test(title)) materiality = 15;
   const confidenceRank = { high: 0, medium: 1, low: 2 }[finding.confidence];
@@ -303,15 +305,17 @@ function impactRowForFinding(finding: RevenueAuditFinding): RevenueImpactMatrixI
       validateWith: "Active seller IDs from GAM/wrapper/SSPs, ads.txt, sellers.json, schain, and deal eligibility.",
     };
   }
-  if (title.includes("consent")) {
+  if (title.includes("consent") || title.includes("privacy") || title.includes("vendor")) {
     return {
       priority: "P1",
-      issue: "Consent and auction sequencing",
+      issue: title.includes("provider") ? finding.title : "Consent and auction sequencing",
       impact: finding.impact,
       confidence: finding.confidence,
       effort: "medium",
       owner: "Ad Ops + Privacy",
-      validateWith: "EU/UK first-visit test, CMP event timing, TCF/GPP values, and personalized/non-personalized ad requests.",
+      validateWith: title.includes("provider")
+        ? "CMP/vendor list, ad-stack partner configuration, consent gating, contract/vendor review status, and recent public risk context."
+        : "EU/UK first-visit test, CMP event timing, TCF/GPP values, and personalized/non-personalized ad requests.",
     };
   }
   if (title.includes("gpt") || title.includes("mixed-content") || title.includes("server-side")) {

@@ -32,7 +32,9 @@ const auditInputSchema = {
         .boolean()
         .default(false)
         .optional()
-        .describe("When true, run optional Playwright diagnostics for rendered slots, network requests, console errors, and bfcache signals."),
+        .describe(
+          "When true, run optional Playwright diagnostics for rendered slots, provider-aware network/console errors, selected provider privacy-review signals, and bfcache signals.",
+        ),
       includeScreenshots: z
         .boolean()
         .default(false)

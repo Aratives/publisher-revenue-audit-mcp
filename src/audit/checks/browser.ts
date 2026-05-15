@@ -28,6 +28,17 @@ interface RenderedSignals {
   unloadSignalCount: number;
 }
 
+interface BrowserAdSignal {
+  provider: string;
+  category: string;
+}
+
+interface ProviderReviewSignal {
+  provider: string;
+  reason: string;
+  action: string;
+}
+
 const DEFAULT_BROWSER_TIMEOUT_MS = Number(process.env.AUDIT_BROWSER_TIMEOUT_MS || 30000);
 
 export async function runBrowserDiagnostics(
@@ -51,9 +62,10 @@ export async function runBrowserDiagnostics(
     const page = await context.newPage();
     const blockedHosts = new Set<string>();
     const adRequests = new Set<string>();
-    const failedAdRequests: string[] = [];
-    const failingAdResponses: string[] = [];
-    const consoleErrors: string[] = [];
+    const observedRequestUrls = new Set<string>();
+    const failedAdRequests: BrowserAdSignal[] = [];
+    const failingAdResponses: BrowserAdSignal[] = [];
+    const consoleErrors: BrowserAdSignal[] = [];
 
     await page.route("**/*", async (route) => {
       const requestUrl = route.request().url();
@@ -90,17 +102,31 @@ export async function runBrowserDiagnostics(
     });
 
     page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(clip(message.text()));
+      if (message.type() === "error" && isAdRelatedConsoleMessage(message.text())) {
+        consoleErrors.push({
+          provider: identifyAdProvider(message.text()),
+          category: classifyBrowserSignal(message.text()),
+        });
+      }
     });
     page.on("request", (request) => {
+      observedRequestUrls.add(request.url());
       if (isAdLikeUrl(request.url())) adRequests.add(clipUrl(request.url()));
     });
     page.on("requestfailed", (request) => {
-      if (isAdLikeUrl(request.url())) failedAdRequests.push(clipUrl(request.url()));
+      if (isAdLikeUrl(request.url())) {
+        failedAdRequests.push({
+          provider: identifyAdProvider(request.url()),
+          category: classifyBrowserSignal(request.failure()?.errorText || "failed request"),
+        });
+      }
     });
     page.on("response", (response) => {
       if (isAdLikeUrl(response.url()) && response.status() >= 400) {
-        failingAdResponses.push(`${response.status()} ${clipUrl(response.url())}`);
+        failingAdResponses.push({
+          provider: identifyAdProvider(response.url()),
+          category: `HTTP ${response.status()}`,
+        });
       }
     });
 
@@ -185,6 +211,8 @@ export async function runBrowserDiagnostics(
     findings.push(renderedSlotFinding(rendered));
     findings.push(adRequestFinding(adRequests.size, failedAdRequests, failingAdResponses));
     findings.push(consoleFinding(consoleErrors));
+    const providerReviewSignals = collectProviderReviewSignals([...observedRequestUrls]);
+    findings.push(...providerReviewSignals.map(providerPrivacyReviewFinding));
     findings.push(cmpRuntimeFinding(rendered.cmpApiDetected));
     findings.push(bfcacheFinding(rendered.unloadSignalCount));
 
@@ -196,15 +224,23 @@ export async function runBrowserDiagnostics(
     checks.push({
       name: "live ad request sample",
       status: adRequests.size > 0 ? "info" : "manual_review",
-      evidence: `${adRequests.size} ad-like request URL(s), ${failedAdRequests.length} failed request(s), ${failingAdResponses.length} HTTP error response(s).`,
+      evidence: `${adRequests.size} ad-like request URL(s), ${failedAdRequests.length} failed request(s), ${failingAdResponses.length} HTTP error response(s).${providerSummaryFromUrls([...adRequests])}`,
     });
     checks.push({
       name: "browser console sample",
       status: consoleErrors.length > 0 ? "warn" : "pass",
       evidence:
         consoleErrors.length > 0
-          ? `${consoleErrors.length} console error(s), first: ${consoleErrors[0]}`
+          ? `${consoleErrors.length} ad-related console error signal(s).${providerSummaryFromSignals(consoleErrors)}`
           : "No console errors were observed during the browser sample.",
+    });
+    checks.push({
+      name: "ad provider privacy review signals",
+      status: providerReviewSignals.length > 0 ? "manual_review" : "pass",
+      evidence:
+        providerReviewSignals.length > 0
+          ? providerReviewSignals.map((signal) => `${signal.provider}: ${signal.action}`).join(" ")
+          : "No watched ad-provider privacy review signals were observed during the browser sample.",
     });
     checks.push({
       name: "browser SSRF guard",
@@ -290,8 +326,8 @@ function renderedSlotFinding(rendered: RenderedSignals): RevenueAuditFinding {
 
 function adRequestFinding(
   adRequestCount: number,
-  failedAdRequests: string[],
-  failingAdResponses: string[],
+  failedAdRequests: BrowserAdSignal[],
+  failingAdResponses: BrowserAdSignal[],
 ): RevenueAuditFinding {
   if (adRequestCount === 0) {
     return {
@@ -305,10 +341,11 @@ function adRequestFinding(
   }
 
   const failureCount = failedAdRequests.length + failingAdResponses.length;
+  const providerSummary = providerSummaryFromSignals([...failedAdRequests, ...failingAdResponses]);
   return {
     status: failureCount > 0 ? "warn" : "info",
     title: "Live ad request sample",
-    evidence: `${adRequestCount} ad-like request URL(s) observed. ${failureCount} request failure or HTTP error signal(s).`,
+    evidence: `${adRequestCount} ad-like request URL(s) observed. ${failureCount} request failure or HTTP error signal(s).${providerSummary}`,
     impact:
       failureCount > 0
         ? "Failed monetization requests can reduce fill, measurement quality, or bidder participation."
@@ -318,7 +355,7 @@ function adRequestFinding(
   };
 }
 
-function consoleFinding(consoleErrors: string[]): RevenueAuditFinding {
+function consoleFinding(consoleErrors: BrowserAdSignal[]): RevenueAuditFinding {
   if (consoleErrors.length === 0) {
     return {
       status: "pass",
@@ -332,9 +369,21 @@ function consoleFinding(consoleErrors: string[]): RevenueAuditFinding {
   return {
     status: "warn",
     title: "Live browser console errors",
-    evidence: `${consoleErrors.length} error(s), first: ${consoleErrors[0]}`,
+    evidence: `${consoleErrors.length} ad-related console error signal(s).${providerSummaryFromSignals(consoleErrors)}`,
     impact: "Runtime JavaScript errors can interrupt consent, header bidding, ad rendering, analytics, or lazy loading.",
     recommendation: "Triage console errors that occur before consent and ad request sequencing completes.",
+    confidence: "medium",
+  };
+}
+
+function providerPrivacyReviewFinding(signal: ProviderReviewSignal): RevenueAuditFinding {
+  return {
+    status: "manual_review",
+    title: `Ad provider privacy review: ${signal.provider}`,
+    evidence: `${signal.provider} was observed in rendered browser network activity. ${signal.reason}`,
+    impact:
+      "A provider can be technically active while still requiring privacy, consent, or vendor-governance confirmation before a publisher treats it as approved.",
+    recommendation: signal.action,
     confidence: "medium",
   };
 }
@@ -372,8 +421,11 @@ function bfcacheFinding(unloadSignalCount: number): RevenueAuditFinding {
 }
 
 function isAdLikeUrl(url: string): boolean {
-  return /doubleclick|googlesyndication|googleadservices|adservice|adsystem|prebid|rubicon|openx|pubmatic|indexexchange|casalemedia|lijit|sovrn|adnxs|criteo|taboola|outbrain|amazon-adsystem/i.test(
-    url,
+  return (
+    identifyAdProvider(url) !== "Unknown ad provider" ||
+    /doubleclick|googlesyndication|googleadservices|adservice|adsystem|prebid|rubicon|openx|pubmatic|indexexchange|casalemedia|lijit|sovrn|adnxs|criteo|taboola|outbrain|amazon-adsystem/i.test(
+      url,
+    )
   );
 }
 
@@ -392,4 +444,89 @@ function clip(value: string): string {
 
 function safeBrowserError(value: string): string {
   return clip(value).replace(/[A-Z]:\\[^ ]+/gi, "[local path]");
+}
+
+const AD_PROVIDER_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
+  { name: "Eskimi", pattern: /(?:^|\/\/|[.-])eskimi\.com|ttr-[a-z0-9-]+\.eskimi\.com/i },
+  { name: "Google Ad Manager", pattern: /securepubads\.g\.doubleclick\.net|googletag|gampad/i },
+  { name: "Google Ads / AdSense", pattern: /pagead2\.googlesyndication\.com|googleads\.g\.doubleclick\.net|adsbygoogle/i },
+  { name: "Prebid.js", pattern: /\/prebidjs(?:[/?#]|$)|\bprebid\b|pbjs/i },
+  { name: "Amazon Ads", pattern: /amazon-adsystem\.com|aps\.amazon|apstag/i },
+  { name: "Magnite / Rubicon", pattern: /rubiconproject\.com|magnite/i },
+  { name: "Index Exchange", pattern: /indexexchange\.com|casalemedia\.com/i },
+  { name: "OpenX", pattern: /openx\.net|openx/i },
+  { name: "PubMatic", pattern: /pubmatic\.com|pubmatic/i },
+  { name: "Criteo", pattern: /criteo\.com|criteo\.net|criteo/i },
+  { name: "Xandr / AppNexus", pattern: /adnxs\.com|appnexus/i },
+  { name: "OneTag", pattern: /onetag-sys\.com|onetag/i },
+  { name: "Sovrn", pattern: /sovrn\.com|lijit\.com|sovrn|lijit/i },
+  { name: "Taboola", pattern: /taboola\.com|taboola/i },
+  { name: "Outbrain", pattern: /outbrain\.com|outbrain/i },
+  { name: "Media.net", pattern: /media\.net|medianet/i },
+  { name: "Ezoic", pattern: /ezoic|ezojs\.com|ez-ad-unit/i },
+  { name: "Mediavine", pattern: /mediavine/i },
+  { name: "Raptive / AdThrive", pattern: /raptive|adthrive|cafemedia/i },
+  { name: "Playwire", pattern: /playwire|cdn\.playwire\.com|pw-ampad/i },
+  { name: "Freestar", pattern: /freestar|a\.pub\.network/i },
+  { name: "Snigel", pattern: /snigel|cdn\.snigelweb\.com/i },
+  { name: "Setupad", pattern: /setupad|stpd\.cloud/i },
+];
+
+const PROVIDER_REVIEW_SIGNALS: ProviderReviewSignal[] = [
+  {
+    provider: "Eskimi",
+    reason: "Recent public reporting has caused publishers to review whether this provider remains intentionally enabled.",
+    action: "Confirm Eskimi is intentionally enabled, consent-gated, and approved by the publisher privacy/vendor review process.",
+  },
+];
+
+function identifyAdProvider(...values: string[]): string {
+  const combined = values.filter(Boolean).join(" ");
+  for (const provider of AD_PROVIDER_PATTERNS) {
+    if (provider.pattern.test(combined)) return provider.name;
+  }
+  return "Unknown ad provider";
+}
+
+function isAdRelatedConsoleMessage(value: string): boolean {
+  return /googletag|gpt\.|\bgpt\b|prebid|pbjs|adsbygoogle|securepubads|gampad|googleads|ad.?slot|ad.?request|CORS|blocked|refused|net::ERR_|Failed to load resource/i.test(
+    value,
+  );
+}
+
+function classifyBrowserSignal(value: string): string {
+  if (/CORS|blocked|refused|net::ERR_|Failed to load resource|ORB/i.test(value)) return "blocked or failed ad resource";
+  if (/HTTP\s*5\d\d|\b5\d\d\b|timeout|ERR_TIMED_OUT/i.test(value)) return "provider HTTP or timeout error";
+  if (/TypeError|ReferenceError|Cannot read|undefined|is not a function|Uncaught/i.test(value)) return "ad-related JavaScript exception";
+  return "ad-serving browser signal";
+}
+
+function providerSummaryFromSignals(signals: BrowserAdSignal[]): string {
+  if (signals.length === 0) return "";
+  const counts = new Map<string, number>();
+  for (const signal of signals) {
+    const key = signal.provider === "Unknown ad provider" ? signal.category : `${signal.provider} ${signal.category}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const summary = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([label, count]) => `${label} (${count})`)
+    .join("; ");
+  return summary ? ` Provider/signals: ${summary}.` : "";
+}
+
+function providerSummaryFromUrls(urls: string[]): string {
+  const signals = urls
+    .map((url) => identifyAdProvider(url))
+    .filter((provider) => provider !== "Unknown ad provider")
+    .map((provider) => ({ provider, category: "request observed" }));
+  return providerSummaryFromSignals(signals);
+}
+
+function collectProviderReviewSignals(urls: string[]): ProviderReviewSignal[] {
+  return PROVIDER_REVIEW_SIGNALS.filter((signal) => {
+    const pattern = AD_PROVIDER_PATTERNS.find((provider) => provider.name === signal.provider)?.pattern;
+    return pattern ? urls.some((url) => pattern.test(url)) : false;
+  });
 }

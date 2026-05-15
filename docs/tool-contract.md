@@ -46,7 +46,7 @@ Runs a public, platform-neutral screen against a publisher website.
 - `options.format`: `markdown`, `json`, or `markdown_and_json`. Default: `markdown`.
 - `options.maxPages`: number of public pages to inspect, including the homepage and discovered same-domain content pages. Default: `2`, maximum: `5`.
 - `options.includeEvidence`: include public evidence snippets and source URLs. Default: `true`.
-- `options.enableBrowser`: run optional Playwright diagnostics for rendered ad slots, ad-like network requests, console errors, runtime consent APIs, and bfcache signals. Default: `false`.
+- `options.enableBrowser`: run optional Playwright diagnostics for rendered ad slots, provider-aware ad-like network request errors, ad-related console errors, selected provider privacy-review signals, runtime consent APIs, and bfcache signals. Default: `false`.
 - `options.includeScreenshots`: save a full-page PNG screenshot artifact when browser diagnostics run. Default: `false`.
 - `options.artifactsDir`: relative directory for optional artifacts. Default: `audit-artifacts`.
 - `options.enablePageSpeed`: request public PageSpeed/Core Web Vitals diagnostics. Default: `false`.
@@ -122,3 +122,4 @@ The public MCP must not:
 - Treat keyword-only policy matches as confirmed violations.
 - Guarantee revenue lift without ad-server and analytics validation.
 - Present public crawl signals as measured fill, measured IAB viewability, Better Ads status, policy compliance, or consent compliance.
+- Present selected provider privacy-review signals as accusations or automatic failures; they are prompts to confirm intentional enablement, consent gating, and vendor approval.
