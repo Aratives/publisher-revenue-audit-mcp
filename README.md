@@ -99,5 +99,5 @@ PageSpeed can run without an API key, but public quota is more reliable with `PA
 - No private data sources are used by default.
 - No customer/account data is required.
 - Public-domain inputs only; localhost, private networks, raw IPs, and internal hosts are rejected.
-- Browser diagnostics route HTTP(S) resources through the same public-network guard, summarize ad-provider error signals without raw DevTools dumps, and return only relative artifact paths.
+- Browser diagnostics route HTTP(S) resources through the same public-network guard, include customer-facing ad-provider error/privacy-review summaries, avoid raw DevTools dumps, and return only relative artifact paths.
 - Results are directional and should be validated against publisher-side systems before operational or commercial decisions.

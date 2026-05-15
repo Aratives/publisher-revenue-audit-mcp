@@ -222,7 +222,10 @@ export async function runBrowserDiagnostics(
       evidence: `${rendered.slotCount} ad-like DOM node(s), ${rendered.gptSlotCount} GPT runtime slot(s), ${rendered.visibleSlotCount} visible slot(s), ${rendered.collapsedSlotCount} collapsed slot(s).`,
     });
     checks.push({
-      name: "live ad request sample",
+      name:
+        failedAdRequests.length + failingAdResponses.length > 0
+          ? "live ad provider request errors"
+          : "live ad request sample",
       status: adRequests.size > 0 ? "info" : "manual_review",
       evidence: `${adRequests.size} ad-like request URL(s), ${failedAdRequests.length} failed request(s), ${failingAdResponses.length} HTTP error response(s).${providerSummaryFromUrls([...adRequests])}`,
     });
@@ -344,8 +347,11 @@ function adRequestFinding(
   const providerSummary = providerSummaryFromSignals([...failedAdRequests, ...failingAdResponses]);
   return {
     status: failureCount > 0 ? "warn" : "info",
-    title: "Live ad request sample",
-    evidence: `${adRequestCount} ad-like request URL(s) observed. ${failureCount} request failure or HTTP error signal(s).${providerSummary}`,
+    title: failureCount > 0 ? "Live ad provider request errors" : "Live ad request sample",
+    evidence:
+      failureCount > 0
+        ? `${adRequestCount} ad-like request URL(s) observed. ${failureCount} provider request failure or HTTP error signal(s).${providerSummary}`
+        : `${adRequestCount} ad-like request URL(s) observed. No provider request failure or HTTP error signals were observed.${providerSummary}`,
     impact:
       failureCount > 0
         ? "Failed monetization requests can reduce fill, measurement quality, or bidder participation."
