@@ -53,11 +53,11 @@ test("buildMarkdownReport renders readable sections instead of dense matrices", 
   const markdown = buildMarkdownReport(report);
   assert.match(markdown, /# Publisher Public Revenue Screen: example\.com/);
   assert.match(markdown, /## Status Legend/);
-  assert.match(markdown, /## What To Do First/);
+  assert.match(markdown, /## Critical Next Steps/);
   assert.match(markdown, /## Revenue Impact Matrix/);
   assert.match(markdown, /### 1\. P1: Rendered ad slot inventory/);
   assert.match(markdown, /Evidence to collect:/);
-  assert.match(markdown, /## Artifacts/);
+  assert.match(markdown, /## Generated Artifacts/);
   assert.match(markdown, /audit-artifacts\/example\.com\/homepage-browser-render\.png/);
   assert.doesNotMatch(markdown, /\| Priority \| Issue \| Impact \|/);
 });

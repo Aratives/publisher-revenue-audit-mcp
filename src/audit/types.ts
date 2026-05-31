@@ -22,6 +22,8 @@ export interface PublisherRevenueMetrics {
   fillRate?: number;
   averageCpm?: number;
   revenuePerSession?: number;
+  monthlyPageviews?: number;
+  monthlySessions?: number;
 }
 
 export type RevenueAuditFormat = "markdown" | "json" | "markdown_and_json";
@@ -36,6 +38,8 @@ export interface RevenueAuditOptions {
   enablePageSpeed?: boolean;
   pageSpeedStrategy?: "mobile" | "desktop";
   concurrency?: number;
+  whiteLabel?: boolean;
+  partnerId?: string;
 }
 
 export type FindingStatus = "pass" | "info" | "warn" | "fail" | "manual_review";
@@ -84,4 +88,6 @@ export interface RevenueAuditReport {
   artifacts: RevenueAuditArtifact[];
   limitations: string[];
   markdown: string;
+  whiteLabel?: boolean;
+  partnerId?: string;
 }

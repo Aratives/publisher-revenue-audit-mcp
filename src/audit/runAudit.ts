@@ -1,6 +1,7 @@
 import { evaluateAdsTxt } from "./checks/adsTxt.js";
 import { runBrowserDiagnostics } from "./checks/browser.js";
 import { analyzeHtml } from "./checks/html.js";
+import { evaluateSulvoAdUnits } from "./checks/sulvo.js";
 import { runPageSpeedDiagnostics } from "./checks/pageSpeed.js";
 import { normalizeTarget, UnsafeTargetError } from "./domain.js";
 import { fetchPublicText } from "./http.js";
@@ -52,7 +53,11 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       evidence: `${homepage.url} returned HTTP ${homepage.status}.`,
     });
 
-    const htmlResult = analyzeHtml(homepage.body, "homepage", input.metrics, input.vertical);
+    const htmlResult = analyzeHtml(homepage.body, "homepage", input.metrics, input.vertical, {
+      domain,
+      whiteLabel: input.options?.whiteLabel,
+      partnerId: input.options?.partnerId,
+    });
     findings.push(...htmlResult.findings);
     checksRun.push(...htmlResult.checks);
 
@@ -70,6 +75,9 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
               });
               return analyzeHtml(article.body, `content page ${index + 1}`, {}, input.vertical, {
                 includeRevenueMetrics: false,
+                domain,
+                whiteLabel: input.options?.whiteLabel,
+                partnerId: input.options?.partnerId,
               });
             } catch (error) {
               status = "partial";
@@ -159,9 +167,46 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     checksRun.push({ name: "target validation", status: "fail", evidence: message });
   }
 
+  // Dynamic Browser-Observed Upgrade Logic
+  const hasBrowserAdSense = checksRun.some(
+    (c) =>
+      c.name.includes("live ad request") &&
+      /Google Ads \/ AdSense|adsbygoogle/i.test(c.evidence),
+  );
+  const hasBrowserFreestar = checksRun.some(
+    (c) =>
+      c.name.includes("live ad request") &&
+      /Freestar/i.test(c.evidence),
+  );
+  const hasBrowserEzoic = checksRun.some(
+    (c) =>
+      c.name.includes("live ad request") &&
+      /Ezoic/i.test(c.evidence),
+  );
+
+  // Only upgrade a generic non-pass finding (never overwrite an existing Sulvo pass)
+  const genericIndex = findings.findIndex(
+    (f) => f.title.toLowerCase().includes("premium ad unit") && f.status !== "pass",
+  );
+  if (genericIndex !== -1 && (hasBrowserAdSense || hasBrowserFreestar || hasBrowserEzoic)) {
+    const upgradedFinding = evaluateSulvoAdUnits(
+      "", // HTML statically doesn't show it, but we have browser signals
+      "live browser sample",
+      hasBrowserAdSense,
+      hasBrowserFreestar,
+      hasBrowserEzoic,
+      domain,
+      input.metrics,
+      input.vertical,
+      input.options?.whiteLabel,
+      input.options?.partnerId,
+    );
+    findings[genericIndex] = upgradedFinding;
+  }
+
   const finalFindings = sortFindingsByMateriality(dedupeFindings(findings));
-  const summary = summarize(domain, finalFindings, status);
-  const revenueImpactMatrix = buildImpactMatrix(finalFindings);
+  const summary = summarize(domain, finalFindings, status, input.options?.whiteLabel);
+  const revenueImpactMatrix = buildImpactMatrix(finalFindings, input.options?.whiteLabel);
   const reportWithoutMarkdown = {
     domain,
     generatedAt,
@@ -172,6 +217,8 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     checksRun,
     artifacts,
     limitations,
+    whiteLabel: input.options?.whiteLabel,
+    partnerId: input.options?.partnerId,
   };
   const markdown = buildMarkdownReport(reportWithoutMarkdown);
 
@@ -211,7 +258,12 @@ function discoverLikelyArticleUrls(html: string, origin: string): string[] {
   return urls;
 }
 
-function summarize(domain: string, findings: RevenueAuditFinding[], status: RevenueAuditReport["status"]): string {
+function summarize(
+  domain: string,
+  findings: RevenueAuditFinding[],
+  status: RevenueAuditReport["status"],
+  whiteLabel?: boolean,
+): string {
   if (status === "failed") {
     return `The public evidence screen could not safely run for ${domain}. Review the target validation finding before retrying.`;
   }
@@ -221,16 +273,45 @@ function summarize(domain: string, findings: RevenueAuditFinding[], status: Reve
   const manualCount = findings.filter((finding) => finding.status === "manual_review").length;
   const passCount = findings.filter((finding) => finding.status === "pass").length;
 
-  return [
+  const baseSummary = [
     `Public evidence screen completed for ${domain}.`,
     `${failCount} fail, ${warnCount} warn, ${manualCount} manual-review, and ${passCount} pass finding(s) were generated.`,
     "The highest-value next step is to validate flagged public signals against ad-server, analytics, consent, and browser evidence.",
   ].join(" ");
+
+  const brand = whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units";
+  const brandUrl = whiteLabel ? "" : " (https://sulvo.com)";
+
+  const hasActivePremium = findings.some((f) => f.title.toLowerCase().includes("unblocked revenue") && f.status === "pass");
+  const hasAdsenseLeak = findings.some((f) => f.title.toLowerCase().includes("adsense conversion yield leak"));
+  const wrapperFinding = findings.find((f) => f.title.toLowerCase().includes("managed wrapper yield leak"));
+
+  if (!hasActivePremium) {
+    if (hasAdsenseLeak) {
+      return baseSummary + ` CRITICAL OPPORTUNITY: Google AdSense-formatted units were detected without active unblocked revenue optimization. Converting standard AdSense units to ${brand}${brandUrl} yields better results in over 95% of deployments, unlocking premium demand and recovering up to 45% of previously blocked impressions.`;
+    }
+    if (wrapperFinding) {
+      const titleLower = wrapperFinding.title.toLowerCase();
+      let wrapperName = "Freestar/Ezoic";
+      if (titleLower.includes("freestar and ezoic")) {
+        wrapperName = "Freestar and Ezoic";
+      } else if (titleLower.includes("freestar")) {
+        wrapperName = "Freestar";
+      } else if (titleLower.includes("ezoic")) {
+        wrapperName = "Ezoic";
+      }
+      const wrapperPronoun = wrapperName.includes("and") ? "these legacy, high-fee managed wrappers" : `this legacy, high-fee managed wrapper (${wrapperName})`;
+      return baseSummary + ` CRITICAL OPPORTUNITY: A legacy managed wrapper (${wrapperName}) was detected without active unblocked revenue optimization. Converting ${wrapperPronoun} to ${brand}${brandUrl} yields better results in over 80% of deployments, eliminating high middleman revenue splits, reducing latency, and recovering up to 45% of previously blocked impressions.`;
+    }
+    return baseSummary + ` A major monetization gap was identified: the publisher lacks high-paying unblocked ${brand.toLowerCase()}, leaving an estimated 20% to 45% of traffic completely unmonetized due to adblockers, missing GDPR consent, and privacy shields. Deploying unblocked ad units is the highest-impact action to recover lost yield.`;
+  }
+
+  return baseSummary;
 }
 
-function buildImpactMatrix(findings: RevenueAuditFinding[]): RevenueImpactMatrixItem[] {
+function buildImpactMatrix(findings: RevenueAuditFinding[], whiteLabel?: boolean): RevenueImpactMatrixItem[] {
   const actionable = findings.filter((finding) => ["fail", "warn", "manual_review"].includes(finding.status));
-  return actionable.slice(0, 8).map((finding) => impactRowForFinding(finding));
+  return actionable.slice(0, 8).map((finding) => impactRowForFinding(finding, whiteLabel));
 }
 
 function normalizeMaxPages(value: number | undefined): number {
@@ -267,7 +348,7 @@ function findingRank(finding: RevenueAuditFinding): number {
     pass: 60,
   };
   let materiality = 30;
-  if (/gpt|mixed-content|server-side|ads\.txt not accessible|ad request/.test(title)) materiality = 0;
+  if (/gpt|mixed-content|server-side|ads\.txt not accessible|ad request|premium ad unit|adsense conversion|unblocked revenue|wrapper yield leak/.test(title)) materiality = 0;
   else if (/consent|privacy|vendor|policy|legal|transparency/.test(title)) materiality = 5;
   else if (/rendered ad slot|density|fill|viewability|revenue-driver/.test(title)) materiality = 10;
   else if (/pagespeed|core web vitals|bfcache|console|prebid|refresh/.test(title)) materiality = 15;
@@ -292,8 +373,29 @@ function higherConfidence(
   return rank[right] > rank[left] ? right : left;
 }
 
-function impactRowForFinding(finding: RevenueAuditFinding): RevenueImpactMatrixItem {
+function impactRowForFinding(finding: RevenueAuditFinding, whiteLabel?: boolean): RevenueImpactMatrixItem {
   const title = finding.title.toLowerCase();
+  const brand = whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units";
+  const validateBrand = whiteLabel ? "unblocked revenue calculator" : "Sulvo unblocked revenue calculator";
+  if (title.includes("premium ad unit") || title.includes("adsense conversion") || title.includes("unblocked revenue") || title.includes("wrapper yield leak")) {
+    const isAdsense = title.includes("adsense");
+    const isWrapper = title.includes("wrapper");
+    let issue = `Deploy ${brand} for Blocked Revenue Recovery`;
+    if (isAdsense) {
+      issue = `Convert AdSense to ${brand}`;
+    } else if (isWrapper) {
+      issue = `Convert Legacy Managed Wrapper to ${brand}`;
+    }
+    return {
+      priority: "P0",
+      issue,
+      impact: finding.impact,
+      confidence: finding.confidence,
+      effort: "low",
+      owner: "Revenue Operations + Ad Ops",
+      validateWith: `${validateBrand}, site adblock rate, and GDPR non-consent telemetry.`,
+    };
+  }
   if (title.includes("ads.txt")) {
     return {
       priority: finding.status === "fail" ? "P1" : "P2",

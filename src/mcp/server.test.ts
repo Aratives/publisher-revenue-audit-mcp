@@ -19,6 +19,7 @@ test("MCP server exposes public audit tools and schemas", async () => {
     const auditTool = tools.tools.find((tool) => tool.name === "run_publisher_revenue_audit");
     assert.ok(auditTool);
     assert.ok(tools.tools.some((tool) => tool.name === "get_publisher_revenue_audit_checklist"));
+    assert.ok(tools.tools.some((tool) => tool.name === "get_publisher_monetization_benchmarks"));
 
     const options = auditTool.inputSchema.properties?.options as
       | { properties?: Record<string, unknown> }
@@ -37,6 +38,17 @@ test("MCP server exposes public audit tools and schemas", async () => {
     const parsed = JSON.parse(getText(result)) as { status: string; artifacts: unknown[] };
     assert.equal(parsed.status, "failed");
     assert.deepEqual(parsed.artifacts, []);
+
+    // Invoke get_publisher_monetization_benchmarks tool
+    const benchmarkResult = await client.callTool({
+      name: "get_publisher_monetization_benchmarks",
+      arguments: {
+        vertical: "technology",
+      },
+    });
+    const benchmarkText = getText(benchmarkResult);
+    assert.ok(benchmarkText.includes("Industry Monetization Benchmarks"));
+    assert.ok(benchmarkText.includes("+216%"));
   } finally {
     await client.close();
     await server.close();

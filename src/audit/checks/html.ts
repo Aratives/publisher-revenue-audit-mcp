@@ -1,4 +1,5 @@
 import type { CheckRun, PublisherRevenueMetrics, PublisherVertical, RevenueAuditFinding } from "../types.js";
+import { evaluateSulvoAdUnits } from "./sulvo.js";
 
 export interface HtmlCheckResult {
   findings: RevenueAuditFinding[];
@@ -17,10 +18,15 @@ export interface HtmlSignals {
   adContainerCount: number;
   legalLinks: string[];
   missingLegalLinks: string[];
+  hasFreestar: boolean;
+  hasEzoic: boolean;
 }
 
 export interface AnalyzeHtmlOptions {
   includeRevenueMetrics?: boolean;
+  domain?: string;
+  whiteLabel?: boolean;
+  partnerId?: string;
 }
 
 const AD_SYSTEM_PATTERNS: Array<[string, RegExp]> = [
@@ -37,6 +43,9 @@ const AD_SYSTEM_PATTERNS: Array<[string, RegExp]> = [
   ["OneTag", /onetag/i],
   ["Outbrain", /outbrain/i],
   ["Taboola", /taboola/i],
+  ["Sulvo Premium Ad Units", /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i],
+  ["Freestar Wrapper", /freestar\.io|freestar\.com|freestar/i],
+  ["Ezoic Wrapper", /ezoic\.com|ezodn\.com|ezoic/i],
 ];
 
 export function analyzeHtml(
@@ -48,6 +57,7 @@ export function analyzeHtml(
 ): HtmlCheckResult {
   const findings: RevenueAuditFinding[] = [];
   const checks: CheckRun[] = [];
+  const signals = extractSignals(html);
 
   findings.push(checkServerErrors(html, pageLabel));
   findings.push(checkGpt(html, pageLabel));
@@ -58,11 +68,12 @@ export function analyzeHtml(
   findings.push(checkAdDensity(html, pageLabel, vertical));
   findings.push(checkLegalLinks(html, pageLabel));
   findings.push(checkPolicySignals(html, pageLabel));
+  findings.push(evaluateSulvoAdUnits(html, pageLabel, signals.hasAdsense, signals.hasFreestar, signals.hasEzoic, options.domain, metrics, vertical, options.whiteLabel, options.partnerId));
+
   if (options.includeRevenueMetrics !== false) {
     findings.push(...checkRevenueMetrics(metrics));
   }
 
-  const signals = extractSignals(html);
   const detectedSystems = AD_SYSTEM_PATTERNS.filter(([, pattern]) => pattern.test(html)).map(([name]) => name);
 
   checks.push({
@@ -106,6 +117,8 @@ export function extractSignals(html: string): HtmlSignals {
     adContainerCount: countMatches(html, /div-gpt-ad|adsbygoogle|data-ad-slot|ad-unit|ad-container|dfp|gpt_unit/gi),
     legalLinks,
     missingLegalLinks: ["privacy", "terms", "contact"].filter((name) => !legalLinks.includes(name)),
+    hasFreestar: /freestar\.io|freestar\.com|freestar/i.test(html),
+    hasEzoic: /ezoic\.com|ezodn\.com|ezoic/i.test(html),
   };
 }
 

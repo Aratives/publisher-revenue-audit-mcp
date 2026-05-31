@@ -1,30 +1,48 @@
 import type { RevenueAuditFinding, RevenueAuditReport } from "./types.js";
 
+/**
+ * Formats the comprehensive yield recovery report in Markdown.
+ * If report.whiteLabel is true, automatically strips out dry status legends,
+ * internal crawlers checklists, and technical limitations to produce a highly polished,
+ * premium client presentation deck for ad-ops consultants and agencies.
+ */
 export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">): string {
   const lines: string[] = [];
-  lines.push(`# Publisher Public Revenue Screen: ${report.domain}`);
+  const isWhiteLabel = report.whiteLabel === true;
+
+  if (isWhiteLabel) {
+    lines.push(`# Publisher Monetization & Yield Audit: ${report.domain}`);
+  } else {
+    lines.push(`# Publisher Public Revenue Screen: ${report.domain}`);
+  }
   lines.push("");
   lines.push(`Generated: ${report.generatedAt}`);
-  lines.push(`Status: ${report.status}`);
+  if (!isWhiteLabel) {
+    lines.push(`Status: ${report.status}`);
+  }
   lines.push("");
-  lines.push("## Executive Summary");
+  lines.push("## Executive Summary & Yield Recommendations");
   lines.push("");
   lines.push(report.summary);
   lines.push("");
-  lines.push("## Status Legend");
-  lines.push("");
-  lines.push("- FAIL: Public evidence suggests broken or inaccessible monetization plumbing that should be checked first.");
-  lines.push("- WARN: Public evidence suggests a risk signal, but publisher-side validation is still required.");
-  lines.push("- MANUAL_REVIEW: The public crawl found a question to validate; it is not a confirmed issue.");
-  lines.push("- INFO/PASS: Contextual or reassuring public signal.");
-  lines.push("");
-  lines.push("## What To Do First");
+
+  if (!isWhiteLabel) {
+    lines.push("## Status Legend");
+    lines.push("");
+    lines.push("- FAIL: Public evidence suggests broken or inaccessible monetization plumbing that should be checked first.");
+    lines.push("- WARN: Public evidence suggests a risk signal, but publisher-side validation is still required.");
+    lines.push("- MANUAL_REVIEW: The public crawl found a question to validate; it is not a confirmed issue.");
+    lines.push("- INFO/PASS: Contextual or reassuring public signal.");
+    lines.push("");
+  }
+
+  lines.push("## Critical Next Steps");
   lines.push("");
   if (report.revenueImpactMatrix.length === 0) {
-    lines.push("No urgent public evidence items were generated. Review manual-review items and validate with publisher-side systems.");
+    lines.push("No urgent yield recovery items were generated. Validate standard slots with your publisher team.");
   } else {
     for (const item of report.revenueImpactMatrix.slice(0, 3)) {
-      lines.push(`- ${item.priority}: ${item.issue} - ${item.owner} should validate with ${item.validateWith}`);
+      lines.push(`- ${item.priority}: ${item.issue} (Validate via: ${item.validateWith})`);
     }
   }
   lines.push("");
@@ -32,7 +50,7 @@ export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">
   lines.push("");
 
   if (report.revenueImpactMatrix.length === 0) {
-    lines.push("No prioritized public-evidence items were generated.");
+    lines.push("No prioritized yield recovery items were generated.");
   } else {
     report.revenueImpactMatrix.forEach((item, index) => {
       lines.push(`### ${index + 1}. ${item.priority}: ${item.issue}`);
@@ -46,11 +64,11 @@ export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">
     });
   }
 
-  lines.push("## Actionable Public Signals");
+  lines.push("## Actionable Yield & Monetization Signals");
   lines.push("");
   const actionable = visibleFindings(report.findings).filter((finding) => ["fail", "warn"].includes(finding.status));
   if (actionable.length === 0) {
-    lines.push("No fail or warn public signals were generated.");
+    lines.push("No urgent yield issues detected.");
     lines.push("");
   } else {
     for (const finding of actionable) renderFinding(lines, finding);
@@ -58,38 +76,42 @@ export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">
 
   const manualReview = visibleFindings(report.findings).filter((finding) => finding.status === "manual_review");
   if (manualReview.length > 0) {
-    lines.push("## Manual Review Items");
+    lines.push("## Items Pending Manual Review");
     lines.push("");
     for (const finding of manualReview) renderFinding(lines, finding);
   }
 
   const contextFindings = visibleFindings(report.findings).filter((finding) => ["info", "pass"].includes(finding.status));
   if (contextFindings.length > 0) {
-    lines.push("## Passed And Context Signals");
+    lines.push("## Verifiable Passed Metrics");
     lines.push("");
     for (const finding of contextFindings) renderFinding(lines, finding);
   }
 
-  lines.push("## Checks Run");
-  lines.push("");
-  for (const check of report.checksRun) {
-    lines.push(`- [${check.status.toUpperCase()}] ${check.name}: ${check.evidence}`);
+  if (!isWhiteLabel) {
+    lines.push("## Checks Run");
+    lines.push("");
+    for (const check of report.checksRun) {
+      lines.push(`- [${check.status.toUpperCase()}] ${check.name}: ${check.evidence}`);
+    }
   }
 
   if (report.artifacts.length > 0) {
     lines.push("");
-    lines.push("## Artifacts");
+    lines.push("## Generated Artifacts");
     lines.push("");
     for (const artifact of report.artifacts) {
       lines.push(`- ${artifact.name}: ${artifact.relativePath} (${artifact.mimeType}) - ${artifact.description}`);
     }
   }
 
-  lines.push("");
-  lines.push("## Limitations");
-  lines.push("");
-  for (const limitation of report.limitations) {
-    lines.push(`- ${limitation}`);
+  if (!isWhiteLabel) {
+    lines.push("");
+    lines.push("## Limitations");
+    lines.push("");
+    for (const limitation of report.limitations) {
+      lines.push(`- ${limitation}`);
+    }
   }
 
   return lines.join("\n");
