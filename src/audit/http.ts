@@ -9,6 +9,8 @@ export interface FetchOptions {
   maxBytes?: number;
   maxRedirects?: number;
   userAgent?: string;
+  /** Per-host DNS resolution cache. Shared across calls to avoid redundant lookups within a session. */
+  dnsCache?: Map<string, PublicDnsRecord[]>;
 }
 
 export interface FetchedPage {
@@ -57,7 +59,14 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
 
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount++) {
     const target = normalizeTarget(current.href);
-    const [address] = await resolvePublicHostname(target.hostname);
+    let records: PublicDnsRecord[];
+    if (options.dnsCache?.has(target.hostname)) {
+      records = options.dnsCache.get(target.hostname)!;
+    } else {
+      records = await resolvePublicHostname(target.hostname);
+      options.dnsCache?.set(target.hostname, records);
+    }
+    const [address] = records;
     if (!address) throw new Error(`No public DNS records found for ${target.hostname}.`);
 
     const response = await requestPinnedPublicResource(current, address, {

@@ -258,7 +258,7 @@ function discoverLikelyArticleUrls(html: string, origin: string): string[] {
   return urls;
 }
 
-function summarize(
+export function summarize(
   domain: string,
   findings: RevenueAuditFinding[],
   status: RevenueAuditReport["status"],
@@ -322,7 +322,7 @@ function normalizeMaxPages(value: number | undefined): number {
 function dedupeFindings(findings: RevenueAuditFinding[]): RevenueAuditFinding[] {
   const deduped = new Map<string, RevenueAuditFinding>();
   for (const finding of findings) {
-    const key = `${finding.status}|${baseFindingTitle(finding.title)}|${finding.recommendation}`;
+    const key = `${finding.status}|${baseFindingTitle(finding.title)}`;
     const existing = deduped.get(key);
     if (!existing) {
       deduped.set(key, finding);

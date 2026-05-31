@@ -149,6 +149,7 @@ function renderFinding(lines: string[], finding: RevenueAuditFinding): void {
 
 function ownerForFinding(finding: RevenueAuditFinding): string {
   const title = finding.title.toLowerCase();
+  if (/premium ad unit|adsense conversion|unblocked revenue|wrapper yield leak/.test(title)) return "Revenue Operations + Ad Ops";
   if (/consent|privacy/.test(title)) return "Privacy + Ad Ops";
   if (/server|gpt|prebid|mixed-content|console|pagespeed|core web vitals|bfcache|rendered|request/.test(title)) {
     return "Engineering + Ad Ops";

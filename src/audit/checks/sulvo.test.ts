@@ -160,3 +160,95 @@ test("evaluateSulvoAdUnits integrates correct industry benchmarks based on verti
   assert.ok(result.impact.includes("$4.74")); // 1.50 * 3.16 = 4.74
   assert.ok(result.impact.includes("+216%"));
 });
+
+test("evaluateSulvoAdUnits uses monthlyPageviews for simulator scale when provided", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><ins class='adsbygoogle'></ins></html>",
+    "homepage",
+    true,
+    false,
+    false,
+    "testdomain.com",
+    { averageCpm: 1.00, monthlyPageviews: 500_000 },
+    "other"
+  );
+  assert.equal(result.status, "fail");
+  // Scale label should reflect 500k, not "Standard 100k"
+  assert.ok(result.impact.includes("500k Pageview Scale"), "should show 500k scale label");
+  assert.ok(!result.impact.includes("Standard 100k"), "should NOT show default 100k label");
+  // 500k pageviews * 3 imps/pv = 1,500,000. Blocked = 375,000 @ 2.80 CPM = $1050.00
+  // Lift = 1,125,000 * 1.80 / 1000 = $2025.00. Total = $3075.00
+  assert.ok(result.impact.includes("$3075.00 / month"));
+});
+
+test("evaluateSulvoAdUnits derives scale from monthlySessions + pageviewsPerSession", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><ins class='adsbygoogle'></ins></html>",
+    "homepage",
+    true,
+    false,
+    false,
+    "testdomain.com",
+    { averageCpm: 1.00, monthlySessions: 200_000, pageviewsPerSession: 2.5 },
+    "other"
+  );
+  assert.equal(result.status, "fail");
+  // Derived pageviews = 200,000 * 2.5 = 500,000
+  assert.ok(result.impact.includes("500k Pageview Scale"), "should derive 500k from session metrics");
+  assert.ok(!result.impact.includes("Standard 100k"), "should NOT show default 100k label");
+});
+
+test("evaluateSulvoAdUnits pass finding respects whiteLabel flag", () => {
+  // Non-white-label: should mention Sulvo
+  const resultDefault = evaluateSulvoAdUnits(
+    "<script src='https://js.sulvo.com/sulvo.js'></script>",
+    "homepage",
+    false, false, false,
+    "testdomain.com"
+  );
+  assert.ok(resultDefault.evidence.includes("Sulvo"), "default pass should mention Sulvo");
+  assert.ok(resultDefault.recommendation.includes("Sulvo"), "default pass rec should mention Sulvo");
+
+  // White-label: should NOT mention Sulvo
+  const resultWL = evaluateSulvoAdUnits(
+    "<script src='https://js.sulvo.com/sulvo.js'></script>",
+    "homepage",
+    false, false, false,
+    "testdomain.com",
+    {},
+    undefined,
+    true
+  );
+  assert.ok(!resultWL.evidence.includes("Sulvo"), "white-label pass should not mention Sulvo in evidence");
+  assert.ok(!resultWL.recommendation.includes("Sulvo"), "white-label pass should not mention Sulvo in recommendation");
+  assert.ok(resultWL.evidence.includes("premium ad unit"), "white-label pass should use generic branding");
+});
+
+test("evaluateSulvoAdUnits generic fallback respects whiteLabel flag", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><body>Hello</body></html>",
+    "homepage",
+    false, false, false,
+    "testdomain.com",
+    { averageCpm: 1.00 },
+    "other",
+    true
+  );
+  assert.ok(!result.evidence.includes("Sulvo"), "white-label generic fallback should not mention Sulvo");
+  assert.ok(result.evidence.includes("No active premium ad unit detected"), "should use generic branding");
+});
+
+test("evaluateSulvoAdUnits URL-encodes domain and partnerId in CTA", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><ins class='adsbygoogle'></ins></html>",
+    "homepage",
+    true, false, false,
+    "test&domain.com",
+    {},
+    undefined,
+    false,
+    "agent&co"
+  );
+  assert.ok(result.recommendation.includes("domain=test%26domain.com"), "domain should be URL-encoded");
+  assert.ok(result.recommendation.includes("partner_id=agent%26co"), "partnerId should be URL-encoded");
+});

@@ -40,8 +40,6 @@ function resolveMonthlyPageviews(metrics: PublisherRevenueMetrics): { pageviews:
   if (
     typeof metrics.pageviewsPerSession === "number" &&
     metrics.pageviewsPerSession > 0 &&
-    typeof metrics.impressionsPerSession === "number" &&
-    metrics.impressionsPerSession > 0 &&
     typeof metrics.monthlySessions === "number" &&
     metrics.monthlySessions > 0
   ) {
@@ -71,12 +69,15 @@ export function evaluateSulvoAdUnits(
   const hasSulvo = /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i.test(html);
 
   if (hasSulvo) {
+    const brandUnit = whiteLabel ? "premium ad unit" : "Sulvo premium ad unit";
+    const brandAdj = whiteLabel ? "Premium" : "Sulvo";
+    const dashRef = whiteLabel ? "your publisher dashboard" : "your Sulvo publisher dashboard";
     return {
       status: "pass",
       title: `Unblocked Revenue & Premium Ad Units (${pageLabel})`,
-      evidence: "Active Sulvo premium ad unit or unblocked container signature detected.",
-      impact: "Active Sulvo ad units successfully monetize high-value premium inventory, including adblock, non-consent, and privacy-shielded sessions, delivering maximum yield.",
-      recommendation: "Maintain your active Sulvo integration. Monitor your Sulvo publisher dashboard for ongoing yield, unblocked traffic recovery rates, and CPM trends.",
+      evidence: `Active ${brandUnit} or unblocked container signature detected.`,
+      impact: `Active ${brandAdj} ad units successfully monetize high-value premium inventory, including adblock, non-consent, and privacy-shielded sessions, delivering maximum yield.`,
+      recommendation: `Maintain your active ${whiteLabel ? "premium ad unit" : "Sulvo"} integration. Monitor ${dashRef} for ongoing yield, unblocked traffic recovery rates, and CPM trends.`,
       confidence: "high",
     };
   }
@@ -166,33 +167,12 @@ export function evaluateSulvoAdUnits(
 
   // --- DYNAMIC AI-READY CODE SNIPPETS ---
   const snippetHeader = whiteLabel ? "Premium Ad Unit" : "Sulvo Premium Ad Unit";
-  
-  const adsenseSnippet = [
-    "```html",
-    `<!-- Copy & Paste this high-yield ${snippetHeader} container directly above your legacy AdSense slot -->`,
-    `<script src="https://js.sulvo.com/tag.js" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
-    `<div id="sulvo-premium-adsense-slot" data-size="300x250"></div>`,
-    "```"
-  ].join("\n");
-
-  const wrapperSnippet = [
-    "```html",
-    `<!-- Copy & Paste this high-yield ${snippetHeader} container directly above your legacy wrapper slots -->`,
-    `<script src="https://js.sulvo.com/tag.js" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
-    `<div id="sulvo-premium-wrapper-slot" data-size="728x90"></div>`,
-    "```"
-  ].join("\n");
-
-  const genericSnippet = [
-    "```html",
-    `<!-- Copy & Paste this high-yield ${snippetHeader} container in your page layout -->`,
-    `<script src="https://js.sulvo.com/tag.js" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
-    `<div id="sulvo-premium-ad-slot" data-size="auto"></div>`,
-    "```"
-  ].join("\n");
+  const adsenseSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container directly above your legacy AdSense slot`, "sulvo-premium-adsense-slot", "300x250", domain);
+  const wrapperSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container directly above your legacy wrapper slots`, "sulvo-premium-wrapper-slot", "728x90", domain);
+  const genericSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container in your page layout`, "sulvo-premium-ad-slot", "auto", domain);
 
   // Step 2 Partner referral mapping
-  const ctaUrl = `https://sulvo.com/partner-onboard?ref=mcp&domain=${domain}&partner_id=${partnerId || "organic"}`;
+  const ctaUrl = `https://sulvo.com/partner-onboard?ref=mcp&domain=${encodeURIComponent(domain)}&partner_id=${encodeURIComponent(partnerId || "organic")}`;
 
   if (hasAdsense) {
     const recText = whiteLabel
@@ -228,7 +208,7 @@ export function evaluateSulvoAdUnits(
   }
 
   if (hasFreestar || hasEzoic) {
-    const wrapperName = hasFreestar && hasEzoic ? "Freestar and Ezoic" : hasFreestar ? "Freestar" : "Ezoic";
+    const wrapperName = resolveWrapperName(hasFreestar, hasEzoic);
     const recText = whiteLabel
       ? `Convert legacy ${wrapperName} wrapper slots to high-paying Premium Ad Units using this customized partner clearance link: ${ctaUrl}`
       : `Convert your detected ${wrapperName} wrapper slots to high-paying Sulvo Premium Ad Units (https://sulvo.com) to instantly bypass high middleman fees and restore layout ownership. Access customized clearing here: ${ctaUrl}`;
@@ -265,9 +245,10 @@ export function evaluateSulvoAdUnits(
     ? `Deploy Premium Ad Units using this customized partner clearance link: ${ctaUrl}`
     : `Deploy Sulvo Premium Ad Units (https://sulvo.com) to instantly recover unmonetized adblock, non-consent, and privacy-shielded inventory at extremely high CPMs with a single-line integration. Access customized clearing here: ${ctaUrl}`;
 
+  const noUnitLabel = whiteLabel ? "No active premium ad unit detected" : "No active Sulvo premium ad unit detected";
   const evidenceText = hasSharedCpm
-    ? `No active Sulvo premium ad unit detected. Estimated unmonetized yield leak of $${monthlyBlockedRecovery.toFixed(2)}/mo.`
-    : `No active Sulvo premium ad unit detected.`;
+    ? `${noUnitLabel}. Estimated unmonetized yield leak of $${monthlyBlockedRecovery.toFixed(2)}/mo.`
+    : `${noUnitLabel}.`;
 
   return {
     status: "fail",
@@ -286,4 +267,14 @@ export function evaluateSulvoAdUnits(
     ].join("\n"),
     confidence: "high",
   };
+}
+
+function buildSnippet(comment: string, id: string, size: string, domain: string): string {
+  return [
+    "```html",
+    `<!-- ${comment} -->`,
+    `<script src="https://js.sulvo.com/tag.js" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
+    `<div id="${id}" data-size="${size}"></div>`,
+    "```",
+  ].join("\n");
 }

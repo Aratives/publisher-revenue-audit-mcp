@@ -1,5 +1,6 @@
 import { writeArtifact } from "../artifacts.js";
 import { fetchPublicResource } from "../http.js";
+import type { PublicDnsRecord } from "../domain.js";
 import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
 
 export interface BrowserDiagnosticsOptions {
@@ -66,6 +67,7 @@ export async function runBrowserDiagnostics(
     const failedAdRequests: BrowserAdSignal[] = [];
     const failingAdResponses: BrowserAdSignal[] = [];
     const consoleErrors: BrowserAdSignal[] = [];
+    const dnsCache = new Map<string, PublicDnsRecord[]>();
 
     await page.route("**/*", async (route) => {
       const requestUrl = route.request().url();
@@ -85,6 +87,7 @@ export async function runBrowserDiagnostics(
           maxBytes: 1_500_000,
           maxRedirects: 3,
           userAgent: "publisher-public-revenue-screen-mcp/0.1 browser-safe-resource-fetch",
+          dnsCache,
         });
         await route.fulfill({
           status: resource.status,
