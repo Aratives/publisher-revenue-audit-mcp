@@ -66,10 +66,7 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
       records = await resolvePublicHostname(target.hostname);
       options.dnsCache?.set(target.hostname, records);
     }
-    const [address] = records;
-    if (!address) throw new Error(`No public DNS records found for ${target.hostname}.`);
-
-    const response = await requestPinnedPublicResource(current, address, {
+    const response = await requestPinnedPublicResource(current, records, {
       timeoutMs,
       maxBytes,
       userAgent,
@@ -97,7 +94,27 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
   throw new Error(`Too many redirects while fetching ${inputUrl}.`);
 }
 
-function requestPinnedPublicResource(
+async function requestPinnedPublicResource(
+  url: URL,
+  addresses: PublicDnsRecord[],
+  options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">>,
+): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }> {
+  if (addresses.length === 0) {
+    throw new Error(`No public DNS records found for ${url.hostname}.`);
+  }
+
+  let lastError: Error | undefined;
+  for (const address of addresses) {
+    try {
+      return await requestPinnedPublicResourceAddress(url, address, options);
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError ?? new Error(`Unable to fetch ${url.href} from any public DNS record.`);
+}
+
+function requestPinnedPublicResourceAddress(
   url: URL,
   address: PublicDnsRecord,
   options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">>,

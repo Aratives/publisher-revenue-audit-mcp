@@ -27,13 +27,21 @@ export function normalizeTarget(input: string): NormalizedTarget {
   if (!raw) throw new UnsafeTargetError("Domain is required.");
 
   const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
-  const url = new URL(withProtocol);
+  let url: URL;
+  try {
+    url = new URL(withProtocol);
+  } catch {
+    throw new UnsafeTargetError("Target URL is invalid.");
+  }
 
   if (!["http:", "https:"].includes(url.protocol)) {
     throw new UnsafeTargetError("Only HTTP and HTTPS targets are supported.");
   }
   if (url.username || url.password) {
     throw new UnsafeTargetError("User info in URLs is not supported.");
+  }
+  if (url.port && !isDefaultPort(url.protocol, url.port)) {
+    throw new UnsafeTargetError("Only standard HTTP and HTTPS ports are supported.");
   }
 
   const hostname = domainToASCII(url.hostname.replace(/\.$/, "").toLowerCase());
@@ -112,23 +120,100 @@ function isPrivateOrReservedIpv4(address: string): boolean {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && octets[2] === 0) ||
+    (a === 192 && b === 0 && octets[2] === 2) ||
+    (a === 192 && b === 88 && octets[2] === 99) ||
     (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && octets[2] === 100) ||
+    (a === 203 && b === 0 && octets[2] === 113) ||
     a >= 224
   );
 }
 
+function isDefaultPort(protocol: string, port: string): boolean {
+  return (protocol === "http:" && port === "80") || (protocol === "https:" && port === "443");
+}
+
 function isPrivateOrReservedIpv6(address: string): boolean {
   const value = address.toLowerCase();
+  const mappedIpv4 = extractMappedIpv4(value);
+  if (mappedIpv4) return isPrivateOrReservedIpv4(mappedIpv4);
+
   return (
     value === "::" ||
     value === "::1" ||
-    value.startsWith("fc") ||
-    value.startsWith("fd") ||
-    value.startsWith("fe8") ||
-    value.startsWith("fe9") ||
-    value.startsWith("fea") ||
-    value.startsWith("feb") ||
-    value.startsWith("ff")
+    isIpv6InCidr(value, "::", 96) ||
+    isIpv6InCidr(value, "64:ff9b::", 96) ||
+    isIpv6InCidr(value, "64:ff9b:1::", 48) ||
+    isIpv6InCidr(value, "100::", 64) ||
+    isIpv6InCidr(value, "2001:2::", 48) ||
+    isIpv6InCidr(value, "2001:10::", 28) ||
+    isIpv6InCidr(value, "2001:db8::", 32) ||
+    isIpv6InCidr(value, "2002::", 16) ||
+    isIpv6InCidr(value, "fc00::", 7) ||
+    isIpv6InCidr(value, "fec0::", 10) ||
+    isIpv6InCidr(value, "fe80::", 10) ||
+    isIpv6InCidr(value, "ff00::", 8)
   );
+}
+
+function extractMappedIpv4(address: string): string | undefined {
+  const dotted = address.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) return dotted[1];
+
+  const mapped = ipv6ToBigInt(address);
+  if (mapped === undefined || !isIpv6InCidr(address, "::ffff:0:0", 96)) return undefined;
+  const ipv4 = Number(mapped & 0xffffffffn);
+  return [
+    (ipv4 >>> 24) & 255,
+    (ipv4 >>> 16) & 255,
+    (ipv4 >>> 8) & 255,
+    ipv4 & 255,
+  ].join(".");
+}
+
+function isIpv6InCidr(address: string, range: string, prefixBits: number): boolean {
+  const value = ipv6ToBigInt(address);
+  const base = ipv6ToBigInt(range);
+  if (value === undefined || base === undefined) return true;
+  const mask = ((1n << BigInt(prefixBits)) - 1n) << BigInt(128 - prefixBits);
+  return (value & mask) === (base & mask);
+}
+
+function ipv6ToBigInt(address: string): bigint | undefined {
+  const parts = address.split("::");
+  if (parts.length > 2) return undefined;
+
+  const left = parseIpv6Pieces(parts[0]);
+  const right = parts.length === 2 ? parseIpv6Pieces(parts[1]) : [];
+  if (!left || !right) return undefined;
+
+  const missing = parts.length === 2 ? 8 - left.length - right.length : 0;
+  if (missing < 0) return undefined;
+
+  const hextets = parts.length === 2 ? [...left, ...Array<number>(missing).fill(0), ...right] : left;
+  if (hextets.length !== 8) return undefined;
+
+  return hextets.reduce((acc, hextet) => (acc << 16n) + BigInt(hextet), 0n);
+}
+
+function parseIpv6Pieces(value: string): number[] | undefined {
+  if (!value) return [];
+  const pieces = value.split(":");
+  const hextets: number[] = [];
+  for (const piece of pieces) {
+    if (!piece) return undefined;
+    if (piece.includes(".")) {
+      const octets = piece.split(".").map((part) => Number(part));
+      if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+        return undefined;
+      }
+      hextets.push((octets[0] << 8) + octets[1], (octets[2] << 8) + octets[3]);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/i.test(piece)) return undefined;
+    hextets.push(Number.parseInt(piece, 16));
+  }
+  return hextets;
 }

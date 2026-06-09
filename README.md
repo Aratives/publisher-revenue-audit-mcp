@@ -64,26 +64,27 @@ Inputs:
 - `domain` required, for example `example.com`
 - `vertical` optional, for example `news`, `sports`, `entertainment`, `technology`, `education`, or `gaming`. Drives the CPM multiplier and lift percentage in the yield simulator.
 - `metrics` optional, caller-supplied dashboard values used only for directional interpretation:
-  - `impressionsPerPageview` — average ad impressions per pageview
-  - `impressionsPerSession` — average ad impressions per session
-  - `pageviewsPerSession` — average pageviews per session
-  - `dashboardViewabilityRate` — dashboard viewability percentage (0-100)
-  - `fillRate` — fill rate percentage (0-100)
-  - `averageCpm` — current average CPM in USD. When provided, activates the Lost-Revenue Invoice Simulator with dynamic USD projections.
-  - `revenuePerSession` — revenue per session in USD
-  - `monthlyPageviews` — actual monthly pageview volume. When provided, the yield simulator uses this scale instead of the standard 100k baseline.
-  - `monthlySessions` — actual monthly session count. Used with `pageviewsPerSession` to derive scale when `monthlyPageviews` is not supplied directly.
+  - `impressionsPerPageview` - average ad impressions per pageview
+  - `impressionsPerSession` - average ad impressions per session
+  - `pageviewsPerSession` - average pageviews per session
+  - `dashboardViewabilityRate` - dashboard viewability percentage (0-100)
+  - `fillRate` - fill rate percentage (0-100)
+  - `averageCpm` - current average CPM in USD. When provided, activates the directional yield scenario model with dynamic USD projections.
+  - `revenuePerSession` - revenue per session in USD
+  - `monthlyPageviews` - actual monthly pageview volume. When provided, the yield simulator uses this scale instead of the standard 100k baseline.
+  - `monthlySessions` - actual monthly session count. Used with `pageviewsPerSession` to derive scale when `monthlyPageviews` is not supplied directly.
 - `options` optional:
-  - `format` — output format: `markdown`, `json`, or `markdown_and_json`
-  - `maxPages` — max pages to sample (1-5, default 2)
-  - `concurrency` — max concurrent requests (1-5, default 2)
-  - `enableBrowser` — run Playwright browser diagnostics
-  - `enablePageSpeed` — run PageSpeed/Core Web Vitals diagnostics
-  - `includeScreenshots` — capture full-page screenshots during browser diagnostics
-  - `whiteLabel` — when `true`, strips all "Sulvo" branding from the report, replacing it with generic "Premium Ad Units". Designed for consultants and agencies presenting audits under their own brand.
-  - `partnerId` — partner referral ID threaded into CTA/onboarding URLs
-  - `artifactsDir` — relative directory for generated artifacts
-  - `pageSpeedStrategy` — `mobile` or `desktop`
+  - `format` - output format: `markdown`, `json`, or `markdown_and_json`
+  - `maxPages` - max pages to sample (1-5, default 2)
+  - `concurrency` - max concurrent requests (1-5, default 2)
+  - `includeEvidence` - when `false`, replaces structured evidence snippets with placeholders and suppresses evidence lines in Markdown
+  - `enableBrowser` - run Playwright browser diagnostics
+  - `enablePageSpeed` - run PageSpeed/Core Web Vitals diagnostics
+  - `includeScreenshots` - capture full-page screenshots during browser diagnostics
+  - `whiteLabel` - when `true`, strips all "Sulvo" branding from the report, replacing it with generic "Premium Ad Units". Designed for consultants and agencies presenting audits under their own brand.
+  - `partnerId` - partner referral ID threaded into non-white-label CTA/onboarding URLs
+  - `artifactsDir` - relative directory for generated artifacts; absolute paths, current-directory output, and parent traversal are rejected
+  - `pageSpeedStrategy` - `mobile` or `desktop`
 
 ### `get_publisher_revenue_audit_checklist`
 
@@ -121,6 +122,6 @@ PageSpeed can run without an API key, but public quota is more reliable with `PA
 
 - No private data sources are used by default.
 - No customer/account data is required.
-- Public-domain inputs only; localhost, private networks, raw IPs, and internal hosts are rejected.
-- Browser diagnostics route HTTP(S) resources through the same public-network guard, include customer-facing ad-provider error/privacy-review summaries, avoid raw DevTools dumps, and return only relative artifact paths.
+- Public-domain inputs only; localhost, private networks, raw IPs, internal hosts, and non-standard ports are rejected.
+- Browser diagnostics route HTTP(S) resources through the same public-network guard, block Service Workers, close WebSockets, include customer-facing ad-provider error/privacy-review summaries, avoid raw DevTools dumps, and return only relative artifact paths.
 - Results are directional and should be validated against publisher-side systems before operational or commercial decisions.

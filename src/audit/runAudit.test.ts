@@ -11,6 +11,19 @@ test("runPublisherRevenueAudit rejects localhost without fetching", async () => 
   assert.match(report.markdown, /could not safely run/i);
 });
 
+test("runPublisherRevenueAudit redacts public evidence when includeEvidence is false", async () => {
+  const report = await runPublisherRevenueAudit({
+    domain: "localhost",
+    options: { format: "json", includeEvidence: false },
+  });
+
+  assert.equal(report.includeEvidence, false);
+  assert.equal(report.findings[0]?.evidence, "Evidence omitted because includeEvidence=false.");
+  assert.equal(report.checksRun[0]?.evidence, "Evidence omitted because includeEvidence=false.");
+  assert.doesNotMatch(report.markdown, /Evidence: Localhost targets are not allowed/i);
+  assert.doesNotMatch(report.markdown, /\[FAIL\] target validation: Localhost targets are not allowed/i);
+});
+
 test("summarize uses generic branding when whiteLabel is true (adsense path)", () => {
   const findings: RevenueAuditFinding[] = [
     {
@@ -62,4 +75,21 @@ test("summarize uses generic branding when whiteLabel is true (generic gap path)
   const resultWL = summarize("example.com", findings, "completed", true);
   assert.ok(resultWL.includes("premium ad units"), "white-label gap summary should use generic branding");
   assert.ok(!resultWL.includes("Sulvo"), "white-label gap summary should NOT mention Sulvo");
+});
+
+test("summarize does not invent premium-unit gap when homepage was not auditable", () => {
+  const findings: RevenueAuditFinding[] = [
+    {
+      status: "fail",
+      title: "Homepage fetch not auditable",
+      evidence: "https://example.com/ returned HTTP 500.",
+      impact: "Homepage could not be audited.",
+      recommendation: "Confirm homepage availability.",
+      confidence: "high",
+    },
+  ];
+
+  const result = summarize("example.com", findings, "partial", false);
+  assert.ok(!result.includes("major monetization gap"), "summary should not infer a monetization gap without page evidence");
+  assert.ok(!result.includes("20% to 45%"), "summary should not include recovery estimates without page evidence");
 });

@@ -37,7 +37,7 @@ Runs a public, platform-neutral screen against a publisher website.
 
 ### Required Fields
 
-- `domain`: publisher domain or public website host. The implementation will normalize this to HTTPS and reject private/local targets.
+- `domain`: publisher domain or public website host. The implementation will normalize bare domains to HTTPS and reject private/local targets, raw IPs, internal hostnames, and non-standard ports.
 
 ### Optional Fields
 
@@ -45,10 +45,10 @@ Runs a public, platform-neutral screen against a publisher website.
 - `metrics`: caller-supplied dashboard metrics. These are optional and used only for directional interpretation.
 - `options.format`: `markdown`, `json`, or `markdown_and_json`. Default: `markdown`.
 - `options.maxPages`: number of public pages to inspect, including the homepage and discovered same-domain content pages. Default: `2`, maximum: `5`.
-- `options.includeEvidence`: include public evidence snippets and source URLs. Default: `true`.
+- `options.includeEvidence`: include public evidence snippets and source URLs. Default: `true`. When `false`, structured evidence fields contain a placeholder and Markdown suppresses evidence lines and check evidence details.
 - `options.enableBrowser`: run optional Playwright diagnostics for rendered ad slots, customer-facing provider-aware ad-like network request errors, ad-related console errors, selected provider privacy-review signals, runtime consent APIs, and bfcache signals. Default: `false`.
 - `options.includeScreenshots`: save a full-page PNG screenshot artifact when browser diagnostics run. Default: `false`.
-- `options.artifactsDir`: relative directory for optional artifacts. Default: `audit-artifacts`.
+- `options.artifactsDir`: relative directory for optional artifacts. Default: `audit-artifacts`. Absolute paths, current-directory output, and parent traversal are rejected.
 - `options.enablePageSpeed`: request public PageSpeed/Core Web Vitals diagnostics. Default: `false`.
 - `options.pageSpeedStrategy`: `mobile` or `desktop`. Default: `mobile`.
 - `options.concurrency`: collection concurrency limit from `1` to `5`. Default: `2`.
@@ -112,6 +112,10 @@ For `markdown_and_json`, the response contains the Markdown report followed by a
 ## Tool: `get_publisher_revenue_audit_checklist`
 
 Returns the screen checklist and interpretation notes. This tool takes no input.
+
+## Tool: `get_publisher_monetization_benchmarks`
+
+Returns vertical-specific monetization benchmarks. The optional `vertical` field accepts `news`, `sports`, `entertainment`, `technology`, `education`, `gaming`, or `other`; omitted input defaults to `other`.
 
 ## Non-Goals
 

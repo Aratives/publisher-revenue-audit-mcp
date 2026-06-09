@@ -1,6 +1,6 @@
 import { writeArtifact } from "../artifacts.js";
 import { fetchPublicResource } from "../http.js";
-import type { PublicDnsRecord } from "../domain.js";
+import { UnsafeTargetError, type PublicDnsRecord } from "../domain.js";
 import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
 
 export interface BrowserDiagnosticsOptions {
@@ -59,9 +59,12 @@ export async function runBrowserDiagnostics(
     const context = await browser.newContext({
       viewport: { width: 1365, height: 768 },
       userAgent: "publisher-public-revenue-screen-mcp/0.1 live-browser-diagnostics",
+      serviceWorkers: "block",
     });
-    const page = await context.newPage();
-    const blockedHosts = new Set<string>();
+    const unsafeBlockedHosts = new Set<string>();
+    const disabledWebSocketHosts = new Set<string>();
+    const resourceFetchFailures = new Set<string>();
+    const blockedNonGetHosts = new Set<string>();
     const adRequests = new Set<string>();
     const observedRequestUrls = new Set<string>();
     const failedAdRequests: BrowserAdSignal[] = [];
@@ -69,11 +72,21 @@ export async function runBrowserDiagnostics(
     const consoleErrors: BrowserAdSignal[] = [];
     const dnsCache = new Map<string, PublicDnsRecord[]>();
 
-    await page.route("**/*", async (route) => {
+    await context.routeWebSocket(/.*/, async (webSocket) => {
+      recordHost(disabledWebSocketHosts, webSocket.url());
+      await webSocket
+        .close({
+          code: 1008,
+          reason: "WebSocket connections are disabled during guarded browser diagnostics.",
+        })
+        .catch(() => undefined);
+    });
+
+    await context.route("**/*", async (route) => {
       const requestUrl = route.request().url();
       const method = route.request().method().toUpperCase();
       if (!["GET", "HEAD"].includes(method)) {
-        blockedHosts.add("non-get-request");
+        recordHost(blockedNonGetHosts, requestUrl);
         await route.abort();
         return;
       }
@@ -94,15 +107,13 @@ export async function runBrowserDiagnostics(
           headers: resource.headers,
           body: Buffer.from(resource.body),
         });
-      } catch {
-        try {
-          blockedHosts.add(new URL(requestUrl).hostname);
-        } catch {
-          blockedHosts.add("invalid-url");
-        }
+      } catch (error) {
+        recordHost(error instanceof UnsafeTargetError ? unsafeBlockedHosts : resourceFetchFailures, requestUrl);
         await route.abort();
       }
     });
+
+    const page = await context.newPage();
 
     page.on("console", (message) => {
       if (message.type() === "error" && isAdRelatedConsoleMessage(message.text())) {
@@ -250,12 +261,33 @@ export async function runBrowserDiagnostics(
     });
     checks.push({
       name: "browser SSRF guard",
-      status: blockedHosts.size > 0 ? "warn" : "pass",
+      status: unsafeBlockedHosts.size > 0 ? "warn" : "pass",
       evidence:
-        blockedHosts.size > 0
-          ? `Blocked private/local or invalid browser request host(s): ${Array.from(blockedHosts).slice(0, 8).join(", ")}.`
+        unsafeBlockedHosts.size > 0
+          ? `Blocked private/local or unsafe browser request host(s): ${Array.from(unsafeBlockedHosts).slice(0, 8).join(", ")}.`
           : "No private/local browser request hosts were blocked.",
     });
+    if (disabledWebSocketHosts.size > 0) {
+      checks.push({
+        name: "browser WebSocket policy",
+        status: "info",
+        evidence: `Closed WebSocket connection(s) during guarded diagnostics: ${Array.from(disabledWebSocketHosts).slice(0, 8).join(", ")}.`,
+      });
+    }
+    if (blockedNonGetHosts.size > 0) {
+      checks.push({
+        name: "browser non-GET request policy",
+        status: "info",
+        evidence: `Blocked non-GET/HEAD browser request host(s) during guarded diagnostics: ${Array.from(blockedNonGetHosts).slice(0, 8).join(", ")}.`,
+      });
+    }
+    if (resourceFetchFailures.size > 0) {
+      checks.push({
+        name: "browser guarded resource fetch failures",
+        status: "manual_review",
+        evidence: `Resource host(s) could not be fetched through the guarded browser proxy: ${Array.from(resourceFetchFailures).slice(0, 8).join(", ")}.`,
+      });
+    }
 
     if (options.includeScreenshots) {
       try {
@@ -453,6 +485,14 @@ function clip(value: string): string {
 
 function safeBrowserError(value: string): string {
   return clip(value).replace(/[A-Z]:\\[^ ]+/gi, "[local path]");
+}
+
+function recordHost(hosts: Set<string>, requestUrl: string): void {
+  try {
+    hosts.add(new URL(requestUrl).hostname);
+  } catch {
+    hosts.add("invalid-url");
+  }
 }
 
 const AD_PROVIDER_PATTERNS: Array<{ name: string; pattern: RegExp }> = [

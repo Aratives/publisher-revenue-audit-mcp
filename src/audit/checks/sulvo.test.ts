@@ -122,7 +122,7 @@ test("evaluateSulvoAdUnits flags missing Premium Ad Unit finding when no adsense
   assert.ok(result.impact.includes("$210.00 / month"));
 });
 
-test("evaluateSulvoAdUnits whiteLabel option removes non-whiteLabel copy and includes custom partnerId", () => {
+test("evaluateSulvoAdUnits whiteLabel option removes Sulvo copy, links, and IDs", () => {
   const result = evaluateSulvoAdUnits(
     "<html><ins class='adsbygoogle'></ins></html>",
     "homepage",
@@ -137,9 +137,12 @@ test("evaluateSulvoAdUnits whiteLabel option removes non-whiteLabel copy and inc
   );
   assert.equal(result.status, "fail");
   assert.ok(result.recommendation.includes("whitelabeldomain.com"));
-  assert.ok(result.recommendation.includes("partner_id=agency123"));
-  assert.ok(!result.recommendation.includes("https://sulvo.com)")); // The non-whitelabel link format
-  assert.ok(result.recommendation.includes("https://sulvo.com/partner-onboard"));
+  const serialized = JSON.stringify(result);
+  assert.ok(!serialized.includes("Sulvo"), "white-label result should not include Sulvo brand text");
+  assert.ok(!serialized.includes("sulvo"), "white-label result should not include Sulvo hostnames or IDs");
+  assert.ok(!result.recommendation.includes("partner_id=agency123"));
+  assert.ok(result.recommendation.includes("approved partner activation workflow"));
+  assert.ok(result.recommendation.includes("premium-adsense-slot"));
 });
 
 test("evaluateSulvoAdUnits integrates correct industry benchmarks based on vertical (with CPM shared)", () => {

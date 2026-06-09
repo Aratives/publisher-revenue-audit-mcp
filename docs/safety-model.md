@@ -6,11 +6,11 @@ This MCP server performs public website diagnostics. Public URL analysis can bec
 
 The implementation must:
 
-- Accept only public HTTP(S) domains.
+- Accept only public HTTP(S) domains on standard HTTP(S) ports.
 - Normalize bare domains to HTTPS.
-- Reject `localhost`, loopback, private IP ranges, link-local IPs, multicast IPs, and internal hostnames.
+- Reject `localhost`, loopback, private IP ranges, link-local IPs, multicast IPs, internal hostnames, and non-standard ports.
 - Resolve DNS before connecting, reject private/reserved resolved addresses, and pin the Node HTTP/TLS request to the validated address.
-- Route optional browser diagnostics through the same guarded Node fetcher instead of allowing direct browser network access to HTTP(S) resources.
+- Route optional browser diagnostics through the same guarded Node fetcher instead of allowing direct browser network access to HTTP(S) resources, block Service Workers, and close WebSocket connections.
 - Enforce request timeouts.
 - Enforce maximum response size.
 - Limit concurrent collection tasks.

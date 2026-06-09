@@ -9,6 +9,7 @@ import type { RevenueAuditFinding, RevenueAuditReport } from "./types.js";
 export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">): string {
   const lines: string[] = [];
   const isWhiteLabel = report.whiteLabel === true;
+  const includeEvidence = report.includeEvidence !== false;
 
   if (isWhiteLabel) {
     lines.push(`# Publisher Monetization & Yield Audit: ${report.domain}`);
@@ -71,28 +72,32 @@ export function buildMarkdownReport(report: Omit<RevenueAuditReport, "markdown">
     lines.push("No urgent yield issues detected.");
     lines.push("");
   } else {
-    for (const finding of actionable) renderFinding(lines, finding);
+    for (const finding of actionable) renderFinding(lines, finding, includeEvidence);
   }
 
   const manualReview = visibleFindings(report.findings).filter((finding) => finding.status === "manual_review");
   if (manualReview.length > 0) {
     lines.push("## Items Pending Manual Review");
     lines.push("");
-    for (const finding of manualReview) renderFinding(lines, finding);
+    for (const finding of manualReview) renderFinding(lines, finding, includeEvidence);
   }
 
   const contextFindings = visibleFindings(report.findings).filter((finding) => ["info", "pass"].includes(finding.status));
   if (contextFindings.length > 0) {
     lines.push("## Verifiable Passed Metrics");
     lines.push("");
-    for (const finding of contextFindings) renderFinding(lines, finding);
+    for (const finding of contextFindings) renderFinding(lines, finding, includeEvidence);
   }
 
   if (!isWhiteLabel) {
     lines.push("## Checks Run");
     lines.push("");
     for (const check of report.checksRun) {
-      lines.push(`- [${check.status.toUpperCase()}] ${check.name}: ${check.evidence}`);
+      lines.push(
+        includeEvidence
+          ? `- [${check.status.toUpperCase()}] ${check.name}: ${check.evidence}`
+          : `- [${check.status.toUpperCase()}] ${check.name}`,
+      );
     }
   }
 
@@ -128,11 +133,13 @@ function visibleFindings(findings: RevenueAuditFinding[]): RevenueAuditFinding[]
   return [...findings].sort((a, b) => (priority.get(a.status) ?? 9) - (priority.get(b.status) ?? 9));
 }
 
-function renderFinding(lines: string[], finding: RevenueAuditFinding): void {
+function renderFinding(lines: string[], finding: RevenueAuditFinding, includeEvidence: boolean): void {
   lines.push(`### [${finding.status.toUpperCase()}] ${finding.title}`);
   lines.push("");
-  lines.push(`Evidence: ${finding.evidence}`);
-  lines.push("");
+  if (includeEvidence) {
+    lines.push(`Evidence: ${finding.evidence}`);
+    lines.push("");
+  }
   lines.push(`Why it matters: ${finding.impact}`);
   lines.push("");
   lines.push(`First action: ${finding.recommendation}`);

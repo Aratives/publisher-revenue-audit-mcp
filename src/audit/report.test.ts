@@ -61,3 +61,38 @@ test("buildMarkdownReport renders readable sections instead of dense matrices", 
   assert.match(markdown, /audit-artifacts\/example\.com\/homepage-browser-render\.png/);
   assert.doesNotMatch(markdown, /\| Priority \| Issue \| Impact \|/);
 });
+
+test("buildMarkdownReport suppresses evidence snippets when includeEvidence is false", () => {
+  const report: Omit<RevenueAuditReport, "markdown"> = {
+    domain: "example.com",
+    generatedAt: "2026-05-12T00:00:00.000Z",
+    status: "completed",
+    summary: "Audit summary.",
+    findings: [
+      {
+        status: "warn",
+        title: "Rendered ad slot inventory",
+        evidence: "10 slots, 4 collapsed.",
+        impact: "Collapsed slots can reduce monetizable opportunities.",
+        recommendation: "Validate rendered slots against GAM.",
+        confidence: "medium",
+      },
+    ],
+    revenueImpactMatrix: [],
+    checksRun: [
+      {
+        name: "rendered ad slot inventory",
+        status: "warn",
+        evidence: "10 slots, 4 collapsed.",
+      },
+    ],
+    artifacts: [],
+    limitations: ["Public samples are directional."],
+    includeEvidence: false,
+  };
+
+  const markdown = buildMarkdownReport(report);
+  assert.doesNotMatch(markdown, /Evidence: 10 slots/);
+  assert.match(markdown, /- \[WARN\] rendered ad slot inventory/);
+  assert.doesNotMatch(markdown, /rendered ad slot inventory: 10 slots/);
+});

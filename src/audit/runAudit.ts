@@ -41,6 +41,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
 
   let domain = input.domain;
   let status: RevenueAuditReport["status"] = "completed";
+  let homepageAuditable = false;
 
   try {
     const target = normalizeTarget(input.domain);
@@ -53,57 +54,74 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       evidence: `${homepage.url} returned HTTP ${homepage.status}.`,
     });
 
-    const htmlResult = analyzeHtml(homepage.body, "homepage", input.metrics, input.vertical, {
-      domain,
-      whiteLabel: input.options?.whiteLabel,
-      partnerId: input.options?.partnerId,
-    });
-    findings.push(...htmlResult.findings);
-    checksRun.push(...htmlResult.checks);
+    homepageAuditable = homepage.status >= 200 && homepage.status < 300 && Boolean(homepage.body.trim());
+    if (homepageAuditable) {
+      const htmlResult = analyzeHtml(homepage.body, "homepage", input.metrics, input.vertical, {
+        domain,
+        whiteLabel: input.options?.whiteLabel,
+        partnerId: input.options?.partnerId,
+      });
+      findings.push(...htmlResult.findings);
+      checksRun.push(...htmlResult.checks);
 
-    const articleUrls = maxPages > 1 ? discoverLikelyArticleUrls(homepage.body, target.origin).slice(0, maxPages - 1) : [];
-    if (articleUrls.length > 0) {
-      const articleResults = await Promise.all(
-        articleUrls.map((articleUrl, index) =>
-          limit(async () => {
-            try {
-              const article = await fetchPublicText(articleUrl);
-              checksRun.push({
-                name: `content page fetch ${index + 1}`,
-                status: article.status >= 200 && article.status < 300 ? "pass" : "warn",
-                evidence: `${article.url} returned HTTP ${article.status}.`,
-              });
-              return analyzeHtml(article.body, `content page ${index + 1}`, {}, input.vertical, {
-                includeRevenueMetrics: false,
-                domain,
-                whiteLabel: input.options?.whiteLabel,
-                partnerId: input.options?.partnerId,
-              });
-            } catch (error) {
-              status = "partial";
-              checksRun.push({
-                name: `content page fetch ${index + 1}`,
-                status: "manual_review",
-                evidence: error instanceof Error ? error.message : String(error),
-              });
-              return null;
-            }
-          }),
-        ),
-      );
-      for (const articleResult of articleResults) {
-        if (!articleResult) continue;
-        findings.push(...articleResult.findings);
-        checksRun.push(...articleResult.checks);
+      const articleUrls = maxPages > 1 ? discoverLikelyArticleUrls(homepage.body, target.origin).slice(0, maxPages - 1) : [];
+      if (articleUrls.length > 0) {
+        const articleResults = await Promise.all(
+          articleUrls.map((articleUrl, index) =>
+            limit(async () => {
+              try {
+                const article = await fetchPublicText(articleUrl);
+                checksRun.push({
+                  name: `content page fetch ${index + 1}`,
+                  status: article.status >= 200 && article.status < 300 ? "pass" : "warn",
+                  evidence: `${article.url} returned HTTP ${article.status}.`,
+                });
+                if (article.status < 200 || article.status >= 300 || !article.body.trim()) {
+                  status = "partial";
+                  return null;
+                }
+                return analyzeHtml(article.body, `content page ${index + 1}`, {}, input.vertical, {
+                  includeRevenueMetrics: false,
+                  domain,
+                  whiteLabel: input.options?.whiteLabel,
+                  partnerId: input.options?.partnerId,
+                });
+              } catch (error) {
+                status = "partial";
+                checksRun.push({
+                  name: `content page fetch ${index + 1}`,
+                  status: "manual_review",
+                  evidence: error instanceof Error ? error.message : String(error),
+                });
+                return null;
+              }
+            }),
+          ),
+        );
+        for (const articleResult of articleResults) {
+          if (!articleResult) continue;
+          findings.push(...articleResult.findings);
+          checksRun.push(...articleResult.checks);
+        }
+      } else {
+        checksRun.push({
+          name: "content page discovery",
+          status: "manual_review",
+          evidence:
+            maxPages > 1
+              ? "No likely same-domain article/content link was found in the homepage HTML."
+              : "Content page discovery was skipped because maxPages=1.",
+        });
       }
     } else {
-      checksRun.push({
-        name: "content page discovery",
-        status: "manual_review",
-        evidence:
-          maxPages > 1
-            ? "No likely same-domain article/content link was found in the homepage HTML."
-            : "Content page discovery was skipped because maxPages=1.",
+      status = "partial";
+      findings.push({
+        status: "fail",
+        title: "Homepage fetch not auditable",
+        evidence: `${homepage.url} returned HTTP ${homepage.status}${homepage.body.trim() ? "" : " with an empty body"}.`,
+        impact: "The screen cannot rely on static homepage evidence when the fetched page is an error, redirect failure, or empty response.",
+        recommendation: "Confirm the public homepage is reachable over HTTPS before interpreting monetization, consent, or layout findings.",
+        confidence: "high",
       });
     }
 
@@ -129,7 +147,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       });
     }
 
-    if (input.options?.enableBrowser) {
+    if (input.options?.enableBrowser && homepageAuditable) {
       const browserResult = await limit(() =>
         runBrowserDiagnostics(target.homepageUrl, {
           domain,
@@ -141,9 +159,15 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       checksRun.push(...browserResult.checks);
       artifacts.push(...browserResult.artifacts);
       if (browserResult.checks.some((check) => check.status === "manual_review")) status = "partial";
+    } else if (input.options?.enableBrowser && !homepageAuditable) {
+      checksRun.push({
+        name: "live browser diagnostics",
+        status: "manual_review",
+        evidence: "Skipped because the homepage fetch did not return auditable public HTML.",
+      });
     }
 
-    if (input.options?.enablePageSpeed) {
+    if (input.options?.enablePageSpeed && homepageAuditable) {
       const pageSpeedResult = await limit(() =>
         runPageSpeedDiagnostics(target.homepageUrl, {
           strategy: input.options?.pageSpeedStrategy,
@@ -152,6 +176,12 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       findings.push(...pageSpeedResult.findings);
       checksRun.push(...pageSpeedResult.checks);
       if (pageSpeedResult.checks.some((check) => check.status === "manual_review")) status = "partial";
+    } else if (input.options?.enablePageSpeed && !homepageAuditable) {
+      checksRun.push({
+        name: "PageSpeed diagnostics",
+        status: "manual_review",
+        evidence: "Skipped because the homepage fetch did not return auditable public HTML.",
+      });
     }
   } catch (error) {
     status = "failed";
@@ -204,21 +234,25 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     findings[genericIndex] = upgradedFinding;
   }
 
+  const includeEvidence = input.options?.includeEvidence !== false;
   const finalFindings = sortFindingsByMateriality(dedupeFindings(findings));
   const summary = summarize(domain, finalFindings, status, input.options?.whiteLabel);
-  const revenueImpactMatrix = buildImpactMatrix(finalFindings, input.options?.whiteLabel);
+  const reportFindings = includeEvidence ? finalFindings : redactFindingEvidence(finalFindings);
+  const reportChecksRun = includeEvidence ? checksRun : redactCheckEvidence(checksRun);
+  const revenueImpactMatrix = buildImpactMatrix(reportFindings, input.options?.whiteLabel);
   const reportWithoutMarkdown = {
     domain,
     generatedAt,
     status,
     summary,
-    findings: finalFindings,
+    findings: reportFindings,
     revenueImpactMatrix,
-    checksRun,
+    checksRun: reportChecksRun,
     artifacts,
     limitations,
     whiteLabel: input.options?.whiteLabel,
     partnerId: input.options?.partnerId,
+    includeEvidence,
   };
   const markdown = buildMarkdownReport(reportWithoutMarkdown);
 
@@ -285,10 +319,11 @@ export function summarize(
   const hasActivePremium = findings.some((f) => f.title.toLowerCase().includes("unblocked revenue") && f.status === "pass");
   const hasAdsenseLeak = findings.some((f) => f.title.toLowerCase().includes("adsense conversion yield leak"));
   const wrapperFinding = findings.find((f) => f.title.toLowerCase().includes("managed wrapper yield leak"));
+  const hasPremiumGap = findings.some((f) => f.title.toLowerCase().includes("premium ad unit") && f.status !== "pass");
 
   if (!hasActivePremium) {
     if (hasAdsenseLeak) {
-      return baseSummary + ` CRITICAL OPPORTUNITY: Google AdSense-formatted units were detected without active unblocked revenue optimization. Converting standard AdSense units to ${brand}${brandUrl} yields better results in over 95% of deployments, unlocking premium demand and recovering up to 45% of previously blocked impressions.`;
+      return baseSummary + ` Directional opportunity: Google AdSense-formatted units were detected without active unblocked revenue optimization. Treat conversion to ${brand}${brandUrl} as a hypothesis to validate against publisher-side yield, adblock, consent, and demand data.`;
     }
     if (wrapperFinding) {
       const titleLower = wrapperFinding.title.toLowerCase();
@@ -301,9 +336,11 @@ export function summarize(
         wrapperName = "Ezoic";
       }
       const wrapperPronoun = wrapperName.includes("and") ? "these legacy, high-fee managed wrappers" : `this legacy, high-fee managed wrapper (${wrapperName})`;
-      return baseSummary + ` CRITICAL OPPORTUNITY: A legacy managed wrapper (${wrapperName}) was detected without active unblocked revenue optimization. Converting ${wrapperPronoun} to ${brand}${brandUrl} yields better results in over 80% of deployments, eliminating high middleman revenue splits, reducing latency, and recovering up to 45% of previously blocked impressions.`;
+      return baseSummary + ` Directional opportunity: a legacy managed wrapper (${wrapperName}) was detected without active unblocked revenue optimization. Treat conversion of ${wrapperPronoun} to ${brand}${brandUrl} as a hypothesis to validate against net revenue, latency, consent, and adblock recovery data.`;
     }
-    return baseSummary + ` A major monetization gap was identified: the publisher lacks high-paying unblocked ${brand.toLowerCase()}, leaving an estimated 20% to 45% of traffic completely unmonetized due to adblockers, missing GDPR consent, and privacy shields. Deploying unblocked ad units is the highest-impact action to recover lost yield.`;
+    if (hasPremiumGap) {
+      return baseSummary + ` A possible monetization gap was identified: no active unblocked ${brand.toLowerCase()} was visible in the public sample. Validate the potential upside with the publisher's real adblock rate, consent loss, fill, CPM, and revenue-per-session data before making commercial claims.`;
+    }
   }
 
   return baseSummary;
@@ -312,6 +349,20 @@ export function summarize(
 function buildImpactMatrix(findings: RevenueAuditFinding[], whiteLabel?: boolean): RevenueImpactMatrixItem[] {
   const actionable = findings.filter((finding) => ["fail", "warn", "manual_review"].includes(finding.status));
   return actionable.slice(0, 8).map((finding) => impactRowForFinding(finding, whiteLabel));
+}
+
+function redactFindingEvidence(findings: RevenueAuditFinding[]): RevenueAuditFinding[] {
+  return findings.map((finding) => ({
+    ...finding,
+    evidence: "Evidence omitted because includeEvidence=false.",
+  }));
+}
+
+function redactCheckEvidence(checks: CheckRun[]): CheckRun[] {
+  return checks.map((check) => ({
+    ...check,
+    evidence: "Evidence omitted because includeEvidence=false.",
+  }));
 }
 
 function normalizeMaxPages(value: number | undefined): number {

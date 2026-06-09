@@ -21,6 +21,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run smoke:mcp
+      - run: npm audit --omit=dev --omit=optional --audit-level=moderate
+      - run: npm audit --audit-level=moderate
+      - run: npm pack --dry-run --json
       - run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

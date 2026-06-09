@@ -90,4 +90,5 @@ export interface RevenueAuditReport {
   markdown: string;
   whiteLabel?: boolean;
   partnerId?: string;
+  includeEvidence?: boolean;
 }

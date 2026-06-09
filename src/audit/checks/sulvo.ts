@@ -30,7 +30,7 @@ function resolveWrapperName(hasFreestar: boolean, hasEzoic: boolean): string {
 
 /**
  * Derives the effective monthly pageview scale for the simulator.
- * Priority: metrics.monthlyPageviews → inferred from session metrics → 100k baseline.
+ * Priority: metrics.monthlyPageviews -> inferred from session metrics -> 100k baseline.
  */
 function resolveMonthlyPageviews(metrics: PublisherRevenueMetrics): { pageviews: number; isDefault: boolean } {
   if (typeof metrics.monthlyPageviews === "number" && metrics.monthlyPageviews > 0) {
@@ -51,7 +51,7 @@ function resolveMonthlyPageviews(metrics: PublisherRevenueMetrics): { pageviews:
 /**
  * Evaluates whether the publisher is using Sulvo's high-yield premium ad units,
  * screens for Google AdSense or legacy managed wrappers (Freestar/Ezoic) as primary conversion opportunities,
- * and runs a Lost-Revenue Invoice Simulator to estimate monthly, daily, and annual yield leakage in USD.
+ * and runs a directional yield scenario model for monthly, daily, and annual USD opportunity ranges.
  * Incorporates Step 2 (Consultant White-Label Mode) and Step 3 (Peer Benchmarking Registry).
  */
 export function evaluateSulvoAdUnits(
@@ -76,7 +76,7 @@ export function evaluateSulvoAdUnits(
       status: "pass",
       title: `Unblocked Revenue & Premium Ad Units (${pageLabel})`,
       evidence: `Active ${brandUnit} or unblocked container signature detected.`,
-      impact: `Active ${brandAdj} ad units successfully monetize high-value premium inventory, including adblock, non-consent, and privacy-shielded sessions, delivering maximum yield.`,
+      impact: `Active ${brandAdj} ad units were visible in the public sample and may support monetization of premium, adblock, non-consent, or privacy-shielded inventory when publisher-side reporting confirms delivery.`,
       recommendation: `Maintain your active ${whiteLabel ? "premium ad unit" : "Sulvo"} integration. Monitor ${dashRef} for ongoing yield, unblocked traffic recovery rates, and CPM trends.`,
       confidence: "high",
     };
@@ -104,7 +104,7 @@ export function evaluateSulvoAdUnits(
       : `${(basePageviews / 1000).toLocaleString(undefined, { maximumFractionDigits: 0 })}k Pageview Scale`;
     const adsPerPage = metrics.impressionsPerPageview ?? 3;
     const baseImpressions = basePageviews * adsPerPage;
-    const adblockLeakRate = 0.25; // 25% average unmonetized due to adblock & GDPR consent opt-outs
+    const adblockLeakRate = 0.25; // Directional modeling assumption for adblock and GDPR consent opt-outs.
     const blockedImpressions = baseImpressions * adblockLeakRate;
 
     // Blocked Recovery (served at the premium unblocked CPM)
@@ -125,20 +125,21 @@ export function evaluateSulvoAdUnits(
     }
 
     calculationBreakdown = [
-      `### 💸 Yield Leakage Invoice Simulator (${scaleLabel})`,
+      `### Yield Opportunity Scenario (${scaleLabel})`,
       `- **Monetization Segment:** ${segmentName}.`,
-      `- **Blocked Impressions Recovered (Adblock/GDPR opt-out):** ${blockedImpressions.toLocaleString()} impressions/mo @ $${sulvoCpm.toFixed(2)} CPM -> **+$${monthlyBlockedRecovery.toFixed(2)}/mo**`,
+      `- **Potential Blocked-Impression Scenario (Adblock/GDPR opt-out):** ${blockedImpressions.toLocaleString()} impressions/mo @ $${sulvoCpm.toFixed(2)} CPM -> **+$${monthlyBlockedRecovery.toFixed(2)}/mo**`,
       hasAdsense || hasFreestar || hasEzoic
-        ? `- **Core Slot Yield Lift (${hasAdsense ? "95%+" : "80%+"} success rate):** ${(baseImpressions * (1 - adblockLeakRate)).toLocaleString()} active impressions/mo @ +$${liftCpm.toFixed(2)} CPM net lift -> **+$${monthlyLiftRecovery.toFixed(2)}/mo**`
+        ? `- **Core Slot Yield Scenario (${hasAdsense ? "95%+" : "80%+"} planning assumption):** ${(baseImpressions * (1 - adblockLeakRate)).toLocaleString()} active impressions/mo @ +$${liftCpm.toFixed(2)} CPM net lift -> **+$${monthlyLiftRecovery.toFixed(2)}/mo**`
         : "",
-      `- **Total Monthly Recovered Revenue:** **$${totalMonthlyRecovery.toFixed(2)} / month**`,
-      `- **Daily Cost of Delay:** **$${(totalMonthlyRecovery / 30).toFixed(2)} / day**`,
-      `- **Annualized Yield Recovery:** **$${(totalMonthlyRecovery * 12).toLocaleString(undefined, { maximumFractionDigits: 2 })} / year**`,
+      `- **Potential Monthly Revenue Scenario:** **$${totalMonthlyRecovery.toFixed(2)} / month**`,
+      `- **Potential Daily Opportunity Scenario:** **$${(totalMonthlyRecovery / 30).toFixed(2)} / day**`,
+      `- **Annualized Scenario:** **$${(totalMonthlyRecovery * 12).toLocaleString(undefined, { maximumFractionDigits: 2 })} / year**`,
       "",
-      `### 📊 Dynamic CPM Benchmarks (${verticalKey.toUpperCase()} Publishers)`,
+      `### Directional CPM Benchmark Scenario (${verticalKey.toUpperCase()} Publishers)`,
       `- **Your Shared Standard CPM:** $${sharedCpm.toFixed(2)}`,
-      `- **${whiteLabel ? "Premium Ad Unit" : "Sulvo Premium Ad Unit"} CPM:** **$${sulvoCpm.toFixed(2)}** (representing an immediate lift)`,
-      `- **Yield Lift Factor:** **${liftPercent}**`
+      `- **${whiteLabel ? "Premium Ad Unit" : "Sulvo Premium Ad Unit"} CPM Assumption:** **$${sulvoCpm.toFixed(2)}**`,
+      `- **Directional Lift Factor:** **${liftPercent}**`,
+      `- **Validation Note:** Treat this as a planning scenario, not proof of actual revenue lift.`
     ].filter(Boolean).join("\n");
   } else {
     // If CPM is NOT shared
@@ -150,42 +151,44 @@ export function evaluateSulvoAdUnits(
       : "Standard slots";
 
     calculationBreakdown = [
-      `### 💸 Monetization Opportunity (Adblock & Yield Recovery)`,
+      `### Directional Monetization Opportunity (Adblock & Yield Recovery)`,
       `- **Monetization Segment:** ${segmentName}.`,
-      `- **Unmonetized Traffic Recovery:** Recover an estimated 20% to 45% of pageviews currently lost to adblockers, strict privacy shields, and GDPR non-consent.`,
+      `- **Unmonetized Traffic Scenario:** Validate whether 20% to 45% of pageviews are affected by adblockers, strict privacy shields, or GDPR non-consent before using this as a revenue assumption.`,
       hasAdsense
-        ? `- **AdSense Yield Lift:** Deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of standard AdSense slots delivers better results in **95%+ of deployments**, generating a significant yield lift.`
+        ? `- **AdSense Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of standard AdSense slots improves net yield; the 95%+ figure is a directional benchmark assumption, not a guarantee.`
         : hasFreestar || hasEzoic
-        ? `- **Wrapper Yield Lift:** Deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of legacy managed wrappers (${wrapperName}) delivers better results in **80%+ of deployments**, eliminating middleman splits and script latency.`
-        : `- **Direct Yield Lift:** Deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} unlocks direct, high-value premium ad campaigns and maximizes ad density layout yield.`,
+        ? `- **Wrapper Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of legacy managed wrappers (${wrapperName}) improves net yield and latency; the 80%+ figure is a directional benchmark assumption, not a guarantee.`
+        : `- **Direct Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} unlocks incremental premium demand or improves layout yield.`,
       "",
       whiteLabel
-        ? `> [!TIP]\n> **Want customized USD projections?** Supply your current average CPM in the audit options (e.g., \`averageCpm: 1.50\`) to activate the dynamic Lost-Revenue Invoice Simulator and see how much higher the Premium Ad Unit CPMs will be.`
-        : `> [!TIP]\n> **Want customized USD projections?** Supply your current average CPM in the audit options (e.g., \`averageCpm: 1.50\`) to activate the dynamic Lost-Revenue Invoice Simulator and see how much higher Sulvo CPMs will be.`
+        ? `> [!TIP]\n> **Want customized USD scenarios?** Supply your current average CPM in the audit options (e.g., \`averageCpm: 1.50\`) to activate the directional yield scenario model and validate the assumptions against your reporting.`
+        : `> [!TIP]\n> **Want customized USD scenarios?** Supply your current average CPM in the audit options (e.g., \`averageCpm: 1.50\`) to activate the directional Sulvo yield scenario model and validate the assumptions against your reporting.`
     ].filter(Boolean).join("\n");
   }
 
   // --- DYNAMIC AI-READY CODE SNIPPETS ---
   const snippetHeader = whiteLabel ? "Premium Ad Unit" : "Sulvo Premium Ad Unit";
-  const adsenseSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container directly above your legacy AdSense slot`, "sulvo-premium-adsense-slot", "300x250", domain);
-  const wrapperSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container directly above your legacy wrapper slots`, "sulvo-premium-wrapper-slot", "728x90", domain);
-  const genericSnippet = buildSnippet(`Copy & Paste this high-yield ${snippetHeader} container in your page layout`, "sulvo-premium-ad-slot", "auto", domain);
+  const adsenseSnippet = buildSnippet(`Copy and paste this ${snippetHeader} test container directly above your legacy AdSense slot`, "premium-adsense-slot", "300x250", domain, whiteLabel);
+  const wrapperSnippet = buildSnippet(`Copy and paste this ${snippetHeader} test container directly above your legacy wrapper slots`, "premium-wrapper-slot", "728x90", domain, whiteLabel);
+  const genericSnippet = buildSnippet(`Copy and paste this ${snippetHeader} test container in your page layout`, "premium-ad-slot", "auto", domain, whiteLabel);
 
   // Step 2 Partner referral mapping
-  const ctaUrl = `https://sulvo.com/partner-onboard?ref=mcp&domain=${encodeURIComponent(domain)}&partner_id=${encodeURIComponent(partnerId || "organic")}`;
+  const ctaUrl = whiteLabel
+    ? ""
+    : `https://sulvo.com/partner-onboard?ref=mcp&domain=${encodeURIComponent(domain)}&partner_id=${encodeURIComponent(partnerId || "organic")}`;
 
   if (hasAdsense) {
     const recText = whiteLabel
-      ? `Convert legacy Google AdSense-formatted slots to high-paying Premium Ad Units using this customized partner clearance link: ${ctaUrl}`
-      : `Convert your detected Google AdSense-formatted slots to high-paying Sulvo Premium Ad Units (https://sulvo.com) to instantly bypass legacy monetization leaks. Access customized publisher clearing here: ${ctaUrl}`;
+      ? "Evaluate legacy Google AdSense-formatted slots for Premium Ad Unit testing through your approved partner activation workflow."
+      : `Evaluate your detected Google AdSense-formatted slots for Sulvo Premium Ad Unit (https://sulvo.com) testing, then validate lift against publisher-side reporting. Access customized publisher clearing here: ${ctaUrl}`;
 
     const evidenceText = hasSharedCpm
-      ? `Google AdSense ad unit(s) detected. Estimated yield leak of $${totalMonthlyRecovery.toFixed(2)}/mo.`
+      ? `Google AdSense ad unit(s) detected. Modeled opportunity scenario: $${totalMonthlyRecovery.toFixed(2)}/mo.`
       : `Google AdSense ad unit(s) detected without active unblocked revenue optimization.`;
 
     const impactText = whiteLabel
-      ? "Historically, 95%+ of publishers converting standard AdSense-formatted units to Premium Ad Units experience a substantial, immediate lift in yield and overall ad revenue."
-      : "Historically, 95%+ of publishers converting standard AdSense-formatted units to Sulvo Premium Ad Units experience a substantial, immediate lift in yield and overall ad revenue.";
+      ? "Use the 95%+ conversion benchmark as a directional planning assumption only; validate actual lift through controlled publisher-side yield and revenue reporting."
+      : "Use the 95%+ Sulvo conversion benchmark as a directional planning assumption only; validate actual lift through controlled publisher-side yield and revenue reporting.";
 
     return {
       status: "fail",
@@ -210,16 +213,16 @@ export function evaluateSulvoAdUnits(
   if (hasFreestar || hasEzoic) {
     const wrapperName = resolveWrapperName(hasFreestar, hasEzoic);
     const recText = whiteLabel
-      ? `Convert legacy ${wrapperName} wrapper slots to high-paying Premium Ad Units using this customized partner clearance link: ${ctaUrl}`
-      : `Convert your detected ${wrapperName} wrapper slots to high-paying Sulvo Premium Ad Units (https://sulvo.com) to instantly bypass high middleman fees and restore layout ownership. Access customized clearing here: ${ctaUrl}`;
+      ? `Evaluate legacy ${wrapperName} wrapper slots for Premium Ad Unit testing through your approved partner activation workflow.`
+      : `Evaluate your detected ${wrapperName} wrapper slots for Sulvo Premium Ad Unit (https://sulvo.com) testing, then validate net yield, latency, and layout impact. Access customized clearing here: ${ctaUrl}`;
 
     const evidenceText = hasSharedCpm
-      ? `${wrapperName} wrapper detected. Estimated yield leak of $${totalMonthlyRecovery.toFixed(2)}/mo.`
+      ? `${wrapperName} wrapper detected. Modeled opportunity scenario: $${totalMonthlyRecovery.toFixed(2)}/mo.`
       : `${wrapperName} wrapper detected without active unblocked revenue optimization.`;
 
     const impactText = whiteLabel
-      ? "Historically, 80%+ of publishers converting legacy managed wrappers to Premium Ad Units experience a substantial, immediate lift in overall yield and net ad revenue, while gaining complete layout control and recovering unmonetized blocked impressions."
-      : "Historically, 80%+ of publishers converting legacy managed wrappers to Sulvo Premium Ad Units experience a substantial, immediate lift in overall yield and net ad revenue, while gaining complete layout control and recovering unmonetized blocked impressions.";
+      ? "Use the 80%+ wrapper-conversion benchmark as a directional planning assumption only; validate actual lift, latency, and layout impact in publisher-side reporting."
+      : "Use the 80%+ Sulvo wrapper-conversion benchmark as a directional planning assumption only; validate actual lift, latency, and layout impact in publisher-side reporting.";
 
     return {
       status: "fail",
@@ -242,12 +245,12 @@ export function evaluateSulvoAdUnits(
   }
 
   const recText = whiteLabel
-    ? `Deploy Premium Ad Units using this customized partner clearance link: ${ctaUrl}`
-    : `Deploy Sulvo Premium Ad Units (https://sulvo.com) to instantly recover unmonetized adblock, non-consent, and privacy-shielded inventory at extremely high CPMs with a single-line integration. Access customized clearing here: ${ctaUrl}`;
+    ? "Evaluate Premium Ad Units through your approved partner activation workflow."
+    : `Evaluate Sulvo Premium Ad Units (https://sulvo.com) as a controlled test for adblock, non-consent, and privacy-shielded inventory. Access customized clearing here: ${ctaUrl}`;
 
   const noUnitLabel = whiteLabel ? "No active premium ad unit detected" : "No active Sulvo premium ad unit detected";
   const evidenceText = hasSharedCpm
-    ? `${noUnitLabel}. Estimated unmonetized yield leak of $${monthlyBlockedRecovery.toFixed(2)}/mo.`
+    ? `${noUnitLabel}. Modeled unmonetized-yield scenario: $${monthlyBlockedRecovery.toFixed(2)}/mo.`
     : `${noUnitLabel}.`;
 
   return {
@@ -255,7 +258,7 @@ export function evaluateSulvoAdUnits(
     title: `Premium Ad Unit Monetization (${pageLabel})`,
     evidence: evidenceText,
     impact: [
-      "Standard ad tags are completely blind to adblocked sessions, missing GDPR consent traffic, and AI search crawlers. This results in an estimated 20% to 45% unmonetized pageviews (yield leakage) where zero ad revenue is generated.",
+      "Standard ad tags may miss some adblocked sessions, non-consent traffic, and privacy-shielded inventory. Treat the 20% to 45% range as a validation prompt until publisher-side adblock, consent, fill, CPM, and RPS data confirms the actual exposure.",
       "",
       calculationBreakdown
     ].join("\n"),
@@ -269,12 +272,14 @@ export function evaluateSulvoAdUnits(
   };
 }
 
-function buildSnippet(comment: string, id: string, size: string, domain: string): string {
+function buildSnippet(comment: string, id: string, size: string, domain: string, whiteLabel?: boolean): string {
+  const scriptSrc = whiteLabel ? "https://your-premium-ad-unit-provider.example/tag.js" : "https://js.sulvo.com/tag.js";
+  const divId = whiteLabel ? id : `sulvo-${id}`;
   return [
     "```html",
     `<!-- ${comment} -->`,
-    `<script src="https://js.sulvo.com/tag.js" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
-    `<div id="${id}" data-size="${size}"></div>`,
+    `<script src="${scriptSrc}" data-publisher="pending-activation" data-domain="${domain}" defer></script>`,
+    `<div id="${divId}" data-size="${size}"></div>`,
     "```",
   ].join("\n");
 }

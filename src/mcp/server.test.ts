@@ -49,6 +49,13 @@ test("MCP server exposes public audit tools and schemas", async () => {
     const benchmarkText = getText(benchmarkResult);
     assert.ok(benchmarkText.includes("Industry Monetization Benchmarks"));
     assert.ok(benchmarkText.includes("+216%"));
+
+    const defaultBenchmarkResult = await client.callTool({
+      name: "get_publisher_monetization_benchmarks",
+      arguments: {},
+    });
+    assert.equal(defaultBenchmarkResult.isError, undefined);
+    assert.ok(getText(defaultBenchmarkResult).includes("Industry Monetization Benchmarks: OTHER"));
   } finally {
     await client.close();
     await server.close();

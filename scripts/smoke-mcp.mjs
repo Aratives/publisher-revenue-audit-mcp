@@ -18,6 +18,7 @@ try {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
+  assert(names.includes("get_publisher_monetization_benchmarks"), "benchmark tool missing");
   assert(names.includes("get_publisher_revenue_audit_checklist"), "checklist tool missing");
   assert(names.includes("run_publisher_revenue_audit"), "screen tool missing");
 
@@ -35,6 +36,12 @@ try {
   const parsed = JSON.parse(jsonText);
   assert(parsed.status === "failed", "localhost safety screen should fail");
   assert(parsed.findings?.[0]?.title === "Audit target failed validation or fetch", "unexpected safety finding");
+
+  const benchmarks = await client.callTool({
+    name: "get_publisher_monetization_benchmarks",
+    arguments: {},
+  });
+  assertTextIncludes(benchmarks, "Industry Monetization Benchmarks: OTHER");
 
   const markdownResult = await client.callTool({
     name: "run_publisher_revenue_audit",
