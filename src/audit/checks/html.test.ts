@@ -43,6 +43,31 @@ test("analyzeHtml produces pass/info findings for cleaner HTML", () => {
   assert.equal(findStatus(result, "Dashboard fill rate"), "pass");
 });
 
+test("analyzeHtml detects Mediavine and MonetizeMore managed wrapper signals", () => {
+  const html = [
+    "<html><head>",
+    "<script src='https://scripts.mediavine.com/tags/example-site.js'></script>",
+    "<script>window.PubGuru = { lightning: true };</script>",
+    "</head><body>Article</body></html>",
+  ].join("");
+  const signals = extractSignals(html);
+  assert.equal(signals.hasMediavine, true);
+  assert.equal(signals.hasMonetizeMore, true);
+
+  const result = analyzeHtml(html, "homepage", {}, "other", { includeRevenueMetrics: false });
+  const stackCheck = result.checks.find((check) => check.name === "ad stack signals (homepage)");
+  assert.ok(stackCheck?.evidence.includes("Mediavine Wrapper"));
+  assert.ok(stackCheck?.evidence.includes("MonetizeMore / PubGuru Wrapper"));
+  assert.ok(
+    result.findings.some(
+      (finding) =>
+        finding.title.includes("Managed Wrapper Yield Leak") &&
+        finding.title.includes("Mediavine") &&
+        finding.title.includes("MonetizeMore / PubGuru"),
+    ),
+  );
+});
+
 function findStatus(result: ReturnType<typeof analyzeHtml>, titlePrefix: string): string | undefined {
   return result.findings.find((finding) => finding.title.startsWith(titlePrefix))?.status;
 }

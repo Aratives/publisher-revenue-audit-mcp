@@ -105,6 +105,38 @@ test("evaluateSulvoAdUnits flags Ezoic conversion opportunity (with CPM shared)"
   assert.ok(result.impact.includes("$922.50 / month"));
 });
 
+test("evaluateSulvoAdUnits flags Mediavine conversion opportunity", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><script src='https://scripts.mediavine.com/tags/example-site.js'></script></html>",
+    "homepage",
+    false,
+    false,
+    false,
+    "testdomain.com"
+  );
+  assert.equal(result.status, "fail");
+  assert.ok(result.title.includes("Managed Wrapper"));
+  assert.ok(result.title.includes("Mediavine"));
+  assert.ok(result.evidence.includes("Mediavine wrapper"));
+  assert.ok(result.impact.includes("80%+"));
+});
+
+test("evaluateSulvoAdUnits flags MonetizeMore/PubGuru conversion opportunity", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><script>window.PubGuru = { lightning: true };</script></html>",
+    "homepage",
+    false,
+    false,
+    false,
+    "testdomain.com"
+  );
+  assert.equal(result.status, "fail");
+  assert.ok(result.title.includes("Managed Wrapper"));
+  assert.ok(result.title.includes("MonetizeMore / PubGuru"));
+  assert.ok(result.evidence.includes("MonetizeMore / PubGuru wrapper"));
+  assert.ok(result.impact.includes("80%+"));
+});
+
 test("evaluateSulvoAdUnits flags missing Premium Ad Unit finding when no adsense/wrappers and no sulvo", () => {
   const result = evaluateSulvoAdUnits(
     "<html><body>Hello</body></html>",

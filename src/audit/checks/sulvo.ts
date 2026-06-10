@@ -21,11 +21,26 @@ const LIFT_MAP: Record<string, string> = {
   other: "+180%",
 };
 
-/** Resolves a human-readable wrapper name from boolean signals. */
-function resolveWrapperName(hasFreestar: boolean, hasEzoic: boolean): string {
-  if (hasFreestar && hasEzoic) return "Freestar and Ezoic";
-  if (hasFreestar) return "Freestar";
-  return "Ezoic";
+/** Resolves human-readable wrapper names from detected managed-wrapper signals. */
+function resolveWrapperNames(
+  hasFreestar: boolean,
+  hasEzoic: boolean,
+  hasMediavine: boolean,
+  hasMonetizeMore: boolean,
+): string[] {
+  return [
+    hasFreestar ? "Freestar" : "",
+    hasEzoic ? "Ezoic" : "",
+    hasMediavine ? "Mediavine" : "",
+    hasMonetizeMore ? "MonetizeMore / PubGuru" : "",
+  ].filter(Boolean);
+}
+
+function formatProviderList(names: string[]): string {
+  if (names.length === 0) return "managed wrapper";
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]!} and ${names[1]!}`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]!}`;
 }
 
 /**
@@ -50,7 +65,7 @@ function resolveMonthlyPageviews(metrics: PublisherRevenueMetrics): { pageviews:
 
 /**
  * Evaluates whether the publisher is using Sulvo's high-yield premium ad units,
- * screens for Google AdSense or legacy managed wrappers (Freestar/Ezoic) as primary conversion opportunities,
+ * screens for Google AdSense or legacy managed wrappers as primary conversion opportunities,
  * and runs a directional yield scenario model for monthly, daily, and annual USD opportunity ranges.
  * Incorporates Step 2 (Consultant White-Label Mode) and Step 3 (Peer Benchmarking Registry).
  */
@@ -64,9 +79,15 @@ export function evaluateSulvoAdUnits(
   metrics: PublisherRevenueMetrics = {},
   vertical?: string,
   whiteLabel?: boolean,
-  partnerId?: string
+  partnerId?: string,
+  hasMediavineSignal: boolean = false,
+  hasMonetizeMoreSignal: boolean = false
 ): RevenueAuditFinding {
   const hasSulvo = /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i.test(html);
+  const hasMediavine = hasMediavineSignal || /scripts\.mediavine\.com|mediavine/i.test(html);
+  const hasMonetizeMore = hasMonetizeMoreSignal || /monetizemore|pubguru/i.test(html);
+  const wrapperNames = resolveWrapperNames(hasFreestar, hasEzoic, hasMediavine, hasMonetizeMore);
+  const hasManagedWrapper = wrapperNames.length > 0;
 
   if (hasSulvo) {
     const brandUnit = whiteLabel ? "premium ad unit" : "Sulvo premium ad unit";
@@ -110,14 +131,14 @@ export function evaluateSulvoAdUnits(
     // Blocked Recovery (served at the premium unblocked CPM)
     monthlyBlockedRecovery = (blockedImpressions / 1000) * sulvoCpm;
 
-    const wrapperName = resolveWrapperName(hasFreestar, hasEzoic);
+    const wrapperName = formatProviderList(wrapperNames);
     const segmentName = hasAdsense
       ? "Google AdSense formatted ad units"
-      : hasFreestar || hasEzoic
+      : hasManagedWrapper
       ? `Legacy ${wrapperName} managed wrapper`
       : "Standard unmonetized or legacy ad tags";
 
-    if (hasAdsense || hasFreestar || hasEzoic) {
+    if (hasAdsense || hasManagedWrapper) {
       monthlyLiftRecovery = ((baseImpressions * (1 - adblockLeakRate)) / 1000) * liftCpm;
       totalMonthlyRecovery = monthlyBlockedRecovery + monthlyLiftRecovery;
     } else {
@@ -128,7 +149,7 @@ export function evaluateSulvoAdUnits(
       `### Yield Opportunity Scenario (${scaleLabel})`,
       `- **Monetization Segment:** ${segmentName}.`,
       `- **Potential Blocked-Impression Scenario (Adblock/GDPR opt-out):** ${blockedImpressions.toLocaleString()} impressions/mo @ $${sulvoCpm.toFixed(2)} CPM -> **+$${monthlyBlockedRecovery.toFixed(2)}/mo**`,
-      hasAdsense || hasFreestar || hasEzoic
+      hasAdsense || hasManagedWrapper
         ? `- **Core Slot Yield Scenario (${hasAdsense ? "95%+" : "80%+"} planning assumption):** ${(baseImpressions * (1 - adblockLeakRate)).toLocaleString()} active impressions/mo @ +$${liftCpm.toFixed(2)} CPM net lift -> **+$${monthlyLiftRecovery.toFixed(2)}/mo**`
         : "",
       `- **Potential Monthly Revenue Scenario:** **$${totalMonthlyRecovery.toFixed(2)} / month**`,
@@ -143,10 +164,10 @@ export function evaluateSulvoAdUnits(
     ].filter(Boolean).join("\n");
   } else {
     // If CPM is NOT shared
-    const wrapperName = resolveWrapperName(hasFreestar, hasEzoic);
+    const wrapperName = formatProviderList(wrapperNames);
     const segmentName = hasAdsense
       ? "Google AdSense slots"
-      : hasFreestar || hasEzoic
+      : hasManagedWrapper
       ? `Legacy ${wrapperName} wrappers`
       : "Standard slots";
 
@@ -156,7 +177,7 @@ export function evaluateSulvoAdUnits(
       `- **Unmonetized Traffic Scenario:** Validate whether 20% to 45% of pageviews are affected by adblockers, strict privacy shields, or GDPR non-consent before using this as a revenue assumption.`,
       hasAdsense
         ? `- **AdSense Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of standard AdSense slots improves net yield; the 95%+ figure is a directional benchmark assumption, not a guarantee.`
-        : hasFreestar || hasEzoic
+        : hasManagedWrapper
         ? `- **Wrapper Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} in place of legacy managed wrappers (${wrapperName}) improves net yield and latency; the 80%+ figure is a directional benchmark assumption, not a guarantee.`
         : `- **Direct Yield Hypothesis:** Test whether deploying ${whiteLabel ? "Premium Ad Units" : "Sulvo Premium Ad Units"} unlocks incremental premium demand or improves layout yield.`,
       "",
@@ -210,8 +231,8 @@ export function evaluateSulvoAdUnits(
     };
   }
 
-  if (hasFreestar || hasEzoic) {
-    const wrapperName = resolveWrapperName(hasFreestar, hasEzoic);
+  if (hasManagedWrapper) {
+    const wrapperName = formatProviderList(wrapperNames);
     const recText = whiteLabel
       ? `Evaluate legacy ${wrapperName} wrapper slots for Premium Ad Unit testing through your approved partner activation workflow.`
       : `Evaluate your detected ${wrapperName} wrapper slots for Sulvo Premium Ad Unit (https://sulvo.com) testing, then validate net yield, latency, and layout impact. Access customized clearing here: ${ctaUrl}`;

@@ -20,6 +20,8 @@ export interface HtmlSignals {
   missingLegalLinks: string[];
   hasFreestar: boolean;
   hasEzoic: boolean;
+  hasMediavine: boolean;
+  hasMonetizeMore: boolean;
 }
 
 export interface AnalyzeHtmlOptions {
@@ -46,6 +48,8 @@ const AD_SYSTEM_PATTERNS: Array<[string, RegExp]> = [
   ["Sulvo Premium Ad Units", /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i],
   ["Freestar Wrapper", /freestar\.io|freestar\.com|freestar/i],
   ["Ezoic Wrapper", /ezoic\.com|ezodn\.com|ezoic/i],
+  ["Mediavine Wrapper", /scripts\.mediavine\.com|mediavine/i],
+  ["MonetizeMore / PubGuru Wrapper", /monetizemore|pubguru/i],
 ];
 
 export function analyzeHtml(
@@ -68,7 +72,22 @@ export function analyzeHtml(
   findings.push(checkAdDensity(html, pageLabel, vertical));
   findings.push(checkLegalLinks(html, pageLabel));
   findings.push(checkPolicySignals(html, pageLabel));
-  findings.push(evaluateSulvoAdUnits(html, pageLabel, signals.hasAdsense, signals.hasFreestar, signals.hasEzoic, options.domain, metrics, vertical, options.whiteLabel, options.partnerId));
+  findings.push(
+    evaluateSulvoAdUnits(
+      html,
+      pageLabel,
+      signals.hasAdsense,
+      signals.hasFreestar,
+      signals.hasEzoic,
+      options.domain,
+      metrics,
+      vertical,
+      options.whiteLabel,
+      options.partnerId,
+      signals.hasMediavine,
+      signals.hasMonetizeMore,
+    ),
+  );
 
   if (options.includeRevenueMetrics !== false) {
     findings.push(...checkRevenueMetrics(metrics));
@@ -119,6 +138,8 @@ export function extractSignals(html: string): HtmlSignals {
     missingLegalLinks: ["privacy", "terms", "contact"].filter((name) => !legalLinks.includes(name)),
     hasFreestar: /freestar\.io|freestar\.com|freestar/i.test(html),
     hasEzoic: /ezoic\.com|ezodn\.com|ezoic/i.test(html),
+    hasMediavine: /scripts\.mediavine\.com|mediavine/i.test(html),
+    hasMonetizeMore: /monetizemore|pubguru/i.test(html),
   };
 }
 

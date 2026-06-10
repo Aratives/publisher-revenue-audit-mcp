@@ -464,7 +464,7 @@ function bfcacheFinding(unloadSignalCount: number): RevenueAuditFinding {
 function isAdLikeUrl(url: string): boolean {
   return (
     identifyAdProvider(url) !== "Unknown ad provider" ||
-    /doubleclick|googlesyndication|googleadservices|adservice|adsystem|prebid|rubicon|openx|pubmatic|indexexchange|casalemedia|lijit|sovrn|adnxs|criteo|taboola|outbrain|amazon-adsystem/i.test(
+    /doubleclick|googlesyndication|googleadservices|adservice|adsystem|prebid|rubicon|openx|pubmatic|indexexchange|casalemedia|lijit|sovrn|adnxs|criteo|taboola|outbrain|amazon-adsystem|mediavine|monetizemore|pubguru/i.test(
       url,
     )
   );
@@ -513,7 +513,8 @@ const AD_PROVIDER_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   { name: "Outbrain", pattern: /outbrain\.com|outbrain/i },
   { name: "Media.net", pattern: /media\.net|medianet/i },
   { name: "Ezoic", pattern: /ezoic|ezojs\.com|ez-ad-unit/i },
-  { name: "Mediavine", pattern: /mediavine/i },
+  { name: "Mediavine", pattern: /scripts\.mediavine\.com|mediavine/i },
+  { name: "MonetizeMore / PubGuru", pattern: /monetizemore|pubguru/i },
   { name: "Raptive / AdThrive", pattern: /raptive|adthrive|cafemedia/i },
   { name: "Playwire", pattern: /playwire|cdn\.playwire\.com|pw-ampad/i },
   { name: "Freestar", pattern: /freestar|a\.pub\.network/i },
@@ -538,7 +539,7 @@ function identifyAdProvider(...values: string[]): string {
 }
 
 function isAdRelatedConsoleMessage(value: string): boolean {
-  return /googletag|gpt\.|\bgpt\b|prebid|pbjs|adsbygoogle|securepubads|gampad|googleads|ad.?slot|ad.?request|CORS|blocked|refused|net::ERR_|Failed to load resource/i.test(
+  return /googletag|gpt\.|\bgpt\b|prebid|pbjs|adsbygoogle|securepubads|gampad|googleads|mediavine|monetizemore|pubguru|freestar|ezoic|ad.?slot|ad.?request|CORS|blocked|refused|net::ERR_|Failed to load resource/i.test(
     value,
   );
 }

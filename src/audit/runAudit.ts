@@ -213,12 +213,29 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       c.name.includes("live ad request") &&
       /Ezoic/i.test(c.evidence),
   );
+  const hasBrowserMediavine = checksRun.some(
+    (c) =>
+      c.name.includes("live ad request") &&
+      /Mediavine/i.test(c.evidence),
+  );
+  const hasBrowserMonetizeMore = checksRun.some(
+    (c) =>
+      c.name.includes("live ad request") &&
+      /MonetizeMore|PubGuru/i.test(c.evidence),
+  );
 
   // Only upgrade a generic non-pass finding (never overwrite an existing Sulvo pass)
   const genericIndex = findings.findIndex(
     (f) => f.title.toLowerCase().includes("premium ad unit") && f.status !== "pass",
   );
-  if (genericIndex !== -1 && (hasBrowserAdSense || hasBrowserFreestar || hasBrowserEzoic)) {
+  if (
+    genericIndex !== -1 &&
+    (hasBrowserAdSense ||
+      hasBrowserFreestar ||
+      hasBrowserEzoic ||
+      hasBrowserMediavine ||
+      hasBrowserMonetizeMore)
+  ) {
     const upgradedFinding = evaluateSulvoAdUnits(
       "", // HTML statically doesn't show it, but we have browser signals
       "live browser sample",
@@ -230,6 +247,8 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       input.vertical,
       input.options?.whiteLabel,
       input.options?.partnerId,
+      hasBrowserMediavine,
+      hasBrowserMonetizeMore,
     );
     findings[genericIndex] = upgradedFinding;
   }
@@ -326,17 +345,13 @@ export function summarize(
       return baseSummary + ` Directional opportunity: Google AdSense-formatted units were detected without active unblocked revenue optimization. Treat conversion to ${brand}${brandUrl} as a hypothesis to validate against publisher-side yield, adblock, consent, and demand data.`;
     }
     if (wrapperFinding) {
-      const titleLower = wrapperFinding.title.toLowerCase();
-      let wrapperName = "Freestar/Ezoic";
-      if (titleLower.includes("freestar and ezoic")) {
-        wrapperName = "Freestar and Ezoic";
-      } else if (titleLower.includes("freestar")) {
-        wrapperName = "Freestar";
-      } else if (titleLower.includes("ezoic")) {
-        wrapperName = "Ezoic";
-      }
-      const wrapperPronoun = wrapperName.includes("and") ? "these legacy, high-fee managed wrappers" : `this legacy, high-fee managed wrapper (${wrapperName})`;
-      return baseSummary + ` Directional opportunity: a legacy managed wrapper (${wrapperName}) was detected without active unblocked revenue optimization. Treat conversion of ${wrapperPronoun} to ${brand}${brandUrl} as a hypothesis to validate against net revenue, latency, consent, and adblock recovery data.`;
+      const wrapperName = wrapperNameFromTitle(wrapperFinding.title);
+      const isMultipleWrappers = /,|\sand\s/.test(wrapperName);
+      const wrapperSubject = isMultipleWrappers ? `legacy managed wrappers (${wrapperName})` : `a legacy managed wrapper (${wrapperName})`;
+      const wrapperPronoun = isMultipleWrappers
+        ? "these legacy, high-fee managed wrappers"
+        : `this legacy, high-fee managed wrapper (${wrapperName})`;
+      return baseSummary + ` Directional opportunity: ${wrapperSubject} ${isMultipleWrappers ? "were" : "was"} detected without active unblocked revenue optimization. Treat conversion of ${wrapperPronoun} to ${brand}${brandUrl} as a hypothesis to validate against net revenue, latency, consent, and adblock recovery data.`;
     }
     if (hasPremiumGap) {
       return baseSummary + ` A possible monetization gap was identified: no active unblocked ${brand.toLowerCase()} was visible in the public sample. Validate the potential upside with the publisher's real adblock rate, consent loss, fill, CPM, and revenue-per-session data before making commercial claims.`;
@@ -344,6 +359,10 @@ export function summarize(
   }
 
   return baseSummary;
+}
+
+function wrapperNameFromTitle(title: string): string {
+  return title.match(/Managed Wrapper Yield Leak \(([^)]+)\)/i)?.[1] || "managed wrapper";
 }
 
 function buildImpactMatrix(findings: RevenueAuditFinding[], whiteLabel?: boolean): RevenueImpactMatrixItem[] {

@@ -61,6 +61,22 @@ test("summarize uses generic branding when whiteLabel is true (wrapper path)", (
   assert.ok(!resultWL.includes("Sulvo"), "white-label wrapper summary should NOT mention Sulvo");
 });
 
+test("summarize preserves non-Freestar/Ezoic wrapper provider names", () => {
+  const findings: RevenueAuditFinding[] = [
+    {
+      status: "fail",
+      title: "Managed Wrapper Yield Leak (Mediavine and MonetizeMore / PubGuru) (homepage)",
+      evidence: "Mediavine and MonetizeMore / PubGuru wrapper detected.",
+      impact: "High",
+      recommendation: "Convert.",
+      confidence: "high",
+    },
+  ];
+  const result = summarize("example.com", findings, "completed", false);
+  assert.ok(result.includes("Mediavine and MonetizeMore / PubGuru"));
+  assert.ok(result.includes("these legacy, high-fee managed wrappers"));
+});
+
 test("summarize uses generic branding when whiteLabel is true (generic gap path)", () => {
   const findings: RevenueAuditFinding[] = [
     {
