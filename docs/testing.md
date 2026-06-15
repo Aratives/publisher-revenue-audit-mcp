@@ -44,12 +44,15 @@ Fixtures are intentionally small and synthetic so public CI can run without cont
 Run after build:
 
 ```bash
+npm run smoke:cli
 npm run smoke:mcp
 ```
 
-This starts the compiled MCP server over stdio, lists tools, calls the checklist tool, verifies localhost is rejected, and runs a small screen against `example.com`.
+The CLI smoke test calls the compiled CLI for checklist output, benchmark JSON, safe localhost rejection, and compact JSON output.
 
-The smoke test contacts a public website and may be less deterministic than unit tests, so it is not part of the default CI workflow yet.
+The MCP smoke test starts the compiled MCP server over stdio, lists tools, calls the checklist tool, verifies localhost is rejected, and runs a small screen against `example.com`.
+
+The MCP smoke test contacts a public website and may be less deterministic than unit tests.
 
 ## MCP Inspector CLI
 

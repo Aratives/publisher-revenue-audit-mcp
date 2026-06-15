@@ -53,6 +53,36 @@ Then point your MCP client at:
 }
 ```
 
+## CLI
+
+The package also ships a direct CLI for shells, automation, and agents that do not need an MCP client.
+
+After npm publication:
+
+```bash
+npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit example.com --json
+```
+
+After a local build:
+
+```bash
+node dist/cli.js example.com --format markdown
+node dist/cli.js example.com --compact --max-pages 1
+node dist/cli.js checklist
+node dist/cli.js benchmarks --vertical technology --json
+```
+
+Useful audit flags:
+
+- `--json`, `--markdown`, or `--format markdown_and_json`
+- `--compact` for a smaller JSON payload with counts, top findings, impact rows, artifacts, and limitations
+- `--browser`, `--pagespeed`, and `--screenshots` for optional diagnostics
+- `--no-evidence` to redact evidence snippets
+- `--average-cpm`, `--monthly-pageviews`, `--monthly-sessions`, and related metric flags for directional scenario modeling
+- `--out path` to write the report to a file
+
+CLI exit codes are typed for automation: `0` completed, `2` partial, `3` failed target validation/fetch, `4` runtime error, and `64` usage error.
+
 ## Tools
 
 ### `run_publisher_revenue_audit`

@@ -12,6 +12,7 @@
     }
   },
   "bin": {
+    "publisher-revenue-audit": "dist/cli.js",
     "publisher-revenue-audit-mcp": "dist/index.js"
   },
   "files": [
@@ -33,6 +34,7 @@
     "test": "npm run build && node dist/test-runner.test.js",
     "prepare": "npm run build",
     "prepack": "npm run build",
+    "smoke:cli": "node scripts/smoke-cli.mjs",
     "smoke:mcp": "node scripts/smoke-mcp.mjs",
     "inspect": "npx @modelcontextprotocol/inspector node dist/index.js"
   },

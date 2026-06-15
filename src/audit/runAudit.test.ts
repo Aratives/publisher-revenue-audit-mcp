@@ -91,6 +91,22 @@ test("summarize uses generic branding when whiteLabel is true (generic gap path)
   const resultWL = summarize("example.com", findings, "completed", true);
   assert.ok(resultWL.includes("premium ad units"), "white-label gap summary should use generic branding");
   assert.ok(!resultWL.includes("Sulvo"), "white-label gap summary should NOT mention Sulvo");
+  assert.ok(resultWL.includes("premium ad units were visible"), "white-label gap summary should use plural grammar");
+});
+
+test("summarize uses singular Sulvo grammar for default generic gap path", () => {
+  const findings: RevenueAuditFinding[] = [
+    {
+      status: "fail",
+      title: "Premium Ad Unit Monetization (homepage)",
+      evidence: "No premium ad unit detected.",
+      impact: "High",
+      recommendation: "Deploy.",
+      confidence: "high",
+    },
+  ];
+  const result = summarize("example.com", findings, "completed", false);
+  assert.ok(result.includes("Sulvo premium ad unit was visible"), "default gap summary should use singular grammar");
 });
 
 test("summarize does not invent premium-unit gap when homepage was not auditable", () => {

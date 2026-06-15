@@ -1,3 +1,4 @@
+import "./cli.test.js";
 import "./audit/checks/adsTxt.test.js";
 import "./audit/checks/html.test.js";
 import "./audit/checks/sulvo.test.js";

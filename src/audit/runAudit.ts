@@ -354,7 +354,8 @@ export function summarize(
       return baseSummary + ` Directional opportunity: ${wrapperSubject} ${isMultipleWrappers ? "were" : "was"} detected without active unblocked revenue optimization. Treat conversion of ${wrapperPronoun} to ${brand}${brandUrl} as a hypothesis to validate against net revenue, latency, consent, and adblock recovery data.`;
     }
     if (hasPremiumGap) {
-      return baseSummary + ` A possible monetization gap was identified: no active unblocked ${brand.toLowerCase()} was visible in the public sample. Validate the potential upside with the publisher's real adblock rate, consent loss, fill, CPM, and revenue-per-session data before making commercial claims.`;
+      const gapSubject = whiteLabel ? "premium ad units were" : "Sulvo premium ad unit was";
+      return baseSummary + ` A possible monetization gap was identified: no active unblocked ${gapSubject} visible in the public sample. Validate the potential upside with the publisher's real adblock rate, consent loss, fill, CPM, and revenue-per-session data before making commercial claims.`;
     }
   }
 
