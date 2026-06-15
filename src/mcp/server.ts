@@ -5,6 +5,7 @@ import { getPublisherMonetizationBenchmarks } from "../audit/benchmarks.js";
 import { getAuditChecklist } from "../audit/checklist.js";
 import { formatRevenueAuditReport } from "../audit/output.js";
 import { runPublisherRevenueAudit } from "../audit/runAudit.js";
+import { PACKAGE_VERSION } from "../version.js";
 
 const auditInputSchema = {
   domain: z.string().min(1).describe("Publisher domain to screen, for example example.com. Private/local targets, raw IPs, internal hosts, and non-standard ports are rejected."),
@@ -29,6 +30,11 @@ const auditInputSchema = {
   options: z
     .object({
       format: z.enum(["markdown", "json", "markdown_and_json"]).default("markdown").optional(),
+      compact: z
+        .boolean()
+        .default(false)
+        .optional()
+        .describe("When true with JSON output, return the compact agent-oriented report shape instead of the full report object."),
       maxPages: z.number().int().min(1).max(5).default(2).optional(),
       includeEvidence: z.boolean().default(true).optional(),
       enableBrowser: z
@@ -80,7 +86,7 @@ const auditInputSchema = {
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "publisher-revenue-screen",
-    version: "0.1.0",
+    version: PACKAGE_VERSION,
   });
 
   server.tool(
@@ -93,7 +99,7 @@ export function createServer(): McpServer {
         content: [
           {
             type: "text",
-            text: formatRevenueAuditReport(report, input.options?.format),
+            text: formatRevenueAuditReport(report, input.options?.format, { compact: input.options?.compact }),
           },
         ],
       };

@@ -48,9 +48,9 @@ npm run smoke:cli
 npm run smoke:mcp
 ```
 
-The CLI smoke test calls the compiled CLI for checklist output, benchmark JSON, safe localhost rejection, and compact JSON output.
+The CLI smoke test calls the compiled CLI for checklist output, benchmark JSON, safe localhost rejection, and compact JSON output. Unit coverage also checks equals-style boolean flags and subcommand help behavior.
 
-The MCP smoke test starts the compiled MCP server over stdio, lists tools, calls the checklist tool, verifies localhost is rejected, and runs a small screen against `example.com`.
+The MCP smoke test starts the compiled MCP server over stdio, lists tools, calls the checklist tool, verifies localhost is rejected, and runs a small screen against `example.com`. Unit coverage also verifies the MCP compact JSON option.
 
 The MCP smoke test contacts a public website and may be less deterministic than unit tests.
 

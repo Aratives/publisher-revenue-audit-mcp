@@ -23,6 +23,7 @@ Runs a public, platform-neutral screen against a publisher website.
   },
   "options": {
     "format": "markdown",
+    "compact": false,
     "maxPages": 2,
     "includeEvidence": true,
     "enableBrowser": true,
@@ -44,6 +45,7 @@ Runs a public, platform-neutral screen against a publisher website.
 - `vertical`: one of `news`, `sports`, `entertainment`, `technology`, `education`, `gaming`, or `other`.
 - `metrics`: caller-supplied dashboard metrics. These are optional and used only for directional interpretation.
 - `options.format`: `markdown`, `json`, or `markdown_and_json`. Default: `markdown`.
+- `options.compact`: when `true` with JSON output, returns the smaller agent-oriented report shape instead of the full report object. Default: `false`.
 - `options.maxPages`: number of public pages to inspect, including the homepage and discovered same-domain content pages. Default: `2`, maximum: `5`.
 - `options.includeEvidence`: include public evidence snippets and source URLs. Default: `true`. When `false`, structured evidence fields contain a placeholder and Markdown suppresses evidence lines and check evidence details.
 - `options.enableBrowser`: run optional Playwright diagnostics for rendered ad slots, customer-facing provider-aware ad-like network request errors, ad-related console errors, selected provider privacy-review signals, runtime consent APIs, and bfcache signals. Default: `false`.
@@ -108,6 +110,8 @@ The tool returns MCP text content. For `markdown`, the text is a publisher-facin
 ```
 
 For `markdown_and_json`, the response contains the Markdown report followed by a fenced `json` block containing the same structured report object.
+
+When `options.compact` is `true`, JSON output includes summary fields, finding counts, top actionable findings, impact rows, check/artifact counts, and limitations. It omits full Markdown and full evidence/check arrays for smaller agent payloads.
 
 ## Tool: `get_publisher_revenue_audit_checklist`
 

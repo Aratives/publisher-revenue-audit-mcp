@@ -27,6 +27,7 @@ test("MCP server exposes public audit tools and schemas", async () => {
     assert.ok(options?.properties?.enableBrowser);
     assert.ok(options?.properties?.enablePageSpeed);
     assert.ok(options?.properties?.concurrency);
+    assert.ok(options?.properties?.compact);
 
     const result = await client.callTool({
       name: "run_publisher_revenue_audit",
@@ -38,6 +39,17 @@ test("MCP server exposes public audit tools and schemas", async () => {
     const parsed = JSON.parse(getText(result)) as { status: string; artifacts: unknown[] };
     assert.equal(parsed.status, "failed");
     assert.deepEqual(parsed.artifacts, []);
+
+    const compactResult = await client.callTool({
+      name: "run_publisher_revenue_audit",
+      arguments: {
+        domain: "localhost",
+        options: { format: "json", compact: true, maxPages: 1, concurrency: 1 },
+      },
+    });
+    const compactParsed = JSON.parse(getText(compactResult)) as { findingCounts?: { fail?: number }; markdown?: unknown };
+    assert.equal(compactParsed.findingCounts?.fail, 1);
+    assert.equal(compactParsed.markdown, undefined);
 
     // Invoke get_publisher_monetization_benchmarks tool
     const benchmarkResult = await client.callTool({

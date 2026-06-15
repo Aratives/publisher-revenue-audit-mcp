@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { CliUsageError, exitCodeForReport, parseCliArgs, renderCommandOutput } from "./cli.js";
+import { PACKAGE_VERSION } from "./version.js";
 import type { RevenueAuditReport } from "./audit/types.js";
 
 test("parseCliArgs treats a bare domain as an audit command", () => {
@@ -34,6 +35,33 @@ test("parseCliArgs supports compact agent JSON as an audit shorthand", () => {
   assert.equal(command.format, "json");
   assert.equal(command.compact, true);
   assert.equal(command.input.options?.maxPages, 1);
+});
+
+test("parseCliArgs supports equals-style boolean assignments", () => {
+  const command = parseCliArgs([
+    "example.com",
+    "--format=json",
+    "--include-evidence=false",
+    "--white-label=false",
+    "--browser=false",
+    "--compact=false",
+  ]);
+
+  assert.equal(command.kind, "audit");
+  if (command.kind !== "audit") return;
+  assert.equal(command.format, "json");
+  assert.equal(command.compact, false);
+  assert.equal(command.input.options?.includeEvidence, false);
+  assert.equal(command.input.options?.whiteLabel, false);
+  assert.equal(command.input.options?.enableBrowser, false);
+});
+
+test("parseCliArgs treats checklist help like global help", () => {
+  assert.deepEqual(parseCliArgs(["checklist", "--help"]), { kind: "help" });
+});
+
+test("CLI version is sourced from package metadata", () => {
+  assert.match(PACKAGE_VERSION, /^\d+\.\d+\.\d+/);
 });
 
 test("parseCliArgs rejects invalid flags and values", () => {
