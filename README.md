@@ -105,6 +105,7 @@ Inputs:
   - `monthlySessions` - actual monthly session count. Used with `pageviewsPerSession` to derive scale when `monthlyPageviews` is not supplied directly.
 - `options` optional:
   - `format` - output format: `markdown`, `json`, or `markdown_and_json`
+  - `compact` - when `true` with JSON output, returns the smaller agent-oriented report shape
   - `maxPages` - max pages to sample (1-5, default 2)
   - `concurrency` - max concurrent requests (1-5, default 2)
   - `includeEvidence` - when `false`, replaces structured evidence snippets with placeholders and suppresses evidence lines in Markdown

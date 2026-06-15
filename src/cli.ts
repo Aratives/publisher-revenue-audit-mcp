@@ -7,6 +7,7 @@ import { getPublisherMonetizationBenchmarks, isPublisherVertical } from "./audit
 import { getAuditChecklist } from "./audit/checklist.js";
 import { formatRevenueAuditReport } from "./audit/output.js";
 import { runPublisherRevenueAudit } from "./audit/runAudit.js";
+import { PACKAGE_VERSION } from "./version.js";
 import type {
   PublisherRevenueMetrics,
   PublisherVertical,
@@ -49,7 +50,8 @@ export function parseCliArgs(argv: string[]): CliCommand {
   const rest = command === "audit" && first !== "audit" ? args : args.slice(1);
 
   if (command === "checklist") {
-    const { outputPath } = parseSharedOutputFlags(rest);
+    const { outputPath, help } = parseSharedOutputFlags(rest);
+    if (help) return { kind: "help" };
     return { kind: "checklist", outputPath };
   }
 
@@ -92,7 +94,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       return CLI_EXIT.success;
     }
     if (command.kind === "version") {
-      await writeOutput("publisher-revenue-audit 0.1.0");
+      await writeOutput(`publisher-revenue-audit ${PACKAGE_VERSION}`);
       return CLI_EXIT.success;
     }
     if (command.kind === "checklist" || command.kind === "benchmarks") {
@@ -122,6 +124,37 @@ function parseAuditCommand(args: string[]): CliCommand {
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
+    const booleanAssignment = parseBooleanAssignment(arg);
+    if (booleanAssignment) {
+      switch (booleanAssignment.flag) {
+        case "--browser":
+        case "--enable-browser":
+          options.enableBrowser = booleanAssignment.value;
+          break;
+        case "--pagespeed":
+        case "--enable-pagespeed":
+          options.enablePageSpeed = booleanAssignment.value;
+          break;
+        case "--screenshots":
+        case "--include-screenshots":
+          options.includeScreenshots = booleanAssignment.value;
+          break;
+        case "--include-evidence":
+          options.includeEvidence = booleanAssignment.value;
+          break;
+        case "--no-evidence":
+          options.includeEvidence = !booleanAssignment.value;
+          break;
+        case "--white-label":
+          options.whiteLabel = booleanAssignment.value;
+          break;
+        case "--compact":
+          compact = booleanAssignment.value;
+          break;
+      }
+      continue;
+    }
+
     if (!arg.startsWith("-")) {
       positionals.push(arg);
       continue;
@@ -285,14 +318,16 @@ function parseBenchmarksCommand(args: string[]): CliCommand {
   return { kind: "benchmarks", vertical, format, outputPath };
 }
 
-function parseSharedOutputFlags(args: string[]): { outputPath?: string } {
+function parseSharedOutputFlags(args: string[]): { outputPath?: string; help?: boolean } {
   let outputPath: string | undefined;
+  let wantsHelp = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     switch (arg) {
       case "--help":
       case "-h":
-        throw new CliUsageError("Use `publisher-revenue-audit --help` for command help.");
+        wantsHelp = true;
+        break;
       case "--out":
         outputPath = readValue(args, ++index, arg);
         break;
@@ -300,6 +335,7 @@ function parseSharedOutputFlags(args: string[]): { outputPath?: string } {
         throw new CliUsageError(arg.startsWith("-") ? `Unknown option: ${arg}` : `Unexpected argument: ${arg}`);
     }
   }
+  if (wantsHelp) return { help: true };
   return { outputPath };
 }
 
@@ -308,12 +344,37 @@ function expandEqualsArgs(argv: string[]): string[] {
   for (const arg of argv) {
     if (/^--[^=]+=/.test(arg)) {
       const index = arg.indexOf("=");
-      expanded.push(arg.slice(0, index), arg.slice(index + 1));
+      const flag = arg.slice(0, index);
+      const value = arg.slice(index + 1);
+      if (BOOLEAN_ASSIGNMENT_FLAGS.has(flag) && /^(true|false)$/i.test(value)) {
+        expanded.push(`${flag}=${value.toLowerCase()}`);
+      } else {
+        expanded.push(flag, value);
+      }
     } else {
       expanded.push(arg);
     }
   }
   return expanded;
+}
+
+const BOOLEAN_ASSIGNMENT_FLAGS = new Set([
+  "--browser",
+  "--enable-browser",
+  "--pagespeed",
+  "--enable-pagespeed",
+  "--screenshots",
+  "--include-screenshots",
+  "--include-evidence",
+  "--no-evidence",
+  "--white-label",
+  "--compact",
+]);
+
+function parseBooleanAssignment(arg: string): { flag: string; value: boolean } | undefined {
+  const match = arg.match(/^(--[a-z0-9-]+)=(true|false)$/i);
+  if (!match || !BOOLEAN_ASSIGNMENT_FLAGS.has(match[1]!)) return undefined;
+  return { flag: match[1]!, value: match[2]!.toLowerCase() === "true" };
 }
 
 function readValue(args: string[], index: number, flag: string): string {

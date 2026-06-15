@@ -30,6 +30,7 @@ export type RevenueAuditFormat = "markdown" | "json" | "markdown_and_json";
 
 export interface RevenueAuditOptions {
   format?: RevenueAuditFormat;
+  compact?: boolean;
   maxPages?: number;
   includeEvidence?: boolean;
   enableBrowser?: boolean;
