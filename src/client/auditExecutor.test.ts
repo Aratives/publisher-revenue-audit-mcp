@@ -70,20 +70,56 @@ test("hasConfiguredAuditApiUrl reflects explicit, env, and baked-in default", ()
   }
 });
 
-test("auto mode with no backend and a missing engine falls back to guidance via the executor", async () => {
+test("auto mode prefers the local engine over the baked-in default backend", async () => {
+  // A private/dev build has the engine: auto + no explicit URL must run locally and
+  // never hit the hosted default.
   const originalUrl = process.env.SULVO_AUDIT_API_URL;
   delete process.env.SULVO_AUDIT_API_URL;
+  let remoteCalled = false;
+  try {
+    const report = await executePublisherRevenueAudit(
+      { domain: "engine.example" },
+      {},
+      {
+        runRemote: async () => { remoteCalled = true; return SAMPLE; },
+        loadLocalEngine: async () => ({ runPublisherRevenueAudit: async (input) => ({ ...SAMPLE, domain: input.domain }) }),
+      },
+    );
+    assert.equal(remoteCalled, false);
+    assert.equal(report.domain, "engine.example");
+  } finally {
+    restoreEnv("SULVO_AUDIT_API_URL", originalUrl);
+  }
+});
+
+test("auto mode falls through to the baked-in default backend when the local engine is absent", async () => {
+  // A public install (no engine): auto + no explicit URL falls back to the hosted default.
+  const originalUrl = process.env.SULVO_AUDIT_API_URL;
+  delete process.env.SULVO_AUDIT_API_URL;
+  let remoteCalled = false;
   try {
     const report = await executePublisherRevenueAudit(
       { domain: "example.com" },
       {},
-      { loadLocalEngine: async () => { throw missingEngineError(); } },
+      {
+        runRemote: async (input) => { remoteCalled = true; return { ...SAMPLE, domain: input.domain }; },
+        loadLocalEngine: async () => { throw missingEngineError(); },
+      },
     );
-    assert.equal(report.status, "partial");
-    assert.match(report.summary, /No automated audit backend/);
+    assert.equal(remoteCalled, true);
+    assert.equal(report.domain, "example.com");
   } finally {
     restoreEnv("SULVO_AUDIT_API_URL", originalUrl);
   }
+});
+
+test("buildNoBackendGuidanceReport remains the documented no-URL safety net", () => {
+  // The guidance fallback is unreachable through the executor while a default URL
+  // is baked in, but the builder is still exercised directly so the safety net for
+  // empty-default (fork/pre-deploy) builds keeps working.
+  const report = buildNoBackendGuidanceReport({ domain: "example.com" });
+  assert.equal(report.status, "partial");
+  assert.match(report.summary, /No automated audit backend/);
 });
 
 test("mode=local with a missing engine throws loudly instead of falling back", async () => {
