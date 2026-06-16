@@ -64,6 +64,8 @@
     "dist/client/httpShared.d.ts",
     "dist/signup/accountApplication.js",
     "dist/signup/accountApplication.d.ts",
+    "dist/account/adUnits.js",
+    "dist/account/adUnits.d.ts",
     "dist/mcp/server.js",
     "dist/mcp/server.d.ts",
     "dist/mcp/stdio.js",

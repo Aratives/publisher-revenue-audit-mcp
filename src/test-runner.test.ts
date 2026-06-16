@@ -5,6 +5,7 @@ import "./client/responseBody.test.js";
 import "./http.test.js";
 import "./index.test.js";
 import "./signup/accountApplication.test.js";
+import "./account/adUnits.test.js";
 import "./audit/checks/adsTxt.test.js";
 import "./audit/checks/browser.test.js";
 import "./audit/checks/html.test.js";

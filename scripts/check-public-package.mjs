@@ -27,6 +27,7 @@ const requiredFiles = [
   "dist/client/responseBody.js",
   "dist/client/httpShared.js",
   "dist/signup/accountApplication.js",
+  "dist/account/adUnits.js",
   "dist/mcp/server.js",
   "dist/mcp/stdio.js",
   "dist/audit/benchmarks.js",

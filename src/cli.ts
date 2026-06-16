@@ -20,8 +20,26 @@ import {
   updateSulvoSignupCompany,
   verifySulvoSignupAdsTxt,
 } from "./signup/accountApplication.js";
+import {
+  SULVO_AD_UNIT_TYPES,
+  SulvoApiError,
+  authenticateAndCreateAdUnit,
+  authenticateAndCreateAutoStickyUnits,
+  authenticateAndCreateInterstitialUnits,
+  formatSulvoAdUnitResult,
+  isAccountNotApprovedError,
+} from "./account/adUnits.js";
 import { PACKAGE_VERSION } from "./version.js";
 import type { AuditExecutionOptions } from "./client/auditExecutor.js";
+import type {
+  CreateSulvoAdUnitInput,
+  CreateSulvoBatchUnitsInput,
+  SulvoAdUnitResult,
+  SulvoAdUnitSize,
+  SulvoAdUnitType,
+  SulvoClientOptions,
+  SulvoCredentials,
+} from "./account/adUnits.js";
 import type {
   SulvoAccountApplicationInput,
   SulvoAccountApplicationOptions,
@@ -102,6 +120,22 @@ type CliCommand =
       format: RevenueAuditFormat;
       compact: boolean;
       outputPath?: string;
+    }
+  | {
+      kind: "ad-unit-create";
+      credentials: SulvoCredentials;
+      clientOptions: SulvoClientOptions;
+      input: CreateSulvoAdUnitInput;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "ad-unit-interstitial" | "ad-unit-auto-sticky";
+      credentials: SulvoCredentials;
+      clientOptions: SulvoClientOptions;
+      input: CreateSulvoBatchUnitsInput;
+      format: "markdown" | "json";
+      outputPath?: string;
     };
 
 export class CliUsageError extends Error {
@@ -136,6 +170,9 @@ export function parseCliArgs(argv: string[]): CliCommand {
   }
   if (command === "signup") {
     return parseSignupCommand(rest);
+  }
+  if (command === "ad-unit" || command === "ad-units") {
+    return parseAdUnitCommand(rest);
   }
 
   return parseAuditCommand(rest);
@@ -189,6 +226,20 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const result = await runSignupCliCommand(command);
       await writeOutput(formatSulvoSignupResult(result, command.format), command.outputPath);
       return signupExitCode(result.status);
+    }
+    if (isAdUnitCliCommand(command)) {
+      try {
+        const result = await runAdUnitCliCommand(command);
+        await writeOutput(formatSulvoAdUnitResult(result, command.format), command.outputPath);
+        return CLI_EXIT.success;
+      } catch (error) {
+        if (error instanceof SulvoApiError) {
+          await writeToStderr(`Error: ${error.message}\n`);
+          // Approval gate -> partial (account not yet upgraded); other auth/API errors -> failed.
+          return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
+        }
+        throw error;
+      }
     }
 
     const report = await executePublisherRevenueAudit(command.input, command.execution);
@@ -384,7 +435,9 @@ function parseAuditCommand(args: string[]): CliCommand {
   return { kind: "audit", input, execution, format, compact, outputPath };
 }
 
-function isNamedCommand(value: string): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" {
+function isNamedCommand(
+  value: string,
+): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" | "ad-unit" | "ad-units" {
   return (
     value === "audit" ||
     value === "checklist" ||
@@ -392,7 +445,9 @@ function isNamedCommand(value: string): value is "audit" | "checklist" | "benchm
     value === "apply" ||
     value === "apply-account" ||
     value === "account-application" ||
-    value === "signup"
+    value === "signup" ||
+    value === "ad-unit" ||
+    value === "ad-units"
   );
 }
 
@@ -814,6 +869,215 @@ function signupExitCode(status: SulvoSignupResult["status"]): number {
   return CLI_EXIT.success;
 }
 
+interface AdUnitParseState {
+  email: string;
+  password?: string;
+  clientOptions: SulvoClientOptions;
+  format: "markdown" | "json";
+  outputPath?: string;
+}
+
+function createAdUnitParseState(): AdUnitParseState {
+  return { email: "", clientOptions: {}, format: "markdown" };
+}
+
+function parseAdUnitCommand(args: string[]): CliCommand {
+  const step = args[0];
+  const rest = args.slice(1);
+  if (!step || step === "--help" || step === "-h") return { kind: "help" };
+  switch (step) {
+    case "create":
+      return parseAdUnitCreateCommand(rest);
+    case "interstitial":
+    case "interstitial-units":
+      return parseAdUnitBatchCommand("ad-unit-interstitial", rest);
+    case "auto-sticky":
+    case "auto-sticky-units":
+      return parseAdUnitBatchCommand("ad-unit-auto-sticky", rest);
+    default:
+      throw new CliUsageError(`Unknown ad-unit command: ${step}`);
+  }
+}
+
+function parseAdUnitCreateCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createAdUnitParseState();
+  const positionals: string[] = [];
+  const size: SulvoAdUnitSize = {};
+  let type: SulvoAdUnitType | undefined;
+  let placement: number | undefined;
+  let custom: string | undefined;
+  let focusedAd = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseAdUnitSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--domain":
+        positionals.push(readValue(args, ++index, arg));
+        break;
+      case "--type":
+        type = parseAdUnitType(readValue(args, ++index, arg));
+        break;
+      case "--width":
+        size.width = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      case "--height":
+        size.height = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      case "--responsive":
+        size.responsive = readValue(args, ++index, arg);
+        break;
+      case "--placement":
+        placement = parseNonNegativeNumber(readValue(args, ++index, arg), arg);
+        break;
+      case "--custom":
+        custom = readValue(args, ++index, arg);
+        break;
+      case "--focused-ad":
+        focusedAd = true;
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (positionals.length !== 1) {
+    throw new CliUsageError(positionals.length === 0 ? "ad-unit create requires a publisher domain." : "Only one publisher domain is supported.");
+  }
+  if (!type) throw new CliUsageError("ad-unit create requires --type.");
+  const credentials = finalizeAdUnitCredentials(state);
+
+  const input: CreateSulvoAdUnitInput = { domain: positionals[0]!, type };
+  if (size.width !== undefined || size.height !== undefined || size.responsive !== undefined) input.size = size;
+  if (placement !== undefined) input.placement = placement;
+  if (custom !== undefined) input.custom = custom;
+  if (focusedAd) input.focusedAd = true;
+
+  return { kind: "ad-unit-create", credentials, clientOptions: state.clientOptions, input, format: state.format, outputPath: state.outputPath };
+}
+
+function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-sticky", args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createAdUnitParseState();
+  const positionals: string[] = [];
+  const adTypes: SulvoAdUnitType[] = [];
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseAdUnitSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--domain":
+        positionals.push(readValue(args, ++index, arg));
+        break;
+      case "--ad-type":
+        adTypes.push(parseAdUnitType(readValue(args, ++index, arg)));
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (positionals.length !== 1) {
+    throw new CliUsageError(positionals.length === 0 ? "ad-unit requires a publisher domain." : "Only one publisher domain is supported.");
+  }
+  if (adTypes.length === 0) throw new CliUsageError("Specify at least one --ad-type.");
+  const credentials = finalizeAdUnitCredentials(state);
+
+  return {
+    kind,
+    credentials,
+    clientOptions: state.clientOptions,
+    input: { domain: positionals[0]!, adTypes },
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitParseState): number | undefined {
+  const arg = args[index]!;
+  switch (arg) {
+    case "--email":
+      state.email = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--password":
+      state.password = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--password-env": {
+      const envName = readValue(args, index + 1, arg);
+      const envValue = process.env[envName];
+      if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
+      state.password = envValue;
+      return index + 1;
+    }
+    case "--api-url":
+      state.clientOptions.apiUrl = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--api-timeout-ms":
+      state.clientOptions.timeoutMs = parseInteger(readValue(args, index + 1, arg), arg, 1_000, 120_000);
+      return index + 1;
+    case "--json":
+      state.format = "json";
+      return index;
+    case "--markdown":
+      state.format = "markdown";
+      return index;
+    case "--out":
+      state.outputPath = readValue(args, index + 1, arg);
+      return index + 1;
+    default:
+      return undefined;
+  }
+}
+
+function finalizeAdUnitCredentials(state: AdUnitParseState): SulvoCredentials {
+  if (!state.email) throw new CliUsageError("ad-unit commands require --email.");
+  if (!state.password) {
+    throw new CliUsageError("ad-unit commands require --password-env ENV (preferred) or --password.");
+  }
+  return { email: state.email, password: state.password };
+}
+
+function parseAdUnitType(value: string): SulvoAdUnitType {
+  if (!(SULVO_AD_UNIT_TYPES as readonly string[]).includes(value)) {
+    throw new CliUsageError(`Invalid ad unit type: ${value}. Expected one of: ${SULVO_AD_UNIT_TYPES.join(", ")}.`);
+  }
+  return value as SulvoAdUnitType;
+}
+
+function isAdUnitCliCommand(command: CliCommand): command is Extract<CliCommand, { kind: `ad-unit-${string}` }> {
+  return command.kind.startsWith("ad-unit-");
+}
+
+function runAdUnitCliCommand(
+  command: Extract<CliCommand, { kind: `ad-unit-${string}` }>,
+): Promise<SulvoAdUnitResult | SulvoAdUnitResult[]> {
+  switch (command.kind) {
+    case "ad-unit-create":
+      return authenticateAndCreateAdUnit(command.credentials, command.input, command.clientOptions);
+    case "ad-unit-interstitial":
+      return authenticateAndCreateInterstitialUnits(command.credentials, command.input, command.clientOptions);
+    case "ad-unit-auto-sticky":
+      return authenticateAndCreateAutoStickyUnits(command.credentials, command.input, command.clientOptions);
+  }
+}
+
 function parseBenchmarksCommand(args: string[]): CliCommand {
   let vertical: PublisherVertical = "other";
   let format: "markdown" | "json" = "markdown";
@@ -1015,6 +1279,7 @@ export function usageText(): string {
     "  publisher-revenue-audit signup verify-ads-txt --user-id value",
     "  publisher-revenue-audit signup status --user-id value",
     "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
+    "  publisher-revenue-audit ad-unit create <domain> --type display --width 300 --height 250 --email value --password-env ENV",
     "  publisher-revenue-audit checklist [--out path]",
     "  publisher-revenue-audit benchmarks [--vertical other] [--json]",
     "",
@@ -1043,6 +1308,16 @@ export function usageText(): string {
     "  signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
     "  --signup-api-url url   Signup API base URL for staging/testing",
     "  --signup-timeout-ms value",
+    "",
+    "Sulvo ad units (authenticated; for approved accounts):",
+    "  ad-unit create <domain> --type <type> [--width N --height N | --responsive responsive_all] [--placement N] [--custom name] [--focused-ad]",
+    "  ad-unit interstitial <domain> --ad-type interstitial_desktop --ad-type interstitial_mobile",
+    "  ad-unit auto-sticky <domain> --ad-type sticky_display --ad-type sticky_mobile",
+    "  --email value          Sulvo dashboard account email (required)",
+    "  --password-env ENV     Read the account password from this env var (preferred over --password)",
+    "  --api-url url          Sulvo API base URL (or SULVO_API_URL; defaults to production)",
+    "  --api-timeout-ms value Request timeout from 1000 to 120000",
+    `  types: ${SULVO_AD_UNIT_TYPES.join(", ")}`,
     "",
     "Audit options:",
     "  --vertical news|sports|entertainment|technology|education|gaming|other",

@@ -101,6 +101,81 @@ test("parseCliArgs supports unauthenticated Sulvo account applications", () => {
   assert.equal(command.format, "json");
 });
 
+test("parseCliArgs parses an authenticated ad-unit create command", () => {
+  const original = process.env.SULVO_TEST_PW;
+  process.env.SULVO_TEST_PW = "dash-secret";
+  try {
+    const command = parseCliArgs([
+      "ad-unit",
+      "create",
+      "https://www.example.com/",
+      "--type",
+      "display",
+      "--width",
+      "300",
+      "--height",
+      "250",
+      "--placement",
+      "1",
+      "--custom",
+      "leaderboard",
+      "--email",
+      "pub@example.com",
+      "--password-env",
+      "SULVO_TEST_PW",
+      "--api-url",
+      "https://surge.sulvo.test/api",
+      "--json",
+    ]);
+    assert.equal(command.kind, "ad-unit-create");
+    if (command.kind !== "ad-unit-create") return;
+    assert.equal(command.input.domain, "https://www.example.com/");
+    assert.equal(command.input.type, "display");
+    assert.deepEqual(command.input.size, { width: 300, height: 250 });
+    assert.equal(command.input.placement, 1);
+    assert.equal(command.input.custom, "leaderboard");
+    assert.deepEqual(command.credentials, { email: "pub@example.com", password: "dash-secret" });
+    assert.equal(command.clientOptions.apiUrl, "https://surge.sulvo.test/api");
+    assert.equal(command.format, "json");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_PW;
+    else process.env.SULVO_TEST_PW = original;
+  }
+});
+
+test("parseCliArgs parses ad-unit batch commands and validates input", () => {
+  const command = parseCliArgs([
+    "ad-unit",
+    "interstitial",
+    "example.com",
+    "--ad-type",
+    "interstitial_desktop",
+    "--ad-type",
+    "interstitial_mobile",
+    "--email",
+    "pub@example.com",
+    "--password",
+    "dash-secret",
+  ]);
+  assert.equal(command.kind, "ad-unit-interstitial");
+  if (command.kind !== "ad-unit-interstitial") return;
+  assert.deepEqual(command.input, { domain: "example.com", adTypes: ["interstitial_desktop", "interstitial_mobile"] });
+
+  // Missing credentials, missing type, and bad type are usage errors.
+  assert.throws(
+    () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250"]),
+    CliUsageError,
+  );
+  assert.throws(
+    () => parseCliArgs(["ad-unit", "create", "example.com", "--email", "pub@example.com", "--password", "x"]),
+    CliUsageError,
+  );
+  assert.throws(
+    () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "bogus", "--email", "pub@example.com", "--password", "x"]),
+    CliUsageError,
+  );
+});
+
 test("parseCliArgs supports normal Sulvo signup start", () => {
   const command = parseCliArgs([
     "signup",
