@@ -3,6 +3,7 @@
 Before publishing this MCP server publicly:
 
 - [x] Remove all private automation code, reports, logs, drafts, and local config.
+- [x] Keep the public npm package as an adapter and omit the private local audit engine.
 - [x] Confirm the package runs with documented dependencies.
 - [x] Replace placeholder audit runner with initial portable TypeScript modules.
 - [x] Add domain validation and SSRF protections.
@@ -13,7 +14,7 @@ Before publishing this MCP server publicly:
 - [x] Add resolved-address safety tests for private/local network rejection.
 - [x] Add tests for MCP tool schemas and full-report snapshots.
 - [x] Run MCP Inspector against the built server and capture manual confirmation.
-- [x] Verify npm package contents with `npm pack --dry-run --json`.
+- [x] Verify npm package contents with `npm run check:public-package` and `npm pack --dry-run --json`.
 - [x] Verify npm publish simulation with `npm publish --dry-run`.
 - [x] Add GitHub Actions CI.
 - [x] Review README/docs examples for Claude, Cursor, VS Code, and Codex-style MCP clients.

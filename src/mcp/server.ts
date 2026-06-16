@@ -1,11 +1,30 @@
+import path from "node:path";
+import { realpath } from "node:fs/promises";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { getPublisherMonetizationBenchmarks } from "../audit/benchmarks.js";
 import { getAuditChecklist } from "../audit/checklist.js";
 import { formatRevenueAuditReport } from "../audit/output.js";
-import { runPublisherRevenueAudit } from "../audit/runAudit.js";
+import { executePublisherRevenueAudit } from "../client/auditExecutor.js";
+import {
+  MAX_SIGNUP_UPLOAD_FILES_PER_FIELD,
+  applyForSulvoAccount,
+  createSulvoSignupAccount,
+  formatSulvoAccountApplicationResult,
+  formatSulvoSignupResult,
+  getSulvoSignupAdsTxt,
+  getSulvoSignupStatus,
+  startSulvoSignup,
+  submitSulvoSignupDocuments,
+  updateSulvoSignupCompany,
+  verifySulvoSignupAdsTxt,
+} from "../signup/accountApplication.js";
 import { PACKAGE_VERSION } from "../version.js";
+import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
+
+const MCP_UPLOAD_ALLOWED_EXTENSIONS = new Set([".jpeg", ".jpg", ".pdf", ".png", ".webp"]);
 
 const auditInputSchema = {
   domain: z.string().min(1).describe("Publisher domain to screen, for example example.com. Private/local targets, raw IPs, internal hosts, and non-standard ports are rejected."),
@@ -83,7 +102,103 @@ const auditInputSchema = {
     .describe("Optional output and audit controls."),
 };
 
-export function createServer(): McpServer {
+const sulvoAccountApplicationSchema = {
+  domain: z
+    .string()
+    .min(1)
+    .describe("Primary publisher domain to submit for Sulvo account review. The current signup backend accepts root publisher domains."),
+  email: z.string().email().describe("Applicant email address Sulvo should use for follow-up."),
+  outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
+};
+
+const outputFormatSchema = z.enum(["markdown", "json"]).default("markdown").optional();
+
+const sulvoSignupStartSchema = {
+  domain: z.string().min(1).describe("Primary publisher root domain to submit for Sulvo signup."),
+  email: z.string().email().describe("Applicant email address."),
+  monthlyPageviews: z
+    .number()
+    .positive()
+    .optional()
+    .describe("Optional expected monthly pageviews to carry into the response. The current lead API stores traffic during account creation."),
+  outputFormat: outputFormatSchema,
+};
+
+const sulvoSignupCreateAccountSchema = {
+  domain: z.string().min(1).describe("Primary publisher root domain used in signup start."),
+  email: z.string().email().describe("Applicant email address."),
+  firstName: z.string().min(1).max(30),
+  lastName: z.string().min(1).max(30),
+  password: z.string().min(6).describe("Password for the pending Sulvo account. This is required by the current signup backend."),
+  monthlyPageviews: z.number().positive(),
+  phone: z.string().optional(),
+  mixpanelId: z.string().optional(),
+  utmSource: z.string().optional(),
+  utmMedium: z.string().optional(),
+  utmContent: z.string().optional(),
+  outputFormat: outputFormatSchema,
+};
+
+const sulvoSignupCompanySchema = {
+  userId: z.string().min(1),
+  website: z.string().optional(),
+  address: z.string().optional(),
+  city: z.string().optional(),
+  zip: z.string().optional(),
+  state: z.string().optional(),
+  country: z.string().optional(),
+  employeeCount: z.number().positive().optional(),
+  monthlyAdRevenue: z.number().positive().optional(),
+  outputFormat: outputFormatSchema,
+};
+
+const sulvoSignupUserIdSchema = {
+  userId: z.string().min(1),
+  outputFormat: outputFormatSchema,
+};
+
+const sulvoSignupDocumentsSchema = {
+  userId: z.string().min(1),
+  adsenseFiles: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(MAX_SIGNUP_UPLOAD_FILES_PER_FIELD)
+    .describe("Relative file paths under SULVO_SIGNUP_UPLOAD_ROOT for AdSense policy-center screenshots."),
+  earningsFiles: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(MAX_SIGNUP_UPLOAD_FILES_PER_FIELD)
+    .describe("Relative file paths under SULVO_SIGNUP_UPLOAD_ROOT for monthly earnings proof screenshots/documents."),
+  createTaglessUnit: z.boolean().describe("Whether Sulvo should start tagless ads automatically on approval."),
+  confirmUpload: z
+    .boolean()
+    .describe("Must be true. Confirms the caller intentionally wants the MCP server to read the supplied local file paths and upload them to Sulvo."),
+  outputFormat: outputFormatSchema,
+};
+
+export interface PublisherRevenueMcpDependencies {
+  runAudit?: typeof executePublisherRevenueAudit;
+  applyForAccount?: typeof applyForSulvoAccount;
+  startSignup?: typeof startSulvoSignup;
+  createSignupAccount?: typeof createSulvoSignupAccount;
+  updateSignupCompany?: typeof updateSulvoSignupCompany;
+  getSignupAdsTxt?: typeof getSulvoSignupAdsTxt;
+  verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
+  getSignupStatus?: typeof getSulvoSignupStatus;
+  submitSignupDocuments?: typeof submitSulvoSignupDocuments;
+}
+
+export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
+  const runAudit = dependencies.runAudit ?? executePublisherRevenueAudit;
+  const applyForAccount = dependencies.applyForAccount ?? applyForSulvoAccount;
+  const startSignup = dependencies.startSignup ?? startSulvoSignup;
+  const createSignupAccount = dependencies.createSignupAccount ?? createSulvoSignupAccount;
+  const updateSignupCompany = dependencies.updateSignupCompany ?? updateSulvoSignupCompany;
+  const getSignupAdsTxt = dependencies.getSignupAdsTxt ?? getSulvoSignupAdsTxt;
+  const verifySignupAdsTxt = dependencies.verifySignupAdsTxt ?? verifySulvoSignupAdsTxt;
+  const getSignupStatus = dependencies.getSignupStatus ?? getSulvoSignupStatus;
+  const submitSignupDocuments = dependencies.submitSignupDocuments ?? submitSulvoSignupDocuments;
+
   const server = new McpServer({
     name: "publisher-revenue-screen",
     version: PACKAGE_VERSION,
@@ -94,7 +209,7 @@ export function createServer(): McpServer {
     "Run a public publisher revenue-readiness screen using directional public evidence. Audits ad stacks, ads.txt hygiene, consent readiness, PageSpeed metrics, and unblocked premium ad unit opportunities (such as Sulvo) to recover lost yield.",
     auditInputSchema,
     async (input) => {
-      const report = await runPublisherRevenueAudit(input);
+      const report = await runAudit(input);
       return {
         content: [
           {
@@ -103,6 +218,108 @@ export function createServer(): McpServer {
           },
         ],
       };
+    },
+  );
+
+  server.tool(
+    "apply_for_sulvo_account",
+    "Submit an unauthenticated Sulvo account application lead through the current signup API. Audit tools remain available without login, API key, or OAuth; ad-unit generation should wait for Sulvo account approval.",
+    sulvoAccountApplicationSchema,
+    async (input) => {
+      const result: SulvoAccountApplicationResult = await applyForAccount({
+        domain: input.domain,
+        email: input.email,
+      }, signupOptionsFrom());
+      return {
+        content: [
+          {
+            type: "text",
+            text: formatSulvoAccountApplicationResult(result, input.outputFormat),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    "start_sulvo_signup",
+    "Run normal Sulvo signup step 1: verify the publisher domain and create the unauthenticated signup lead.",
+    sulvoSignupStartSchema,
+    async (input) => {
+      const result = await startSignup({
+        domain: input.domain,
+        email: input.email,
+        monthlyPageviews: input.monthlyPageviews,
+      }, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "create_sulvo_signup_account",
+    "Run normal Sulvo signup step 2: create the pending Sulvo user/account. The current signup backend requires a password before the account can continue to ads.txt and review.",
+    sulvoSignupCreateAccountSchema,
+    async (input) => {
+      const result = await createSignupAccount(input, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "update_sulvo_signup_company",
+    "Run normal Sulvo signup step 3: save optional company information for a pending Sulvo signup.",
+    sulvoSignupCompanySchema,
+    async (input) => {
+      const result = await updateSignupCompany(input, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "get_sulvo_signup_ads_txt",
+    "Run normal Sulvo signup step 4a: fetch the ads.txt lines the publisher must add for site ownership verification.",
+    sulvoSignupUserIdSchema,
+    async (input) => {
+      const result = await getSignupAdsTxt(input.userId, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "verify_sulvo_signup_ads_txt",
+    "Run normal Sulvo signup step 4b: verify whether the submitted publisher domain has the required Sulvo ads.txt lines.",
+    sulvoSignupUserIdSchema,
+    async (input) => {
+      const result = await verifySignupAdsTxt(input.userId, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "get_sulvo_signup_status",
+    "Return the current signup status capability. The current signup API has no public approval-status endpoint, so this tool reports that limitation instead of guessing approval state.",
+    sulvoSignupUserIdSchema,
+    async (input) => {
+      const result = await getSignupStatus(input.userId, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "submit_sulvo_signup_documents",
+    "Run normal Sulvo signup step 5: upload explicitly supplied local document paths for Sulvo application review after ads.txt verification. Requires confirmUpload=true.",
+    sulvoSignupDocumentsSchema,
+    async (input) => {
+      if (input.confirmUpload !== true) {
+        throw new Error("submit_sulvo_signup_documents requires confirmUpload=true because it reads and uploads local files.");
+      }
+      const result = await submitSignupDocuments({
+        userId: input.userId,
+        adsenseFiles: await resolveMcpUploadPaths(input.adsenseFiles, "adsenseFiles"),
+        earningsFiles: await resolveMcpUploadPaths(input.earningsFiles, "earningsFiles"),
+        createTaglessUnit: input.createTaglessUnit,
+      }, signupOptionsFrom());
+      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
     },
   );
 
@@ -207,4 +424,46 @@ export function createServer(): McpServer {
   );
 
   return server;
+}
+
+function signupOptionsFrom(): SulvoAccountApplicationOptions {
+  return {};
+}
+
+// Trust assumption: SULVO_SIGNUP_UPLOAD_ROOT must not be writable by untrusted
+// parties. The realpath-based containment + extension checks below confine
+// uploads to the root, but a residual time-of-check/time-of-use gap remains if an
+// attacker can swap a path component between validation and read, so the root is
+// expected to be operator-controlled.
+async function resolveMcpUploadPaths(filePaths: string[], fieldName: string): Promise<string[]> {
+  const uploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+  if (!uploadRoot) {
+    throw new Error(`${fieldName} uploads require SULVO_SIGNUP_UPLOAD_ROOT to scope MCP local-file access.`);
+  }
+  const realRoot = await realpath(uploadRoot);
+  return Promise.all(filePaths.map((filePath) => resolveMcpUploadPath(filePath, realRoot, fieldName)));
+}
+
+async function resolveMcpUploadPath(filePath: string, realRoot: string, fieldName: string): Promise<string> {
+  if (path.isAbsolute(filePath)) {
+    throw new Error(`${fieldName} uploads must use paths relative to SULVO_SIGNUP_UPLOAD_ROOT.`);
+  }
+  const extension = path.extname(filePath).toLowerCase();
+  if (!MCP_UPLOAD_ALLOWED_EXTENSIONS.has(extension)) {
+    throw new Error(`${fieldName} uploads must be image or PDF files.`);
+  }
+  const candidatePath = path.resolve(realRoot, filePath);
+  const resolvedPath = await realpath(candidatePath);
+  const relative = path.relative(realRoot, resolvedPath);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`${fieldName} uploads must stay inside SULVO_SIGNUP_UPLOAD_ROOT.`);
+  }
+  // Re-validate the extension against the symlink-resolved target, not just the
+  // caller-supplied name: a same-directory symlink "evidence.png" could otherwise
+  // point at an in-root non-image/PDF file (e.g. a dropped .env or .pem).
+  const resolvedExtension = path.extname(resolvedPath).toLowerCase();
+  if (!MCP_UPLOAD_ALLOWED_EXTENSIONS.has(resolvedExtension)) {
+    throw new Error(`${fieldName} uploads must be image or PDF files.`);
+  }
+  return resolvedPath;
 }

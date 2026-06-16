@@ -6,8 +6,31 @@ import { fileURLToPath } from "node:url";
 import { getPublisherMonetizationBenchmarks, isPublisherVertical } from "./audit/benchmarks.js";
 import { getAuditChecklist } from "./audit/checklist.js";
 import { formatRevenueAuditReport } from "./audit/output.js";
-import { runPublisherRevenueAudit } from "./audit/runAudit.js";
+import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
+import {
+  MAX_SIGNUP_UPLOAD_FILES_PER_FIELD,
+  applyForSulvoAccount,
+  createSulvoSignupAccount,
+  formatSulvoAccountApplicationResult,
+  formatSulvoSignupResult,
+  getSulvoSignupAdsTxt,
+  getSulvoSignupStatus,
+  startSulvoSignup,
+  submitSulvoSignupDocuments,
+  updateSulvoSignupCompany,
+  verifySulvoSignupAdsTxt,
+} from "./signup/accountApplication.js";
 import { PACKAGE_VERSION } from "./version.js";
+import type { AuditExecutionOptions } from "./client/auditExecutor.js";
+import type {
+  SulvoAccountApplicationInput,
+  SulvoAccountApplicationOptions,
+  SulvoSignupCompanyInput,
+  SulvoSignupCreateAccountInput,
+  SulvoSignupDocumentsInput,
+  SulvoSignupResult,
+  SulvoSignupStartInput,
+} from "./signup/accountApplication.js";
 import type {
   PublisherRevenueMetrics,
   PublisherVertical,
@@ -30,7 +53,56 @@ type CliCommand =
   | { kind: "version" }
   | { kind: "checklist"; outputPath?: string }
   | { kind: "benchmarks"; vertical: PublisherVertical; format: "markdown" | "json"; outputPath?: string }
-  | { kind: "audit"; input: RevenueAuditInput; format: RevenueAuditFormat; compact: boolean; outputPath?: string };
+  | {
+      kind: "apply";
+      input: SulvoAccountApplicationInput;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "signup-start";
+      input: SulvoSignupStartInput;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "signup-create-account";
+      input: SulvoSignupCreateAccountInput;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "signup-company";
+      input: SulvoSignupCompanyInput;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "signup-ads-txt" | "signup-verify-ads-txt" | "signup-status";
+      userId: string;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "signup-documents";
+      input: SulvoSignupDocumentsInput;
+      options: SulvoAccountApplicationOptions;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "audit";
+      input: RevenueAuditInput;
+      execution: AuditExecutionOptions;
+      format: RevenueAuditFormat;
+      compact: boolean;
+      outputPath?: string;
+    };
 
 export class CliUsageError extends Error {
   constructor(message: string) {
@@ -46,7 +118,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   if (!first || first === "help" || first === "--help" || first === "-h") return { kind: "help" };
   if (first === "version" || first === "--version" || first === "-v") return { kind: "version" };
 
-  const command = first === "audit" || first === "checklist" || first === "benchmarks" ? first : "audit";
+  const command = isNamedCommand(first) ? first : "audit";
   const rest = command === "audit" && first !== "audit" ? args : args.slice(1);
 
   if (command === "checklist") {
@@ -59,6 +131,13 @@ export function parseCliArgs(argv: string[]): CliCommand {
     return parseBenchmarksCommand(rest);
   }
 
+  if (command === "apply" || command === "apply-account" || command === "account-application") {
+    return parseApplyCommand(rest);
+  }
+  if (command === "signup") {
+    return parseSignupCommand(rest);
+  }
+
   return parseAuditCommand(rest);
 }
 
@@ -68,7 +147,7 @@ export function exitCodeForReport(report: RevenueAuditReport): number {
   return CLI_EXIT.success;
 }
 
-export function renderCommandOutput(command: Exclude<CliCommand, { kind: "help" | "version" }>, report?: RevenueAuditReport): string {
+export function renderCommandOutput(command: Extract<CliCommand, { kind: "checklist" | "benchmarks" | "audit" }>, report?: RevenueAuditReport): string {
   if (command.kind === "checklist") return getAuditChecklist();
   if (command.kind === "benchmarks") {
     const result = getPublisherMonetizationBenchmarks(command.vertical);
@@ -101,8 +180,18 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       await writeOutput(renderCommandOutput(command), command.outputPath);
       return CLI_EXIT.success;
     }
+    if (command.kind === "apply") {
+      const result = await applyForSulvoAccount(command.input, command.options);
+      await writeOutput(formatSulvoAccountApplicationResult(result, command.format), command.outputPath);
+      return result.status === "submitted" ? CLI_EXIT.success : CLI_EXIT.partial;
+    }
+    if (isSignupCliCommand(command)) {
+      const result = await runSignupCliCommand(command);
+      await writeOutput(formatSulvoSignupResult(result, command.format), command.outputPath);
+      return signupExitCode(result.status);
+    }
 
-    const report = await runPublisherRevenueAudit(command.input);
+    const report = await executePublisherRevenueAudit(command.input, command.execution);
     await writeOutput(renderCommandOutput(command, report), command.outputPath);
     return exitCodeForReport(report);
   } catch (error) {
@@ -115,6 +204,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 function parseAuditCommand(args: string[]): CliCommand {
   const metrics: PublisherRevenueMetrics = {};
   const options: RevenueAuditOptions = {};
+  const execution: AuditExecutionOptions = {};
   const positionals: string[] = [];
   let format: RevenueAuditFormat = "markdown";
   let formatExplicit = false;
@@ -127,6 +217,12 @@ function parseAuditCommand(args: string[]): CliCommand {
     const booleanAssignment = parseBooleanAssignment(arg);
     if (booleanAssignment) {
       switch (booleanAssignment.flag) {
+        case "--remote":
+          execution.mode = booleanAssignment.value ? "remote" : "auto";
+          break;
+        case "--local":
+          execution.mode = booleanAssignment.value ? "local" : "auto";
+          break;
         case "--browser":
         case "--enable-browser":
           options.enableBrowser = booleanAssignment.value;
@@ -182,6 +278,18 @@ function parseAuditCommand(args: string[]): CliCommand {
         break;
       case "--compact":
         compact = true;
+        break;
+      case "--remote":
+        execution.mode = "remote";
+        break;
+      case "--local":
+        execution.mode = "local";
+        break;
+      case "--api-url":
+        execution.apiUrl = readValue(args, ++index, arg);
+        break;
+      case "--api-timeout-ms":
+        execution.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 600_000);
         break;
       case "--out":
         outputPath = readValue(args, ++index, arg);
@@ -273,7 +381,437 @@ function parseAuditCommand(args: string[]): CliCommand {
   if (vertical) input.vertical = vertical;
   if (Object.keys(metrics).length > 0) input.metrics = metrics;
 
-  return { kind: "audit", input, format, compact, outputPath };
+  return { kind: "audit", input, execution, format, compact, outputPath };
+}
+
+function isNamedCommand(value: string): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" {
+  return (
+    value === "audit" ||
+    value === "checklist" ||
+    value === "benchmarks" ||
+    value === "apply" ||
+    value === "apply-account" ||
+    value === "account-application" ||
+    value === "signup"
+  );
+}
+
+function parseApplyCommand(args: string[]): CliCommand {
+  const positionals: string[] = [];
+  const options: SulvoAccountApplicationOptions = {};
+  let email = "";
+  let format: "markdown" | "json" = "markdown";
+  let outputPath: string | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+
+    switch (arg) {
+      case "--help":
+      case "-h":
+        return { kind: "help" };
+      case "--email":
+        email = readValue(args, ++index, arg);
+        break;
+      case "--domain":
+        positionals.push(readValue(args, ++index, arg));
+        break;
+      case "--json":
+        format = "json";
+        break;
+      case "--markdown":
+        format = "markdown";
+        break;
+      case "--out":
+        outputPath = readValue(args, ++index, arg);
+        break;
+      case "--signup-api-url":
+        options.apiUrl = readValue(args, ++index, arg);
+        break;
+      case "--signup-timeout-ms":
+        options.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
+        break;
+      default:
+        // Non-dash tokens are consumed as positionals above, so arg is always an option here.
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (!email) throw new CliUsageError("Sulvo account application requires --email.");
+  if (positionals.length !== 1) {
+    throw new CliUsageError(positionals.length === 0 ? "Sulvo account application requires a publisher domain." : "Only one publisher domain is supported.");
+  }
+
+  return {
+    kind: "apply",
+    input: {
+      email,
+      domain: positionals[0]!,
+    },
+    options,
+    format,
+    outputPath,
+  };
+}
+
+function parseSignupCommand(args: string[]): CliCommand {
+  const step = args[0];
+  const rest = args.slice(1);
+  if (!step || step === "--help" || step === "-h") return { kind: "help" };
+
+  switch (step) {
+    case "start":
+      return parseSignupStartCommand(rest);
+    case "create-account":
+    case "account":
+      return parseSignupCreateAccountCommand(rest);
+    case "company":
+      return parseSignupCompanyCommand(rest);
+    case "ads-txt":
+      return parseSignupUserIdCommand("signup-ads-txt", rest);
+    case "verify-ads-txt":
+      return parseSignupUserIdCommand("signup-verify-ads-txt", rest);
+    case "status":
+      return parseSignupUserIdCommand("signup-status", rest);
+    case "documents":
+      return parseSignupDocumentsCommand(rest);
+    default:
+      throw new CliUsageError(`Unknown signup step: ${step}`);
+  }
+}
+
+function parseSignupStartCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createSignupParseState();
+  const positionals: string[] = [];
+  let email = "";
+  let monthlyPageviews: number | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseSignupSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--email":
+        email = readValue(args, ++index, arg);
+        break;
+      case "--domain":
+        positionals.push(readValue(args, ++index, arg));
+        break;
+      case "--monthly-pageviews":
+        monthlyPageviews = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (!email) throw new CliUsageError("signup start requires --email.");
+  if (positionals.length !== 1) {
+    throw new CliUsageError(positionals.length === 0 ? "signup start requires a publisher domain." : "Only one publisher domain is supported.");
+  }
+
+  return {
+    kind: "signup-start",
+    input: { email, domain: positionals[0]!, monthlyPageviews },
+    options: state.options,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseSignupCreateAccountCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createSignupParseState();
+  const positionals: string[] = [];
+  const input: Partial<SulvoSignupCreateAccountInput> = {};
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseSignupSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--domain":
+        positionals.push(readValue(args, ++index, arg));
+        break;
+      case "--email":
+        input.email = readValue(args, ++index, arg);
+        break;
+      case "--first-name":
+        input.firstName = readValue(args, ++index, arg);
+        break;
+      case "--last-name":
+        input.lastName = readValue(args, ++index, arg);
+        break;
+      case "--password":
+        input.password = readValue(args, ++index, arg);
+        break;
+      case "--password-env": {
+        const envName = readValue(args, ++index, arg);
+        const envValue = process.env[envName];
+        if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
+        input.password = envValue;
+        break;
+      }
+      case "--monthly-pageviews":
+        input.monthlyPageviews = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      case "--phone":
+        input.phone = readValue(args, ++index, arg);
+        break;
+      case "--mixpanel-id":
+        input.mixpanelId = readValue(args, ++index, arg);
+        break;
+      case "--utm-source":
+        input.utmSource = readValue(args, ++index, arg);
+        break;
+      case "--utm-medium":
+        input.utmMedium = readValue(args, ++index, arg);
+        break;
+      case "--utm-content":
+        input.utmContent = readValue(args, ++index, arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (positionals.length !== 1) {
+    throw new CliUsageError(positionals.length === 0 ? "signup create-account requires a publisher domain." : "Only one publisher domain is supported.");
+  }
+  const required: Array<keyof SulvoSignupCreateAccountInput> = ["email", "firstName", "lastName", "password", "monthlyPageviews"];
+  const missing = required.filter((field) => input[field] === undefined || input[field] === "");
+  if (missing.length > 0) throw new CliUsageError(`signup create-account missing required option(s): ${missing.join(", ")}.`);
+
+  return {
+    kind: "signup-create-account",
+    input: {
+      ...input,
+      domain: positionals[0]!,
+    } as SulvoSignupCreateAccountInput,
+    options: state.options,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseSignupCompanyCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createSignupParseState();
+  const input: Partial<SulvoSignupCompanyInput> = {};
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseSignupSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    switch (arg) {
+      case "--user-id":
+        input.userId = readValue(args, ++index, arg);
+        break;
+      case "--website":
+        input.website = readValue(args, ++index, arg);
+        break;
+      case "--address":
+        input.address = readValue(args, ++index, arg);
+        break;
+      case "--city":
+        input.city = readValue(args, ++index, arg);
+        break;
+      case "--zip":
+        input.zip = readValue(args, ++index, arg);
+        break;
+      case "--state":
+        input.state = readValue(args, ++index, arg);
+        break;
+      case "--country":
+        input.country = readValue(args, ++index, arg);
+        break;
+      case "--employee-count":
+        input.employeeCount = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      case "--monthly-ad-revenue":
+        input.monthlyAdRevenue = parsePositiveNumber(readValue(args, ++index, arg), arg);
+        break;
+      default:
+        throw new CliUsageError(arg.startsWith("-") ? `Unknown option: ${arg}` : `Unexpected argument: ${arg}`);
+    }
+  }
+
+  if (!input.userId) throw new CliUsageError("signup company requires --user-id.");
+  return {
+    kind: "signup-company",
+    input: input as SulvoSignupCompanyInput,
+    options: state.options,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseSignupUserIdCommand(kind: "signup-ads-txt" | "signup-verify-ads-txt" | "signup-status", args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createSignupParseState();
+  let userId = "";
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseSignupSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (arg === "--user-id") {
+      userId = readValue(args, ++index, arg);
+    } else {
+      throw new CliUsageError(arg.startsWith("-") ? `Unknown option: ${arg}` : `Unexpected argument: ${arg}`);
+    }
+  }
+  if (!userId) throw new CliUsageError(`signup ${signupStepName(kind)} requires --user-id.`);
+  return { kind, userId, options: state.options, format: state.format, outputPath: state.outputPath };
+}
+
+function parseSignupDocumentsCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createSignupParseState();
+  const input: SulvoSignupDocumentsInput = {
+    userId: "",
+    adsenseFiles: [],
+    earningsFiles: [],
+    createTaglessUnit: false,
+  };
+  let sawCreateTaglessUnit = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseSignupSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    switch (arg) {
+      case "--user-id":
+        input.userId = readValue(args, ++index, arg);
+        break;
+      case "--adsense-file":
+        input.adsenseFiles.push(readValue(args, ++index, arg));
+        break;
+      case "--earnings-file":
+        input.earningsFiles.push(readValue(args, ++index, arg));
+        break;
+      case "--create-tagless-unit":
+        input.createTaglessUnit = parseCliBoolean(readValue(args, ++index, arg), arg);
+        sawCreateTaglessUnit = true;
+        break;
+      default:
+        throw new CliUsageError(arg.startsWith("-") ? `Unknown option: ${arg}` : `Unexpected argument: ${arg}`);
+    }
+  }
+
+  if (!input.userId) throw new CliUsageError("signup documents requires --user-id.");
+  if (input.adsenseFiles.length === 0) throw new CliUsageError("signup documents requires at least one --adsense-file.");
+  if (input.earningsFiles.length === 0) throw new CliUsageError("signup documents requires at least one --earnings-file.");
+  if (input.adsenseFiles.length > MAX_SIGNUP_UPLOAD_FILES_PER_FIELD) {
+    throw new CliUsageError(`signup documents supports at most ${MAX_SIGNUP_UPLOAD_FILES_PER_FIELD} --adsense-file values.`);
+  }
+  if (input.earningsFiles.length > MAX_SIGNUP_UPLOAD_FILES_PER_FIELD) {
+    throw new CliUsageError(`signup documents supports at most ${MAX_SIGNUP_UPLOAD_FILES_PER_FIELD} --earnings-file values.`);
+  }
+  if (!sawCreateTaglessUnit) throw new CliUsageError("signup documents requires --create-tagless-unit true|false.");
+  return {
+    kind: "signup-documents",
+    input,
+    options: state.options,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+interface SignupParseState {
+  options: SulvoAccountApplicationOptions;
+  format: "markdown" | "json";
+  outputPath?: string;
+}
+
+function createSignupParseState(): SignupParseState {
+  return {
+    options: {},
+    format: "markdown",
+  };
+}
+
+function parseSignupSharedOption(args: string[], index: number, state: SignupParseState): number | undefined {
+  const arg = args[index]!;
+  switch (arg) {
+    case "--help":
+    case "-h":
+      throw new CliUsageError("Use `publisher-revenue-audit help` to show signup command usage.");
+    case "--json":
+      state.format = "json";
+      return index;
+    case "--markdown":
+      state.format = "markdown";
+      return index;
+    case "--out":
+      state.outputPath = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--signup-api-url":
+      state.options.apiUrl = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--signup-timeout-ms":
+      state.options.timeoutMs = parseInteger(readValue(args, index + 1, arg), arg, 1_000, 120_000);
+      return index + 1;
+    default:
+      return undefined;
+  }
+}
+
+function isSignupCliCommand(command: CliCommand): command is Extract<CliCommand, { kind: `signup-${string}` }> {
+  return command.kind.startsWith("signup-");
+}
+
+async function runSignupCliCommand(command: Extract<CliCommand, { kind: `signup-${string}` }>): Promise<SulvoSignupResult> {
+  switch (command.kind) {
+    case "signup-start":
+      return startSulvoSignup(command.input, command.options);
+    case "signup-create-account":
+      return createSulvoSignupAccount(command.input, command.options);
+    case "signup-company":
+      return updateSulvoSignupCompany(command.input, command.options);
+    case "signup-ads-txt":
+      return getSulvoSignupAdsTxt(command.userId, command.options);
+    case "signup-verify-ads-txt":
+      return verifySulvoSignupAdsTxt(command.userId, command.options);
+    case "signup-status":
+      return getSulvoSignupStatus(command.userId, command.options);
+    case "signup-documents":
+      return submitSulvoSignupDocuments(command.input, command.options);
+  }
+}
+
+function signupExitCode(status: SulvoSignupResult["status"]): number {
+  if (status === "domain_unavailable" || status === "ads_txt_not_verified" || status === "auto_denied" || status === "status_unavailable") {
+    return CLI_EXIT.partial;
+  }
+  return CLI_EXIT.success;
 }
 
 function parseBenchmarksCommand(args: string[]): CliCommand {
@@ -339,6 +877,16 @@ function parseSharedOutputFlags(args: string[]): { outputPath?: string; help?: b
   return { outputPath };
 }
 
+function hasHelpFlag(args: string[]): boolean {
+  return args.some((arg) => arg === "--help" || arg === "-h");
+}
+
+function signupStepName(kind: "signup-ads-txt" | "signup-verify-ads-txt" | "signup-status"): string {
+  if (kind === "signup-ads-txt") return "ads-txt";
+  if (kind === "signup-verify-ads-txt") return "verify-ads-txt";
+  return "status";
+}
+
 function expandEqualsArgs(argv: string[]): string[] {
   const expanded: string[] = [];
   for (const arg of argv) {
@@ -359,6 +907,8 @@ function expandEqualsArgs(argv: string[]): string[] {
 }
 
 const BOOLEAN_ASSIGNMENT_FLAGS = new Set([
+  "--remote",
+  "--local",
   "--browser",
   "--enable-browser",
   "--pagespeed",
@@ -379,7 +929,10 @@ function parseBooleanAssignment(arg: string): { flag: string; value: boolean } |
 
 function readValue(args: string[], index: number, flag: string): string {
   const value = args[index];
-  if (!value || value.startsWith("-")) throw new CliUsageError(`${flag} requires a value.`);
+  // Treat the next token as "missing" only when it is itself a long-form option
+  // (`--flag`); single-dash values such as a password "-secret" or a negative
+  // number "-5" are accepted (and later range-validated where applicable).
+  if (!value || value.startsWith("--")) throw new CliUsageError(`${flag} requires a value.`);
   return value;
 }
 
@@ -420,6 +973,13 @@ function parsePercentage(value: string, flag: string): number {
   return parsed;
 }
 
+function parseCliBoolean(value: string, flag: string): boolean {
+  const normalized = value.toLowerCase();
+  if (["true", "yes", "1"].includes(normalized)) return true;
+  if (["false", "no", "0"].includes(normalized)) return false;
+  throw new CliUsageError(`${flag} must be true or false.`);
+}
+
 function parseVertical(value: string): PublisherVertical {
   if (!isPublisherVertical(value)) throw new CliUsageError(`Invalid vertical: ${value}`);
   return value;
@@ -447,6 +1007,14 @@ export function usageText(): string {
     "Usage:",
     "  publisher-revenue-audit <domain> [options]",
     "  publisher-revenue-audit audit <domain> [options]",
+    "  publisher-revenue-audit apply <domain> --email person@example.com [options]",
+    "  publisher-revenue-audit signup start <domain> --email person@example.com [--monthly-pageviews 100000]",
+    "  publisher-revenue-audit signup create-account <domain> --email person@example.com --first-name Jane --last-name Doe --password-env SULVO_SIGNUP_PASSWORD --monthly-pageviews 100000",
+    "  publisher-revenue-audit signup company --user-id value [company options]",
+    "  publisher-revenue-audit signup ads-txt --user-id value",
+    "  publisher-revenue-audit signup verify-ads-txt --user-id value",
+    "  publisher-revenue-audit signup status --user-id value",
+    "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
     "  publisher-revenue-audit checklist [--out path]",
     "  publisher-revenue-audit benchmarks [--vertical other] [--json]",
     "",
@@ -457,6 +1025,24 @@ export function usageText(): string {
     "  --markdown-and-json    Alias for --format markdown_and_json",
     "  --compact              Compact JSON for agent use",
     "  --out path             Write output to a file instead of stdout",
+    "",
+    "Execution:",
+    "  --remote               Force the hosted Sulvo backend",
+    "  --local                Force the private local audit engine when present",
+    "  --api-url url          Hosted Sulvo audit endpoint (or SULVO_AUDIT_API_URL)",
+    "  --api-timeout-ms value Remote request timeout from 1000 to 600000",
+    "",
+    "Sulvo account application:",
+    "  apply <domain> --email value",
+    "  signup start <domain> --email value [--monthly-pageviews value]",
+    "  signup create-account <domain> --email value --first-name value --last-name value --password-env ENV --monthly-pageviews value",
+    "  signup company --user-id value [--website domain] [--country value] [--monthly-ad-revenue value]",
+    "  signup ads-txt --user-id value",
+    "  signup verify-ads-txt --user-id value",
+    "  signup status --user-id value",
+    "  signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
+    "  --signup-api-url url   Signup API base URL for staging/testing",
+    "  --signup-timeout-ms value",
     "",
     "Audit options:",
     "  --vertical news|sports|entertainment|technology|education|gaming|other",

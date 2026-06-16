@@ -2,6 +2,42 @@
 
 This MCP server exposes a small public tool surface for directional publisher revenue-readiness screening. Outputs are public evidence and validation prompts, not proof of revenue loss, revenue lift, fill, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.
 
+## Hosted Adapter Contract
+
+The public npm package runs as a local CLI/stdio MCP adapter. When `SULVO_AUDIT_API_URL` is configured, audit execution is proxied to the hosted Sulvo backend with an HTTPS `POST` to `/v1/publisher-revenue-audits`.
+
+Request body:
+
+```json
+{
+  "tool": "run_publisher_revenue_audit",
+  "input": {
+    "domain": "example.com",
+    "options": {
+      "format": "json",
+      "compact": true
+    }
+  }
+}
+```
+
+The backend may return either the report object directly or `{ "report": { ... } }`. Current audit services are intentionally unauthenticated; public adapters do not need API keys, OAuth, or Sulvo accounts to run the audit tools.
+
+Non-2xx responses use a stable error envelope:
+
+```json
+{
+  "error": {
+    "code": "invalid_json_body",
+    "message": "Request body must be valid JSON."
+  }
+}
+```
+
+Capacity responses return `503` with `error.code = "audit_capacity_exceeded"` and a `Retry-After` header. Audit timeouts return `504` with `error.code = "audit_timeout"`.
+
+The private backend included in this repository also exposes `GET /healthz` for Railway health checks.
+
 ## Tool: `run_publisher_revenue_audit`
 
 Runs a public, platform-neutral screen against a publisher website.
@@ -121,11 +157,154 @@ Returns the screen checklist and interpretation notes. This tool takes no input.
 
 Returns vertical-specific monetization benchmarks. The optional `vertical` field accepts `news`, `sports`, `entertainment`, `technology`, `education`, `gaming`, or `other`; omitted input defaults to `other`.
 
+## Tool: `apply_for_sulvo_account`
+
+Submits an unauthenticated Sulvo account application lead through the current signup API.
+
+### Input
+
+```json
+{
+  "domain": "example.com",
+  "email": "publisher@example.com",
+  "outputFormat": "markdown"
+}
+```
+
+### Required Fields
+
+- `domain`: primary publisher root domain to submit for Sulvo review.
+- `email`: applicant email address for Sulvo follow-up.
+
+### Optional Fields
+
+- `outputFormat`: `markdown` or `json`. Default: `markdown`.
+
+### Behavior
+
+The tool checks `/v0/verify-domain` on the signup API, then submits `/v0/signup` with `platform=sulvo` when the domain is available. It mirrors the current signup UI's initial lead-capture step and does not require a website visit, API key, OAuth flow, or existing Sulvo login.
+
+Ad-unit generation is outside the current public audit surface and should remain gated by Sulvo account approval.
+
+## Normal Sulvo Signup Tools
+
+The tools below mirror the current Sulvo signup UI sequence for applicants who need to complete signup from an MCP client instead of the website. Audit, checklist, benchmark, and signup tools do not require API keys, OAuth, or an existing Sulvo login.
+
+MCP signup tools use the configured signup API from `SULVO_SIGNUP_API_URL` and `SULVO_SIGNUP_TIMEOUT_MS`. They do not accept per-call signup API overrides, because account creation can include passwords and document upload can include local files.
+
+### `start_sulvo_signup`
+
+Runs signup step 1: verify the publisher domain and submit the initial lead.
+
+```json
+{
+  "domain": "example.com",
+  "email": "publisher@example.com",
+  "outputFormat": "markdown"
+}
+```
+
+`monthlyPageviews` may be supplied as optional context, but the current signup lead API stores traffic during account creation, not the lead-capture call.
+
+### `create_sulvo_signup_account`
+
+Runs signup step 2: create the pending Sulvo user/account. The current signup backend requires a password before the applicant can continue to ads.txt and review.
+
+```json
+{
+  "domain": "example.com",
+  "email": "publisher@example.com",
+  "firstName": "Jane",
+  "lastName": "Doe",
+  "password": "choose-a-strong-password",
+  "monthlyPageviews": 125000,
+  "phone": "+15551234567",
+  "utmSource": "audit-cli",
+  "outputFormat": "json"
+}
+```
+
+`phone`, `mixpanelId`, `utmSource`, `utmMedium`, and `utmContent` are optional. Password handling is delegated to the MCP client; callers should avoid storing it in logs or reusable prompts.
+
+### `update_sulvo_signup_company`
+
+Runs signup step 3: save optional company details for the pending user.
+
+```json
+{
+  "userId": "returned-user-id",
+  "website": "example.com",
+  "country": "United States",
+  "monthlyAdRevenue": 5000
+}
+```
+
+All fields except `userId` are optional.
+
+### `get_sulvo_signup_ads_txt`
+
+Runs signup step 4a: fetch required and optional ads.txt lines.
+
+```json
+{
+  "userId": "returned-user-id",
+  "outputFormat": "markdown"
+}
+```
+
+Markdown output includes a fenced `ads.txt Lines` block.
+
+### `verify_sulvo_signup_ads_txt`
+
+Runs signup step 4b: verify that the publisher has published the required ads.txt lines.
+
+```json
+{
+  "userId": "returned-user-id",
+  "outputFormat": "json"
+}
+```
+
+The status is `ads_txt_verified` or `ads_txt_not_verified`.
+
+### `get_sulvo_signup_status`
+
+Reports the current status-read capability for a submitted signup.
+
+```json
+{
+  "userId": "returned-user-id",
+  "outputFormat": "json"
+}
+```
+
+The current signup backend does not expose a public approval-status endpoint. This tool returns `status_unavailable` with next steps instead of inferring pending, denied, or approved state.
+
+### `submit_sulvo_signup_documents`
+
+Runs signup step 5: upload applicant-provided screening evidence for review.
+
+```json
+{
+  "userId": "returned-user-id",
+  "adsenseFiles": ["./policy-center.png"],
+  "earningsFiles": ["./earnings.pdf"],
+  "createTaglessUnit": false,
+  "confirmUpload": true,
+  "outputFormat": "markdown"
+}
+```
+
+The MCP server reads only relative local paths under `SULVO_SIGNUP_UPLOAD_ROOT` supplied in `adsenseFiles` and `earningsFiles`, caps each file at 15 MB, caps each evidence category at 5 files, caps the full upload batch at 30 MB, rejects duplicate paths, and sends multipart form data to the signup API. `confirmUpload` must be `true` so desktop and agent clients acknowledge that local files will be read and uploaded. MCP document uploads reject absolute paths, parent traversal outside the upload root, and file extensions outside common image/PDF evidence formats.
+
+These tools can create a pending signup and submit review material. They do not approve Sulvo accounts or create ad units.
+
 ## Non-Goals
 
 The public MCP must not:
 
 - Access private dashboards or authenticated publisher data.
+- Gate current audit/checklist/benchmark/account-application tools behind API keys, OAuth, or Sulvo login.
 - Require Sulvo tags, Sulvo ads.txt lines, or Sulvo customer status.
 - Treat keyword-only policy matches as confirmed violations.
 - Guarantee revenue lift without ad-server and analytics validation.

@@ -24,7 +24,18 @@ const compactReport = JSON.parse(compact.stdout);
 assert(compactReport.findingCounts?.fail === 1, "compact audit should include finding counts");
 assert(!("markdown" in compactReport), "compact audit should omit full markdown");
 
-console.log("CLI smoke passed. Commands: checklist, benchmarks, audit json, audit compact.");
+const help = await run(["dist/cli.js", "--help"]);
+assert(help.stdout.includes("signup create-account"), "help output should include normal Sulvo signup commands");
+assert(help.stdout.includes("signup documents"), "help output should include Sulvo document upload command");
+assert(help.stdout.includes("signup status"), "help output should include Sulvo status command");
+
+const signupStartHelp = await run(["dist/cli.js", "signup", "start", "--help"]);
+assert(signupStartHelp.stdout.includes("signup start"), "signup start help should exit cleanly with usage text");
+
+const signupDocumentsHelp = await run(["dist/cli.js", "signup", "documents", "--help"]);
+assert(signupDocumentsHelp.stdout.includes("signup documents"), "signup documents help should exit cleanly with usage text");
+
+console.log("CLI smoke passed. Commands: checklist, benchmarks, audit json, audit compact, signup help.");
 
 function run(args, allowedExitCodes = [0]) {
   return new Promise((resolve, reject) => {

@@ -1,32 +1,39 @@
 # Verification Log
 
-Last verified locally: 2026-06-09
+Last verified locally: 2026-06-15
 
 ## Commands Run
 
 ```bash
 npm run typecheck
 npm test
+npm run smoke:cli
 npm run smoke:mcp
-npm audit --omit=dev --omit=optional --audit-level=moderate
+npm run check:public-package
+git diff --check
 npm audit --audit-level=moderate
 npm pack --dry-run --json
 npm publish --dry-run
-npx playwright install chromium
-targeted live browser diagnostic with enableBrowser=true against example.com
-targeted IPv4-compatible IPv6 rebinding reproducer
 ```
 
 ## Results
 
 - TypeScript passed.
-- Test runner passed: 39 tests.
-- MCP smoke passed and listed all three tools.
-- Production dependency audit and full dependency audit both reported 0 moderate-or-greater vulnerabilities.
-- Targeted checks confirmed reserved IPv4/IPv6 addresses are blocked, invalid URL input is normalized as unsafe, non-standard ports are rejected, white-label output omits Sulvo brand strings, `includeEvidence=false` redacts evidence snippets, artifact path traversal and unsafe artifact extensions are rejected, the live browser diagnostic renders with Service Workers blocked and WebSockets closed, and the benchmark tool defaults to `other`.
-- Targeted IPv4-compatible IPv6 reproducer confirmed `::127.0.0.1` is classified private/reserved and rejected by public resolved-address validation.
-- Live browser diagnostic rendered `https://example.com/` with HTTP 200, passed the browser SSRF guard, and produced no artifacts because screenshots were disabled.
-- npm pack dry-run included only package files, docs, scripts, and built `dist` output.
+- Test runner passed: 97 tests: 96 passing with 1 symlink-permission skip on this Windows environment.
+- CLI smoke passed for checklist, benchmarks, JSON audit, compact JSON audit, and signup help output.
+- MCP smoke passed and listed all eleven tools, including the normal Sulvo signup flow and signup status limitation tool.
+- Public package check passed with 41 files included and the private local audit engine omitted.
+- Full dependency audit reported 0 moderate-or-greater vulnerabilities.
+- Whitespace check passed.
+- Targeted tests confirmed audit HTTP/remote paths are unauthenticated, no bearer credentials are sent by the hosted adapter, and the legacy `SULVO_AUDIT_API_KEY` env var does not gate the current audit endpoint.
+- Targeted tests confirmed remote audit and signup clients keep timeouts active through response-body reads, reject oversized responses, and expose structured hosted error codes plus `Retry-After` timing to callers.
+- Targeted tests confirmed the hosted HTTP backend returns stable non-2xx error envelopes, validates audit input before running, returns `408` for stalled request bodies before audit start, returns `503` with `Retry-After` when audit capacity is saturated, returns `504` when the audit timeout is reached, and releases capacity after timeout or client disconnect.
+- Targeted tests confirmed the Sulvo signup adapter verifies domain availability, submits `/v0/signup` with `platform=sulvo`, creates pending accounts, saves company fields, retrieves/verifies ads.txt lines, submits multipart screening documents, enforces file-count/duplicate/per-file/aggregate byte upload limits, formats Markdown/JSON output, and surfaces signup validation errors.
+- Targeted tests confirmed MCP signup status is exported from the public root barrel and MCP document uploads require `SULVO_SIGNUP_UPLOAD_ROOT` before local files can be read.
+- Targeted tests confirmed hosted HTTP artifact directory validation rejects unsafe paths before running an audit.
+- Targeted tests confirmed the public package checker catches omitted runtime script targets.
+- Targeted tests confirmed browser, PageSpeed, and the real audit pipeline propagate parent abort signals instead of converting hosted cancellation into ordinary diagnostics.
+- npm pack dry-run included 41 files: only public adapter files, docs, package metadata, and the small runtime support files required by the adapter.
 - npm publish dry-run completed with the expected npm-login warning.
 
 ## Notes

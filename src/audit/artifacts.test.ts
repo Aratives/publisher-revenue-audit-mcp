@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { writeArtifact } from "./artifacts.js";
 
 test("writeArtifact rejects artifact directories outside a named relative folder", async () => {
-  const invalidDirs = ["../audit-artifacts", "foo/..", ".", "foo/../bar", "C:/tmp/out"];
+  const invalidDirs = ["../audit-artifacts", "foo/..", ".", "foo/../bar", "/tmp/out"];
 
   for (const artifactsDir of invalidDirs) {
     await assert.rejects(

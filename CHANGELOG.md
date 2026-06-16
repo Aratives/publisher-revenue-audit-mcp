@@ -18,3 +18,10 @@
 - Hardened public resource fetching with DNS validation plus pinned Node HTTP/TLS requests.
 - Changed ads.txt OWNERDOMAIN/MANAGERDOMAIN handling to contextual manual review.
 - Added multi-page same-domain sampling, finding deduplication/materiality sorting, sample report, and troubleshooting docs.
+- Made the public install zero-config: added an env-overridable baked-in default hosted audit URL and a graceful manual-review fallback so an auto-mode audit with no backend URL and no local engine returns a `partial` checklist report instead of erroring. Explicit `--local`/`SULVO_AUDIT_MODE=local` still fails loudly when the engine is absent.
+- Code-review hardening pass:
+  - HTTP backend: pre-buffer in-flight admission gate + `server.maxConnections`, early Content-Length rejection, a short dedicated body-read timeout decoupled from the audit budget, server headers/request/keep-alive timeouts, a CORS allow-list that refuses `*`, and rejection of attacker-forced browser/PageSpeed diagnostics unless `SULVO_AUDIT_ALLOW_BROWSER=true`.
+  - Treat blank/whitespace `SULVO_AUDIT_MODE` and `SULVO_AUDIT_API_URL` as unset (was: hard error / silently disabled the default); detect a missing local engine via `error.code` instead of message matching; redact `checksRun` evidence (not just findings) when `includeEvidence=false`.
+  - Added a PageSpeed response byte cap; reject https→http redirect downgrades and drop a redundant per-redirect DNS lookup; sanitize/bound reflected signup-API fields (userId, reason, ads.txt lines); resolve upload paths via realpath for dedup and re-check the extension against the symlink target; reject empty-label domains; accept single-dash CLI option values.
+  - Extracted shared HTTP-client helpers (`src/client/httpShared.ts`) and abort utilities; added an import-graph assertion to the public-package check so a shipped module importing an omitted file fails the gate.
+  - Tests: executor routing via dependency injection, `responseBody` byte-limit/abort coverage, cross-platform MCP upload-sandbox rejections, HTTP backend input-validation/bare-body/diagnostics-gate cases, and retry-after date parsing.

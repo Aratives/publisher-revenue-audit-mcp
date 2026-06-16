@@ -11,6 +11,16 @@ test("runPublisherRevenueAudit rejects localhost without fetching", async () => 
   assert.match(report.markdown, /could not safely run/i);
 });
 
+test("runPublisherRevenueAudit propagates parent aborts", async () => {
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    () => runPublisherRevenueAudit({ domain: "example.com", options: { format: "json" } }, { signal: controller.signal }),
+    (error) => error instanceof Error && error.name === "AbortError",
+  );
+});
+
 test("runPublisherRevenueAudit redacts public evidence when includeEvidence is false", async () => {
   const report = await runPublisherRevenueAudit({
     domain: "localhost",

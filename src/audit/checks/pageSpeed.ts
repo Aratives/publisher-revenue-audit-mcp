@@ -1,8 +1,16 @@
 import type { CheckRun, RevenueAuditFinding } from "../types.js";
+import {
+  ResponseBodyLimitError,
+  createAbortError,
+  isAbortError,
+  linkAbortSignal,
+  throwIfAborted,
+} from "../../client/responseBody.js";
 
 export interface PageSpeedOptions {
   strategy?: "mobile" | "desktop";
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface PageSpeedResult {
@@ -26,6 +34,7 @@ interface PageSpeedApiResponse {
 }
 
 const DEFAULT_PAGESPEED_TIMEOUT_MS = Number(process.env.AUDIT_PAGESPEED_TIMEOUT_MS || 60000);
+const DEFAULT_PAGESPEED_MAX_BYTES = Number(process.env.AUDIT_PAGESPEED_MAX_BYTES || 10_000_000);
 
 export async function runPageSpeedDiagnostics(url: string, options: PageSpeedOptions = {}): Promise<PageSpeedResult> {
   const strategy = options.strategy || "mobile";
@@ -38,18 +47,95 @@ export async function runPageSpeedDiagnostics(url: string, options: PageSpeedOpt
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const removeAbortListener = linkAbortSignal(options.signal, () => controller.abort());
   try {
+    throwIfAborted(options.signal);
     const response = await fetch(requestUrl, { signal: controller.signal });
-    const body = (await response.json().catch(() => ({}))) as PageSpeedApiResponse;
+    const body = await readPageSpeedJson(response, options.signal, controller.signal);
     if (!response.ok || body.error) {
       const message = body.error?.message || `PageSpeed API returned HTTP ${response.status}.`;
       return unavailableResult(message);
     }
     return interpretPageSpeed(body, strategy);
   } catch (error) {
+    if (options.signal?.aborted && isAbortError(error)) throw error;
     return unavailableResult(error instanceof Error ? error.message : String(error));
   } finally {
     clearTimeout(timeout);
+    removeAbortListener?.();
+  }
+}
+
+async function readPageSpeedJson(
+  response: Response,
+  parentSignal: AbortSignal | undefined,
+  requestSignal: AbortSignal,
+): Promise<PageSpeedApiResponse> {
+  try {
+    const text = await readResponseText(response, requestSignal, DEFAULT_PAGESPEED_MAX_BYTES);
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text) as PageSpeedApiResponse;
+    } catch {
+      return {};
+    }
+  } catch (error) {
+    // Surface an oversized body as a diagnostics failure (handled upstream as
+    // unavailableResult) rather than silently treating it as an empty response.
+    if (error instanceof ResponseBodyLimitError) throw error;
+    if (parentSignal?.aborted && isAbortError(error)) throw error;
+    if (requestSignal.aborted && isAbortError(error)) throw error;
+    return {};
+  }
+}
+
+async function readResponseText(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await readChunk(reader, signal);
+    if (done) break;
+    if (!value) continue;
+    const buffer = Buffer.from(value);
+    total += buffer.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ResponseBodyLimitError(`PageSpeed response exceeded ${maxBytes} bytes.`);
+    }
+    chunks.push(buffer);
+  }
+
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+async function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (signal.aborted) {
+    await reader.cancel().catch(() => undefined);
+    throw createAbortError();
+  }
+
+  let removeAbortListener: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+  });
+
+  try {
+    const result = await Promise.race([reader.read(), aborted]);
+    if (signal.aborted) throw createAbortError();
+    return result;
+  } finally {
+    removeAbortListener?.();
   }
 }
 

@@ -1,6 +1,7 @@
 import { writeArtifact } from "../artifacts.js";
 import { fetchPublicResource } from "../http.js";
 import { UnsafeTargetError, type PublicDnsRecord } from "../domain.js";
+import { createAbortError, isAbortError, throwIfAborted } from "../../client/responseBody.js";
 import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
 
 export interface BrowserDiagnosticsOptions {
@@ -8,6 +9,7 @@ export interface BrowserDiagnosticsOptions {
   includeScreenshots?: boolean;
   artifactsDir?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface BrowserDiagnosticsResult {
@@ -52,10 +54,16 @@ export async function runBrowserDiagnostics(
   const timeoutMs = options.timeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
 
   let browser: Awaited<ReturnType<(typeof import("playwright"))["chromium"]["launch"]>> | undefined;
+  const onAbort = () => {
+    void browser?.close().catch(() => undefined);
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
+    throwIfAborted(options.signal);
     const { chromium } = await import("playwright");
     browser = await chromium.launch({ headless: true });
+    throwIfAborted(options.signal);
     const context = await browser.newContext({
       viewport: { width: 1365, height: 768 },
       userAgent: "publisher-public-revenue-screen-mcp/0.1 live-browser-diagnostics",
@@ -95,12 +103,14 @@ export async function runBrowserDiagnostics(
         return;
       }
       try {
+        throwIfAborted(options.signal);
         const resource = await fetchPublicResource(requestUrl, {
           timeoutMs,
           maxBytes: 1_500_000,
           maxRedirects: 3,
           userAgent: "publisher-public-revenue-screen-mcp/0.1 browser-safe-resource-fetch",
           dnsCache,
+          signal: options.signal,
         });
         await route.fulfill({
           status: resource.status,
@@ -108,6 +118,7 @@ export async function runBrowserDiagnostics(
           body: Buffer.from(resource.body),
         });
       } catch (error) {
+        if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
         recordHost(error instanceof UnsafeTargetError ? unsafeBlockedHosts : resourceFetchFailures, requestUrl);
         await route.abort();
       }
@@ -144,10 +155,12 @@ export async function runBrowserDiagnostics(
       }
     });
 
+    throwIfAborted(options.signal);
     const response = await page.goto(homepageUrl, {
       waitUntil: "networkidle",
       timeout: timeoutMs,
     });
+    throwIfAborted(options.signal);
     const finalStatus = response?.status() ?? 0;
     checks.push({
       name: "live browser render",
@@ -305,6 +318,7 @@ export async function runBrowserDiagnostics(
           }),
         );
       } catch (error) {
+        if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
         checks.push({
           name: "browser screenshot artifact",
           status: "manual_review",
@@ -315,6 +329,7 @@ export async function runBrowserDiagnostics(
 
     await context.close();
   } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
     const message = error instanceof Error ? error.message : String(error);
     findings.push({
       status: "manual_review",
@@ -330,6 +345,7 @@ export async function runBrowserDiagnostics(
       evidence: safeBrowserError(message),
     });
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     await browser?.close().catch(() => undefined);
   }
 
