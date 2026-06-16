@@ -4,7 +4,6 @@ import {
   buildEndpoint,
   extractData,
   extractDataArray,
-  loginToSulvo,
   normalizeDomain,
   removeUndefined,
   resolveSulvoApiBaseUrl,
@@ -12,17 +11,15 @@ import {
   sulvoRequest,
   sulvoResponseError,
   type SulvoClientOptions,
-  type SulvoCredentials,
-  type SulvoSession,
 } from "./sulvoSession.js";
 
 export {
   SulvoApiError,
   isAccountNotApprovedError,
+  resolveSulvoApiKey,
   resolveSulvoApiKeyFromEnv,
-  resolveSulvoCredentialsFromEnv,
 } from "./sulvoSession.js";
-export type { SulvoClientOptions, SulvoCredentials, SulvoSession } from "./sulvoSession.js";
+export type { SulvoClientOptions } from "./sulvoSession.js";
 
 // ---- Read reports (API key, GET /api/v1/*) ----------------------------------
 
@@ -165,7 +162,7 @@ function toIsoEnd(value: string): string {
   return DATE_ONLY.test(value) ? `${value}T23:59:59.999Z` : value;
 }
 
-// ---- Advanced report builder (session cookie, /api/reports/*) ----------------
+// ---- Advanced report builder (API key, /api/v2/reports/*) --------------------
 
 export type SulvoAdvancedReportType = "adUnit" | "dimensions" | "customData";
 export const SULVO_ADVANCED_REPORT_TYPES: readonly SulvoAdvancedReportType[] = ["adUnit", "dimensions", "customData"];
@@ -193,11 +190,11 @@ export interface SaveAdvancedReportInput {
   reportId?: string;
 }
 
-export async function listAdvancedReports(session: SulvoSession, options: SulvoClientOptions = {}): Promise<unknown[]> {
+export async function listAdvancedReports(apiKey: string, options: SulvoClientOptions = {}): Promise<unknown[]> {
   const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
-  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "reports/advanced-reports"), {
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "v2/reports/advanced-reports"), {
     method: "GET",
-    cookies: session.cookies,
+    apiKey,
     options,
   });
   if (!response.ok) throw sulvoResponseError(body, response.status);
@@ -206,15 +203,15 @@ export async function listAdvancedReports(session: SulvoSession, options: SulvoC
 
 export async function saveAdvancedReport(
   input: SaveAdvancedReportInput,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<Record<string, unknown>> {
   const requestBody = validateAndBuildAdvancedReportBody(input);
   const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
-  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "reports/save-advanced-report"), {
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "v2/reports/save-advanced-report"), {
     method: "POST",
     body: requestBody,
-    cookies: session.cookies,
+    apiKey,
     options,
   });
   if (!response.ok) throw sulvoResponseError(body, response.status);
@@ -223,41 +220,18 @@ export async function saveAdvancedReport(
 
 export async function deleteAdvancedReport(
   reportId: string,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<void> {
   const id = (reportId ?? "").trim();
   if (!id) throw new SulvoApiError("A report id is required to delete an advanced report.");
   const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
-  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, `reports/delete-advanced-report/${encodeURIComponent(id)}`), {
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, `v2/reports/delete-advanced-report/${encodeURIComponent(id)}`), {
     method: "DELETE",
-    cookies: session.cookies,
+    apiKey,
     options,
   });
   if (!response.ok) throw sulvoResponseError(body, response.status);
-}
-
-export async function authenticateAndListAdvancedReports(
-  credentials: SulvoCredentials,
-  options: SulvoClientOptions = {},
-): Promise<unknown[]> {
-  return listAdvancedReports(await loginToSulvo(credentials, options), options);
-}
-
-export async function authenticateAndSaveAdvancedReport(
-  credentials: SulvoCredentials,
-  input: SaveAdvancedReportInput,
-  options: SulvoClientOptions = {},
-): Promise<Record<string, unknown>> {
-  return saveAdvancedReport(input, await loginToSulvo(credentials, options), options);
-}
-
-export async function authenticateAndDeleteAdvancedReport(
-  credentials: SulvoCredentials,
-  reportId: string,
-  options: SulvoClientOptions = {},
-): Promise<void> {
-  return deleteAdvancedReport(reportId, await loginToSulvo(credentials, options), options);
 }
 
 function validateAndBuildAdvancedReportBody(input: SaveAdvancedReportInput): Record<string, unknown> {
