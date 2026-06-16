@@ -247,6 +247,66 @@ test("MCP document uploads reject symlink escapes from upload root", async (t) =
   }
 });
 
+test("MCP document uploads reject traversal, absolute paths, and disallowed extensions (no symlink needed)", async () => {
+  const originalUploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "sulvo-mcp-upload-"));
+  const uploadRoot = path.join(tempRoot, "root");
+  await mkdir(uploadRoot);
+  await writeFile(path.join(uploadRoot, "policy.png"), "ok");
+  await writeFile(path.join(uploadRoot, "secret.txt"), "secret"); // in-root, disallowed extension
+  await writeFile(path.join(tempRoot, "outside.pdf"), "outside"); // reachable via ../ traversal
+  const absoluteOutside = path.join(tempRoot, "abs.pdf");
+  await writeFile(absoluteOutside, "abs");
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let submitDocumentsCalled = false;
+  const server = createServer({
+    submitSignupDocuments: async () => {
+      submitDocumentsCalled = true;
+      throw new Error("should not upload");
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+
+  process.env.SULVO_SIGNUP_UPLOAD_ROOT = uploadRoot;
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const callWith = (adsenseFiles: string[]) =>
+    client.callTool({
+      name: "submit_sulvo_signup_documents",
+      arguments: {
+        userId: "abc123",
+        adsenseFiles,
+        earningsFiles: ["policy.png"],
+        createTaglessUnit: false,
+        confirmUpload: true,
+      },
+    });
+
+  try {
+    const traversal = await callWith(["../outside.pdf"]);
+    assert.equal(traversal.isError, true);
+    assert.match(getText(traversal), /inside SULVO_SIGNUP_UPLOAD_ROOT/);
+
+    const absolute = await callWith([absoluteOutside]);
+    assert.equal(absolute.isError, true);
+    assert.match(getText(absolute), /relative to SULVO_SIGNUP_UPLOAD_ROOT/);
+
+    const badExtension = await callWith(["secret.txt"]);
+    assert.equal(badExtension.isError, true);
+    assert.match(getText(badExtension), /image or PDF/);
+
+    assert.equal(submitDocumentsCalled, false);
+  } finally {
+    if (originalUploadRoot === undefined) delete process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+    else process.env.SULVO_SIGNUP_UPLOAD_ROOT = originalUploadRoot;
+    await client.close();
+    await server.close();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 function getText(result: Awaited<ReturnType<Client["callTool"]>>): string {
   if (!("content" in result)) return "";
   const content = result.content as Array<{ type: string; text?: string }>;

@@ -1,4 +1,11 @@
 import type { CheckRun, RevenueAuditFinding } from "../types.js";
+import {
+  ResponseBodyLimitError,
+  createAbortError,
+  isAbortError,
+  linkAbortSignal,
+  throwIfAborted,
+} from "../../client/responseBody.js";
 
 export interface PageSpeedOptions {
   strategy?: "mobile" | "desktop";
@@ -27,6 +34,7 @@ interface PageSpeedApiResponse {
 }
 
 const DEFAULT_PAGESPEED_TIMEOUT_MS = Number(process.env.AUDIT_PAGESPEED_TIMEOUT_MS || 60000);
+const DEFAULT_PAGESPEED_MAX_BYTES = Number(process.env.AUDIT_PAGESPEED_MAX_BYTES || 10_000_000);
 
 export async function runPageSpeedDiagnostics(url: string, options: PageSpeedOptions = {}): Promise<PageSpeedResult> {
   const strategy = options.strategy || "mobile";
@@ -58,27 +66,13 @@ export async function runPageSpeedDiagnostics(url: string, options: PageSpeedOpt
   }
 }
 
-function linkAbortSignal(signal: AbortSignal | undefined, abort: () => void): (() => void) | undefined {
-  if (!signal) return undefined;
-  const onAbort = () => abort();
-  signal.addEventListener("abort", onAbort, { once: true });
-  return () => signal.removeEventListener("abort", onAbort);
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return;
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  throw error;
-}
-
 async function readPageSpeedJson(
   response: Response,
   parentSignal: AbortSignal | undefined,
   requestSignal: AbortSignal,
 ): Promise<PageSpeedApiResponse> {
   try {
-    const text = await readResponseText(response, requestSignal);
+    const text = await readResponseText(response, requestSignal, DEFAULT_PAGESPEED_MAX_BYTES);
     if (!text.trim()) return {};
     try {
       return JSON.parse(text) as PageSpeedApiResponse;
@@ -86,17 +80,16 @@ async function readPageSpeedJson(
       return {};
     }
   } catch (error) {
+    // Surface an oversized body as a diagnostics failure (handled upstream as
+    // unavailableResult) rather than silently treating it as an empty response.
+    if (error instanceof ResponseBodyLimitError) throw error;
     if (parentSignal?.aborted && isAbortError(error)) throw error;
     if (requestSignal.aborted && isAbortError(error)) throw error;
     return {};
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+async function readResponseText(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
@@ -108,6 +101,10 @@ async function readResponseText(response: Response, signal: AbortSignal): Promis
     if (!value) continue;
     const buffer = Buffer.from(value);
     total += buffer.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ResponseBodyLimitError(`PageSpeed response exceeded ${maxBytes} bytes.`);
+    }
     chunks.push(buffer);
   }
 
@@ -120,7 +117,7 @@ async function readChunk(
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
   if (signal.aborted) {
     await reader.cancel().catch(() => undefined);
-    throwAbortError();
+    throw createAbortError();
   }
 
   let removeAbortListener: (() => void) | undefined;
@@ -135,21 +132,11 @@ async function readChunk(
 
   try {
     const result = await Promise.race([reader.read(), aborted]);
-    if (signal.aborted) throwAbortError();
+    if (signal.aborted) throw createAbortError();
     return result;
   } finally {
     removeAbortListener?.();
   }
-}
-
-function throwAbortError(): never {
-  throw createAbortError();
-}
-
-function createAbortError(): Error {
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  return error;
 }
 
 function interpretPageSpeed(body: PageSpeedApiResponse, strategy: "mobile" | "desktop"): PageSpeedResult {

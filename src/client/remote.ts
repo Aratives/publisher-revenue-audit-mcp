@@ -1,9 +1,54 @@
 import { PACKAGE_VERSION } from "../version.js";
-import { ResponseBodyLimitError, isAbortError, readJsonResponseBody } from "./responseBody.js";
+import {
+  extractApiErrorMessage,
+  fetchJsonWithLimits,
+  firstNonEmpty,
+  isLoopbackHttp,
+  isRecord,
+  validateTimeoutMs,
+} from "./httpShared.js";
 import type { RevenueAuditInput, RevenueAuditReport } from "../audit/types.js";
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
 const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
+
+/**
+ * Zero-config hosted Sulvo audit backend used by public installs.
+ *
+ * This mirrors the signup adapter's DEFAULT_SIGNUP_API_URL so that installing
+ * the package does not push publishers to obtain any URL or key before running
+ * an audit. Leave this empty until the hosted backend is deployed; then set it
+ * to the production https endpoint, for example:
+ *   "https://auditapi.relabe.com/v1/publisher-revenue-audits"
+ * Runtime overrides still win via SULVO_AUDIT_API_URL / --api-url. While this is
+ * empty, a public install with no configured URL and no local engine returns
+ * manual-review guidance instead of failing (see auditExecutor.ts).
+ */
+export const DEFAULT_AUDIT_API_URL = "";
+
+/**
+ * Single source of truth for the audit backend URL precedence:
+ * explicit option > SULVO_AUDIT_API_URL > PUBLISHER_REVENUE_AUDIT_API_URL > baked-in default.
+ * Returns "" when nothing is configured. Uses firstNonEmpty (not `??`) so a
+ * set-but-blank env var does not short-circuit the baked-in default.
+ */
+function resolveConfiguredAuditUrlString(explicit?: string): string {
+  return firstNonEmpty(
+    explicit,
+    process.env.SULVO_AUDIT_API_URL,
+    process.env.PUBLISHER_REVENUE_AUDIT_API_URL,
+    DEFAULT_AUDIT_API_URL,
+  );
+}
+
+/**
+ * True when an audit backend URL is resolvable from the explicit option, the
+ * environment, or the baked-in default. Non-throwing companion to
+ * resolveRemoteAuditUrl so callers can branch before committing to remote mode.
+ */
+export function hasConfiguredAuditApiUrl(explicit?: string): boolean {
+  return resolveConfiguredAuditUrlString(explicit) !== "";
+}
 
 export interface RemoteAuditClientOptions {
   apiUrl?: string;
@@ -42,42 +87,23 @@ export async function runRemotePublisherRevenueAudit(
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_REMOTE_MAX_RESPONSE_BYTES;
   const fetchImpl = options.fetchImpl ?? fetch;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let response: Response;
-  let body: unknown;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: buildHeaders(),
-      body: JSON.stringify({
-        tool: "run_publisher_revenue_audit",
-        input,
-      }),
-      signal: controller.signal,
-    });
-    body = await readJsonResponseBody(response, {
-      emptyValue: "",
-      label: "Remote Sulvo audit response",
-      maxBytes: maxResponseBytes,
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw new RemoteAuditRequestError(`Remote Sulvo audit timed out after ${timeoutMs}ms.`);
-    }
-    if (error instanceof ResponseBodyLimitError) {
-      throw new RemoteAuditRequestError(error.message);
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    throw new RemoteAuditRequestError(`Remote Sulvo audit request failed: ${message}`);
-  } finally {
-    clearTimeout(timer);
-  }
+  const { response, body } = await fetchJsonWithLimits({
+    url: endpoint,
+    method: "POST",
+    headers: buildHeaders(),
+    body: JSON.stringify({ tool: "run_publisher_revenue_audit", input }),
+    timeoutMs,
+    maxResponseBytes,
+    fetchImpl,
+    emptyValue: "",
+    label: "Remote Sulvo audit response",
+    onTimeout: (ms) => new RemoteAuditRequestError(`Remote Sulvo audit timed out after ${ms}ms.`),
+    onBodyLimit: (message) => new RemoteAuditRequestError(message),
+    onRequestFailed: (message) => new RemoteAuditRequestError(`Remote Sulvo audit request failed: ${message}`),
+  });
 
   if (!response.ok) {
-    const remoteError = extractRemoteError(body);
+    const remoteError = extractApiErrorMessage(body);
     const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"));
     throw new RemoteAuditRequestError(
       `Remote Sulvo audit returned HTTP ${response.status}${remoteError.message ? `: ${remoteError.message}` : "."}`,
@@ -90,8 +116,17 @@ export async function runRemotePublisherRevenueAudit(
   return extractRevenueAuditReport(body);
 }
 
+/**
+ * Resolve and validate the audit backend endpoint.
+ *
+ * Note: this only enforces https (or loopback http for local dev); it performs no
+ * egress filtering, so the resolved URL must be operator-trusted. The value comes
+ * from operator-controlled config (option/env/baked default), never from an
+ * untrusted caller — do not wire end-user input into it without adding a
+ * public-host / private-range guard.
+ */
 export function resolveRemoteAuditUrl(value?: string): URL {
-  const configured = value ?? process.env.SULVO_AUDIT_API_URL ?? process.env.PUBLISHER_REVENUE_AUDIT_API_URL;
+  const configured = resolveConfiguredAuditUrlString(value);
   if (!configured) {
     throw new RemoteAuditConfigurationError(
       "Remote audit mode requires SULVO_AUDIT_API_URL or --api-url. Use --local only in private builds that include the local audit engine.",
@@ -113,27 +148,16 @@ export function resolveRemoteAuditUrl(value?: string): URL {
 }
 
 export function resolveRemoteTimeoutMs(value?: number): number {
-  if (value !== undefined) return validateTimeoutMs(value);
+  if (value !== undefined) return validateRemoteTimeoutMs(value);
   const configured = process.env.SULVO_AUDIT_TIMEOUT_MS;
   if (!configured) return DEFAULT_REMOTE_TIMEOUT_MS;
-  const parsed = Number(configured);
-  return validateTimeoutMs(parsed);
+  return validateRemoteTimeoutMs(Number(configured));
 }
 
 export function extractRevenueAuditReport(value: unknown): RevenueAuditReport {
   if (isRevenueAuditReport(value)) return value;
   if (isRecord(value) && isRevenueAuditReport(value.report)) return value.report;
   throw new RemoteAuditRequestError("Remote Sulvo audit response did not include a valid revenue audit report.");
-}
-
-function extractRemoteError(value: unknown): { code?: string; message: string } {
-  if (isRecord(value) && isRecord(value.error)) {
-    const code = typeof value.error.code === "string" ? value.error.code : undefined;
-    const message = typeof value.error.message === "string" ? value.error.message : undefined;
-    if (message) return { code, message };
-  }
-  if (typeof value === "string" && value.trim()) return { message: value };
-  return { message: JSON.stringify(value) };
 }
 
 function parseRetryAfterSeconds(value: string | null): number | undefined {
@@ -156,11 +180,13 @@ function buildHeaders(): HeadersInit {
   };
 }
 
-function validateTimeoutMs(value: number): number {
-  if (!Number.isInteger(value) || value < 1_000 || value > 600_000) {
-    throw new RemoteAuditConfigurationError("Remote audit timeout must be an integer from 1000 to 600000 milliseconds.");
-  }
-  return value;
+function validateRemoteTimeoutMs(value: number): number {
+  return validateTimeoutMs(value, {
+    min: 1_000,
+    max: 600_000,
+    label: "Remote audit timeout",
+    makeError: (message) => new RemoteAuditConfigurationError(message),
+  });
 }
 
 function isRevenueAuditReport(value: unknown): value is RevenueAuditReport {
@@ -176,16 +202,5 @@ function isRevenueAuditReport(value: unknown): value is RevenueAuditReport {
     Array.isArray(value.artifacts) &&
     Array.isArray(value.limitations) &&
     typeof value.markdown === "string"
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isLoopbackHttp(url: URL): boolean {
-  return (
-    url.protocol === "http:" &&
-    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1")
   );
 }

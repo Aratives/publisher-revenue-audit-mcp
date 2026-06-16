@@ -5,6 +5,7 @@ import { evaluateSulvoAdUnits } from "./checks/sulvo.js";
 import { runPageSpeedDiagnostics } from "./checks/pageSpeed.js";
 import { normalizeTarget, UnsafeTargetError } from "./domain.js";
 import { fetchPublicText } from "./http.js";
+import { createAbortError, isAbortError, throwIfAborted } from "../client/responseBody.js";
 import { createLimiter, normalizeConcurrency } from "./limit.js";
 import { buildMarkdownReport } from "./report.js";
 import type {
@@ -95,7 +96,7 @@ export async function runPublisherRevenueAudit(
                   partnerId: input.options?.partnerId,
                 });
               } catch (error) {
-                if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+                if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
                 status = "partial";
                 checksRun.push({
                   name: `content page fetch ${index + 1}`,
@@ -140,7 +141,7 @@ export async function runPublisherRevenueAudit(
       findings.push(adsResult.finding);
       checksRun.push(...adsResult.checks);
     } catch (error) {
-      if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
       status = "partial";
       findings.push({
         status: "fail",
@@ -196,7 +197,7 @@ export async function runPublisherRevenueAudit(
       });
     }
   } catch (error) {
-    if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+    if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
     status = "failed";
     const message = error instanceof Error ? error.message : String(error);
     findings.push({
@@ -292,21 +293,6 @@ export async function runPublisherRevenueAudit(
     ...reportWithoutMarkdown,
     markdown,
   };
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return;
-  throwAbortError();
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function throwAbortError(): never {
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  throw error;
 }
 
 function discoverLikelyArticleUrls(html: string, origin: string): string[] {

@@ -430,6 +430,11 @@ function signupOptionsFrom(): SulvoAccountApplicationOptions {
   return {};
 }
 
+// Trust assumption: SULVO_SIGNUP_UPLOAD_ROOT must not be writable by untrusted
+// parties. The realpath-based containment + extension checks below confine
+// uploads to the root, but a residual time-of-check/time-of-use gap remains if an
+// attacker can swap a path component between validation and read, so the root is
+// expected to be operator-controlled.
 async function resolveMcpUploadPaths(filePaths: string[], fieldName: string): Promise<string[]> {
   const uploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
   if (!uploadRoot) {
@@ -452,6 +457,13 @@ async function resolveMcpUploadPath(filePath: string, realRoot: string, fieldNam
   const relative = path.relative(realRoot, resolvedPath);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new Error(`${fieldName} uploads must stay inside SULVO_SIGNUP_UPLOAD_ROOT.`);
+  }
+  // Re-validate the extension against the symlink-resolved target, not just the
+  // caller-supplied name: a same-directory symlink "evidence.png" could otherwise
+  // point at an in-root non-image/PDF file (e.g. a dropped .env or .pem).
+  const resolvedExtension = path.extname(resolvedPath).toLowerCase();
+  if (!MCP_UPLOAD_ALLOWED_EXTENSIONS.has(resolvedExtension)) {
+    throw new Error(`${fieldName} uploads must be image or PDF files.`);
   }
   return resolvedPath;
 }

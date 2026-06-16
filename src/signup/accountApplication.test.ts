@@ -404,6 +404,37 @@ test("signup helpers validate API URL and normalize domains", () => {
   assert.throws(() => normalizeSignupDomain("127.0.0.1"), SulvoAccountApplicationError);
   assert.throws(() => normalizeSignupDomain("10.0.0.1"), SulvoAccountApplicationError);
   assert.throws(() => normalizeSignupDomain("https://[::1]/"), SulvoAccountApplicationError);
+  assert.throws(() => normalizeSignupDomain(".com"), SulvoAccountApplicationError); // empty leading label
+  assert.throws(() => normalizeSignupDomain("example..com"), SulvoAccountApplicationError); // empty interior label
+});
+
+test("createSulvoSignupAccount sanitizes reflected response fields", async () => {
+  const fetchImpl: typeof fetch = async (url) => {
+    if (String(url).includes("/verify-domain")) {
+      return new Response(JSON.stringify({ data: { valid: true } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ data: { userId: " ab\ncd\t12 " } }), {
+      status: 201,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const result = await createSulvoSignupAccount(
+    {
+      email: "publisher@example.com",
+      domain: "example.com",
+      monthlyPageviews: 1000,
+      firstName: "Jane",
+      lastName: "Doe",
+      password: "secret1",
+    },
+    { apiUrl: "https://signupapi.sulvo.test/v0", fetchImpl },
+  );
+
+  assert.equal(result.userId, "abcd12"); // control chars + whitespace stripped
 });
 
 function neverClosingStream(): ReadableStream<Uint8Array> {

@@ -1,6 +1,7 @@
 import { writeArtifact } from "../artifacts.js";
 import { fetchPublicResource } from "../http.js";
 import { UnsafeTargetError, type PublicDnsRecord } from "../domain.js";
+import { createAbortError, isAbortError, throwIfAborted } from "../../client/responseBody.js";
 import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
 
 export interface BrowserDiagnosticsOptions {
@@ -117,7 +118,7 @@ export async function runBrowserDiagnostics(
           body: Buffer.from(resource.body),
         });
       } catch (error) {
-        if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+        if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
         recordHost(error instanceof UnsafeTargetError ? unsafeBlockedHosts : resourceFetchFailures, requestUrl);
         await route.abort();
       }
@@ -317,7 +318,7 @@ export async function runBrowserDiagnostics(
           }),
         );
       } catch (error) {
-        if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+        if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
         checks.push({
           name: "browser screenshot artifact",
           status: "manual_review",
@@ -328,7 +329,7 @@ export async function runBrowserDiagnostics(
 
     await context.close();
   } catch (error) {
-    if (isAbortError(error) || options.signal?.aborted) throwAbortError();
+    if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
     const message = error instanceof Error ? error.message : String(error);
     findings.push({
       status: "manual_review",
@@ -349,21 +350,6 @@ export async function runBrowserDiagnostics(
   }
 
   return { findings, checks, artifacts };
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return;
-  throwAbortError();
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function throwAbortError(): never {
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  throw error;
 }
 
 function renderedSlotFinding(rendered: RenderedSignals): RevenueAuditFinding {

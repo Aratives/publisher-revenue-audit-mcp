@@ -60,6 +60,8 @@
     "dist/client/remote.d.ts",
     "dist/client/responseBody.js",
     "dist/client/responseBody.d.ts",
+    "dist/client/httpShared.js",
+    "dist/client/httpShared.d.ts",
     "dist/signup/accountApplication.js",
     "dist/signup/accountApplication.d.ts",
     "dist/mcp/server.js",

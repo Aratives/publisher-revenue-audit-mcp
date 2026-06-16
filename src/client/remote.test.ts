@@ -119,6 +119,47 @@ test("runRemotePublisherRevenueAudit rejects oversized response bodies", async (
   );
 });
 
+test("runRemotePublisherRevenueAudit parses an HTTP-date retry-after header", async () => {
+  const future = new Date(Date.now() + 120_000).toUTCString();
+  const fetchImpl: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: { code: "audit_capacity_exceeded", message: "busy" } }), {
+      status: 503,
+      headers: { "content-type": "application/json", "retry-after": future },
+    });
+  const error = await rejectsWithRemoteAuditError(() =>
+    runRemotePublisherRevenueAudit(
+      { domain: "example.com" },
+      { apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits", fetchImpl },
+    ),
+  );
+  assert.ok(error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0 && error.retryAfterSeconds <= 121);
+});
+
+test("runRemotePublisherRevenueAudit clamps past retry-after dates to 0 and ignores unparseable values", async () => {
+  const past = new Date(Date.now() - 60_000).toUTCString();
+  const pastError = await rejectsWithRemoteAuditError(() =>
+    runRemotePublisherRevenueAudit(
+      { domain: "example.com" },
+      {
+        apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits",
+        fetchImpl: async () => new Response("{}", { status: 503, headers: { "retry-after": past } }),
+      },
+    ),
+  );
+  assert.equal(pastError.retryAfterSeconds, 0);
+
+  const garbageError = await rejectsWithRemoteAuditError(() =>
+    runRemotePublisherRevenueAudit(
+      { domain: "example.com" },
+      {
+        apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits",
+        fetchImpl: async () => new Response("{}", { status: 503, headers: { "retry-after": "soon-ish" } }),
+      },
+    ),
+  );
+  assert.equal(garbageError.retryAfterSeconds, undefined);
+});
+
 const sampleReport: RevenueAuditReport = {
   domain: "example.com",
   generatedAt: "2026-06-15T00:00:00.000Z",

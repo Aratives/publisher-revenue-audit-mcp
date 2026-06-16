@@ -60,11 +60,14 @@ Then point your MCP client at:
 
 The npm package is designed to be a public adapter: it exposes the CLI, stdio MCP server, checklist, benchmarks, output formatting, and hosted-backend client. The package tarball intentionally omits the private local audit engine and provider-detection internals.
 
+There is no API key or OAuth step anywhere in this package. Installing it and running the signup/account, checklist, and benchmarks tools requires zero configuration — the signup tools default to the public Sulvo signup API. The audit tool is the only feature that benefits from a backend, and it degrades gracefully when none is present.
+
 Execution modes:
 
-- Hosted/public installs: set `SULVO_AUDIT_API_URL`; CLI and MCP audit calls are sent to the private Sulvo backend without API-key or OAuth gating.
-- Private development builds: use `SULVO_AUDIT_MODE=local` or `--local` to run the local engine from this repository.
-- Auto mode: if `SULVO_AUDIT_API_URL` is present, hosted execution is used; otherwise the private local engine is used when available.
+- Hosted/public installs: audits are sent to the hosted Sulvo backend without API-key or OAuth gating. A default backend URL is baked in so installs work with no configuration once the hosted backend is deployed; until then, set `SULVO_AUDIT_API_URL` to point at one. `SULVO_AUDIT_API_URL` always overrides the default.
+- No backend configured: in auto mode, if no backend URL is resolvable and this build does not include the private local engine, the audit returns a `partial` manual-review report (the public checklist plus next steps) instead of erroring. Installing the package never forces the user to obtain a backend URL or key first.
+- Private development builds: use `SULVO_AUDIT_MODE=local` or `--local` to run the local engine from this repository. Explicit `--local` fails loudly if the engine is absent rather than falling back to guidance.
+- Auto mode: if a backend URL is resolvable (explicit, env, or baked-in default), hosted execution is used; otherwise the private local engine is used when available, and finally the manual-review fallback.
 - Sulvo signup: the CLI/MCP can submit the lead step and continue the normal signup path without website navigation. Audit features stay unauthenticated; account creation still follows the current Sulvo signup requirements and ad-unit generation should stay disabled until Sulvo approves the account. The current signup API does not expose a public approval-status endpoint, so CLI/MCP status checks report that limitation instead of guessing.
 
 ## Private Backend Hosting

@@ -26,6 +26,26 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+/** Canonical AbortError used across the fetch/stream helpers. */
+export function createAbortError(): Error {
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Throw a canonical AbortError if the signal is already aborted. */
+export function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw createAbortError();
+}
+
+/** Forward an external abort signal to a callback; returns a detach function (or undefined when no signal). */
+export function linkAbortSignal(signal: AbortSignal | undefined, abort: () => void): (() => void) | undefined {
+  if (!signal) return undefined;
+  const onAbort = () => abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}
+
 async function readResponseText(
   response: Response,
   options: Pick<JsonResponseBodyOptions, "label" | "maxBytes" | "signal">,
@@ -79,10 +99,4 @@ async function readChunk(
   } finally {
     removeAbortListener?.();
   }
-}
-
-function createAbortError(): Error {
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  return error;
 }

@@ -21,9 +21,11 @@ const forbiddenCommandPatterns = forbiddenPatterns.filter(
 const requiredFiles = [
   "dist/cli.js",
   "dist/index.js",
+  "dist/version.js",
   "dist/client/auditExecutor.js",
   "dist/client/remote.js",
   "dist/client/responseBody.js",
+  "dist/client/httpShared.js",
   "dist/signup/accountApplication.js",
   "dist/mcp/server.js",
   "dist/mcp/stdio.js",
@@ -33,6 +35,11 @@ const requiredFiles = [
   "README.md",
   "package.json",
 ];
+
+// Relative runtime imports inside shipped modules that are allowed to resolve to a
+// file NOT in the package, because the import is dynamic and try/catch-guarded
+// (the private local audit engine, loaded only in private builds).
+const allowedMissingImports = new Set(["dist/audit/runAudit.js"]);
 
 const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "dev", "inspect", "prepare", "prepack", "smoke:cli", "smoke:mcp", "test", "typecheck"]);
 
@@ -83,7 +90,54 @@ if (missingRuntimeReferences.length > 0) {
   );
 }
 
+await assertImportGraphClosed(files);
+
 console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
+
+async function assertImportGraphClosed(packedFiles) {
+  const packed = new Set(packedFiles);
+  const jsFiles = packedFiles.filter((file) => file.startsWith("dist/") && file.endsWith(".js"));
+  const problems = [];
+  for (const file of jsFiles) {
+    const source = await readFile(file, "utf8");
+    for (const specifier of extractRelativeSpecifiers(source)) {
+      const resolved = resolveSpecifier(file, specifier);
+      if (!resolved || packed.has(resolved) || allowedMissingImports.has(resolved)) continue;
+      problems.push(`${file} -> ${specifier} (resolves to ${resolved}, not in package)`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `Public package has runtime imports to files omitted from the package:\n${problems.join("\n")}`,
+    );
+  }
+}
+
+function extractRelativeSpecifiers(source) {
+  const specifiers = new Set();
+  const patterns = [
+    /\bfrom\s*["'](\.[^"']+)["']/g,
+    /\bimport\s*\(\s*["'](\.[^"']+)["']\s*\)/g,
+  ];
+  for (const pattern of patterns) {
+    let match;
+    while ((match = pattern.exec(source)) !== null) specifiers.add(match[1]);
+  }
+  return [...specifiers];
+}
+
+function resolveSpecifier(fromFile, specifier) {
+  // Only emitted ESM .js specifiers participate in the runtime graph; type-only
+  // imports are erased by tsc and never appear in the compiled .js.
+  if (!specifier.endsWith(".js")) return undefined;
+  const stack = fromFile.split("/").slice(0, -1);
+  for (const part of specifier.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return stack.join("/");
+}
 
 function exportedFiles(exportsMap) {
   const targets = new Set();

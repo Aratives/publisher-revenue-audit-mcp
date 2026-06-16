@@ -2,7 +2,8 @@ import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage 
 import { request as httpsRequest } from "node:https";
 import type { LookupAddress } from "node:dns";
 
-import { assertPublicUrl, normalizeTarget, resolvePublicHostname, type PublicDnsRecord } from "./domain.js";
+import { normalizeTarget, resolvePublicHostname, type PublicDnsRecord } from "./domain.js";
+import { linkAbortSignal, throwIfAborted } from "../client/responseBody.js";
 
 export interface FetchOptions {
   timeoutMs?: number;
@@ -77,9 +78,15 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
 
     const location = response.headers.location;
     if (isRedirect(response.status) && location) {
+      const next = new URL(location, current);
+      if (current.protocol === "https:" && next.protocol === "http:") {
+        throw new Error(`Refusing to follow an https-to-http redirect from ${current.href} to ${next.href}.`);
+      }
       redirectedFrom.push(current.href);
-      current = new URL(location, current);
-      await assertPublicUrl(current);
+      current = next;
+      // No standalone assertPublicUrl here: the next loop iteration re-validates via
+      // normalizeTarget + resolvePublicHostname (which rejects private/reserved
+      // addresses), so a second lookup would only widen the DNS-rebind window.
       continue;
     }
 
@@ -164,8 +171,11 @@ function requestPinnedPublicResourceAddress(
       },
       async (response) => {
         try {
+          // Fast-path rejection only. An absent or unparseable Content-Length yields
+          // 0/NaN and is allowed through here; the authoritative limit is the streaming
+          // cap in readLimitedBytes below, which must not be removed.
           const contentLength = Number(response.headers["content-length"] || 0);
-          if (contentLength > options.maxBytes) {
+          if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
             response.destroy();
             throw new Error(`Response exceeded maximum size of ${options.maxBytes} bytes.`);
           }
@@ -210,20 +220,6 @@ async function readLimitedBytes(response: IncomingMessage, maxBytes: number, sig
   }
 
   return concatChunks(chunks, bytesRead);
-}
-
-function linkAbortSignal(signal: AbortSignal | undefined, abort: () => void): (() => void) | undefined {
-  if (!signal) return undefined;
-  const onAbort = () => abort();
-  signal.addEventListener("abort", onAbort, { once: true });
-  return () => signal.removeEventListener("abort", onAbort);
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return;
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  throw error;
 }
 
 function concatChunks(chunks: Uint8Array[], length: number): Uint8Array {

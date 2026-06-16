@@ -1,5 +1,7 @@
 import "./cli.test.js";
+import "./client/auditExecutor.test.js";
 import "./client/remote.test.js";
+import "./client/responseBody.test.js";
 import "./http.test.js";
 import "./index.test.js";
 import "./signup/accountApplication.test.js";

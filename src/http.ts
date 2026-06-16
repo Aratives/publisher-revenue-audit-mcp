@@ -11,6 +11,18 @@ const DEFAULT_MAX_BODY_BYTES = 1_000_000;
 const DEFAULT_AUDIT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_CONCURRENT_AUDITS = 4;
 const DEFAULT_RETRY_AFTER_SECONDS = 30;
+// Body reads get their own short budget, decoupled from the (long) audit budget,
+// so a connection that trickles its body is dropped in seconds, not minutes.
+const DEFAULT_BODY_READ_TIMEOUT_MS = 10_000;
+// Admission control independent of the CPU-bound audit gate: caps how many
+// requests may simultaneously hold a socket + buffer before any audit starts.
+const DEFAULT_MAX_INFLIGHT_REQUESTS = 64;
+const DEFAULT_MAX_CONNECTIONS = 256;
+// Server-level timeouts so slow/idle sockets are actively closed instead of
+// inheriting Node defaults. These bound the receive phase only, not audit runtime.
+const DEFAULT_HEADERS_TIMEOUT_MS = 15_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_KEEPALIVE_TIMEOUT_MS = 5_000;
 
 export type AuditHttpRunner = (
   input: RevenueAuditInput,
@@ -19,10 +31,19 @@ export type AuditHttpRunner = (
 
 export interface AuditHttpServerOptions {
   auditTimeoutMs?: number;
+  bodyReadTimeoutMs?: number;
   maxConcurrentAudits?: number;
+  maxInflightRequests?: number;
+  maxConnections?: number;
   maxBodyBytes?: number;
   retryAfterSeconds?: number;
+  /** Allow attacker-forced Playwright/PageSpeed diagnostics on the public backend. Defaults to false. */
+  allowExpensiveDiagnostics?: boolean;
   runAudit?: AuditHttpRunner;
+}
+
+interface AuditInputConfig {
+  allowExpensiveDiagnostics: boolean;
 }
 
 class HttpError extends Error {
@@ -51,15 +72,21 @@ class ClientClosedError extends Error {
 export function createAuditHttpServer(options: AuditHttpServerOptions = {}): http.Server {
   const maxBodyBytes = options.maxBodyBytes ?? parseMaxBodyBytes();
   const auditTimeoutMs = options.auditTimeoutMs ?? parseAuditTimeoutMs();
+  const bodyReadTimeoutMs = options.bodyReadTimeoutMs ?? parseBodyReadTimeoutMs(auditTimeoutMs);
   const maxConcurrentAudits = options.maxConcurrentAudits ?? parseMaxConcurrentAudits();
+  const maxInflightRequests = options.maxInflightRequests ?? parseMaxInflightRequests();
+  const maxConnections = options.maxConnections ?? parseMaxConnections();
   const retryAfterSeconds = options.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS;
+  const allowExpensiveDiagnostics = options.allowExpensiveDiagnostics ?? parseAllowExpensiveDiagnostics();
+  const allowedCorsOrigins = resolveCorsOrigins();
   const runAudit = options.runAudit ?? runPublisherRevenueAudit;
   let activeAudits = 0;
+  let inflightRequests = 0;
 
-  return http.createServer(async (request, response) => {
+  const server = http.createServer(async (request, response) => {
     const clientLifecycle = createClientDisconnectLifecycle(request, response);
     try {
-      setBaseHeaders(response);
+      setBaseHeaders(response, resolveResponseCorsOrigin(request, allowedCorsOrigins));
 
       if (request.method === "OPTIONS") {
         response.writeHead(204).end();
@@ -77,25 +104,46 @@ export function createAuditHttpServer(options: AuditHttpServerOptions = {}): htt
         return;
       }
 
-      const body = await readJsonBody(request, maxBodyBytes, {
-        signal: clientLifecycle.signal,
-        timeoutMs: auditTimeoutMs,
-      });
-      const input = extractAuditInput(body);
-      const report = await runAuditWithLimits(input, request, response, {
-        auditTimeoutMs,
-        maxConcurrentAudits,
-        retryAfterSeconds,
-        runAudit,
-        getActiveAudits: () => activeAudits,
-        incrementActiveAudits: () => {
-          activeAudits += 1;
-        },
-        decrementActiveAudits: () => {
-          activeAudits -= 1;
-        },
-      });
-      writeJson(response, 200, { report });
+      // Admission control BEFORE buffering: bound how many requests can
+      // simultaneously hold a socket + buffer, independent of the CPU-bound audit gate.
+      if (inflightRequests >= maxInflightRequests) {
+        writeError(response, new HttpError(503, "server_busy", "Server is busy.", {
+          "retry-after": String(retryAfterSeconds),
+        }));
+        return;
+      }
+
+      // Reject oversized declared bodies up front, before reading a single byte.
+      const declaredLength = Number(request.headers["content-length"]);
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        writeError(response, new HttpError(413, "request_body_too_large", "Request body is too large."));
+        return;
+      }
+
+      inflightRequests += 1;
+      try {
+        const body = await readJsonBody(request, maxBodyBytes, {
+          signal: clientLifecycle.signal,
+          timeoutMs: bodyReadTimeoutMs,
+        });
+        const input = extractAuditInput(body, { allowExpensiveDiagnostics });
+        const report = await runAuditWithLimits(input, request, response, {
+          auditTimeoutMs,
+          maxConcurrentAudits,
+          retryAfterSeconds,
+          runAudit,
+          getActiveAudits: () => activeAudits,
+          incrementActiveAudits: () => {
+            activeAudits += 1;
+          },
+          decrementActiveAudits: () => {
+            activeAudits -= 1;
+          },
+        });
+        writeJson(response, 200, { report });
+      } finally {
+        inflightRequests -= 1;
+      }
     } catch (error) {
       if (error instanceof ClientClosedError || response.destroyed || response.writableEnded) {
         return;
@@ -109,14 +157,47 @@ export function createAuditHttpServer(options: AuditHttpServerOptions = {}): htt
       clientLifecycle.cleanup();
     }
   });
+
+  // Actively close slow/idle sockets and cap total connections rather than
+  // inheriting Node defaults (slow-loris / idle keep-alive exhaustion).
+  server.maxConnections = maxConnections;
+  server.headersTimeout = DEFAULT_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = DEFAULT_REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = DEFAULT_KEEPALIVE_TIMEOUT_MS;
+  return server;
 }
 
-function setBaseHeaders(response: ServerResponse): void {
+function setBaseHeaders(response: ServerResponse, corsOrigin?: string): void {
   response.setHeader("access-control-allow-headers", "content-type");
   response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-  const corsOrigin = process.env.SULVO_AUDIT_CORS_ORIGIN;
-  if (corsOrigin) response.setHeader("access-control-allow-origin", corsOrigin);
+  if (corsOrigin) {
+    response.setHeader("access-control-allow-origin", corsOrigin);
+    response.setHeader("vary", "origin");
+  }
   response.setHeader("x-content-type-options", "nosniff");
+}
+
+/**
+ * Parse SULVO_AUDIT_CORS_ORIGIN into an allow-list. A wildcard "*" is rejected
+ * (logged and dropped): reflecting all browser origins onto an unauthenticated,
+ * resource-intensive backend would let any page drive audits.
+ */
+function resolveCorsOrigins(): Set<string> {
+  const configured = process.env.SULVO_AUDIT_CORS_ORIGIN;
+  if (!configured) return new Set();
+  const origins = configured.split(",").map((origin) => origin.trim()).filter(Boolean);
+  if (origins.includes("*")) {
+    process.stderr.write(
+      "Ignoring wildcard '*' in SULVO_AUDIT_CORS_ORIGIN: refusing to allow all origins on the unauthenticated audit backend.\n",
+    );
+  }
+  return new Set(origins.filter((origin) => origin !== "*"));
+}
+
+function resolveResponseCorsOrigin(request: IncomingMessage, allowedOrigins: Set<string>): string | undefined {
+  if (allowedOrigins.size === 0) return undefined;
+  const origin = request.headers.origin;
+  return typeof origin === "string" && allowedOrigins.has(origin) ? origin : undefined;
 }
 
 function createClientDisconnectLifecycle(request: IncomingMessage, response: ServerResponse): {
@@ -210,7 +291,7 @@ async function readRequestChunk(
   }
 }
 
-function extractAuditInput(body: unknown): RevenueAuditInput {
+function extractAuditInput(body: unknown, config: AuditInputConfig): RevenueAuditInput {
   const candidate = isRecord(body) && isRecord(body.input) ? body.input : body;
   if (!isRecord(candidate) || typeof candidate.domain !== "string" || candidate.domain.trim() === "") {
     throw new HttpError(400, "invalid_audit_input", "input.domain is required.");
@@ -226,7 +307,7 @@ function extractAuditInput(body: unknown): RevenueAuditInput {
 
   const metrics = parseMetrics(candidate.metrics);
   if (metrics) input.metrics = metrics;
-  const options = parseAuditOptions(candidate.options);
+  const options = parseAuditOptions(candidate.options, config);
   if (options) input.options = options;
 
   return input;
@@ -249,7 +330,7 @@ function parseMetrics(value: unknown): PublisherRevenueMetrics | undefined {
   return Object.keys(metrics).length > 0 ? metrics : undefined;
 }
 
-function parseAuditOptions(value: unknown): RevenueAuditOptions | undefined {
+function parseAuditOptions(value: unknown, config: AuditInputConfig): RevenueAuditOptions | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new HttpError(400, "invalid_audit_input", "input.options must be an object.");
 
@@ -276,6 +357,18 @@ function parseAuditOptions(value: unknown): RevenueAuditOptions | undefined {
   readInteger(value, options, "concurrency", { min: 1, max: 5 });
   readBoolean(value, options, "whiteLabel");
   readString(value, options, "partnerId");
+
+  // The public backend rejects attacker-forced heavyweight diagnostics (each
+  // browser-enabled audit launches a full headless Chromium). Operators can
+  // opt in with SULVO_AUDIT_ALLOW_BROWSER=true / allowExpensiveDiagnostics.
+  if (!config.allowExpensiveDiagnostics) {
+    for (const field of ["enableBrowser", "includeScreenshots", "enablePageSpeed"] as const) {
+      if (options[field] === true) {
+        throw new HttpError(400, "diagnostics_disabled", `input.options.${field} is disabled on this backend.`);
+      }
+    }
+  }
+
   return Object.keys(options).length > 0 ? options : undefined;
 }
 
@@ -440,6 +533,12 @@ function runAuditWithLimits(
     };
   });
 
+  // The concurrency slot is released when the race settles (audit done, timeout,
+  // or disconnect), not only when the underlying audit promise settles. This is
+  // deliberate: on timeout/disconnect we abort the audit (controller.abort()) and
+  // free the slot so capacity recovers, rather than letting a hung/non-cooperative
+  // audit pin a slot forever (which would be a worse availability failure). Aborted
+  // audits release their own resources (e.g. the browser closes in its finally).
   return Promise.race([audit, timedOut, clientClosed]).finally(() => {
     if (timeout) clearTimeout(timeout);
     removeAbortListener?.();
@@ -475,6 +574,40 @@ function parseMaxConcurrentAudits(): number {
     throw new Error("SULVO_AUDIT_MAX_CONCURRENT must be an integer from 1 to 25.");
   }
   return parsed;
+}
+
+function parseBodyReadTimeoutMs(auditTimeoutMs: number): number {
+  const configured = process.env.SULVO_AUDIT_BODY_TIMEOUT_MS;
+  if (!configured) return Math.min(auditTimeoutMs, DEFAULT_BODY_READ_TIMEOUT_MS);
+  const parsed = Number(configured);
+  if (!Number.isInteger(parsed) || parsed < 100 || parsed > 600_000) {
+    throw new Error("SULVO_AUDIT_BODY_TIMEOUT_MS must be an integer from 100 to 600000.");
+  }
+  return parsed;
+}
+
+function parseMaxInflightRequests(): number {
+  const configured = process.env.SULVO_AUDIT_MAX_INFLIGHT;
+  if (!configured) return DEFAULT_MAX_INFLIGHT_REQUESTS;
+  const parsed = Number(configured);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+    throw new Error("SULVO_AUDIT_MAX_INFLIGHT must be an integer from 1 to 10000.");
+  }
+  return parsed;
+}
+
+function parseMaxConnections(): number {
+  const configured = process.env.SULVO_AUDIT_MAX_CONNECTIONS;
+  if (!configured) return DEFAULT_MAX_CONNECTIONS;
+  const parsed = Number(configured);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100_000) {
+    throw new Error("SULVO_AUDIT_MAX_CONNECTIONS must be an integer from 1 to 100000.");
+  }
+  return parsed;
+}
+
+function parseAllowExpensiveDiagnostics(): boolean {
+  return process.env.SULVO_AUDIT_ALLOW_BROWSER === "true";
 }
 
 function writeJson(response: ServerResponse, status: number, value: unknown): void {

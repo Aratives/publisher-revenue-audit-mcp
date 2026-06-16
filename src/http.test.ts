@@ -302,6 +302,93 @@ test("HTTP backend aborts the audit when the client disconnects", async () => {
   }
 });
 
+test("HTTP backend enforces numeric, integer, enum, and string input bounds", async () => {
+  const server = createAuditHttpServer({ runAudit: async () => sampleReport });
+  await listen(server);
+  const post = (input: unknown) =>
+    fetch(`${getBaseUrl(server)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input }),
+    });
+
+  try {
+    const cases: Array<{ input: unknown }> = [
+      { input: { domain: "example.com", metrics: { fillRate: 150 } } },
+      { input: { domain: "example.com", metrics: { averageCpm: -1 } } },
+      { input: { domain: "example.com", metrics: { impressionsPerPageview: 0 } } },
+      { input: { domain: "example.com", options: { maxPages: 9 } } },
+      { input: { domain: "example.com", options: { concurrency: 0 } } },
+      { input: { domain: "example.com", options: { format: "xml" } } },
+      { input: { domain: "example.com", options: { pageSpeedStrategy: "tablet" } } },
+      { input: { domain: "example.com", options: { partnerId: "" } } },
+    ];
+    for (const testCase of cases) {
+      const response = await post(testCase.input);
+      assert.equal(response.status, 400, JSON.stringify(testCase.input));
+      assert.equal((await response.json()).error.code, "invalid_audit_input");
+    }
+  } finally {
+    await close(server);
+  }
+});
+
+test("HTTP backend accepts the unwrapped (bare) audit input shape", async () => {
+  const server = createAuditHttpServer({ runAudit: async (input) => ({ ...sampleReport, domain: input.domain }) });
+  await listen(server);
+  try {
+    const ok = await fetch(`${getBaseUrl(server)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domain: "bare.example", options: { format: "json", maxPages: 1 } }),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(((await ok.json()) as { report: { domain: string } }).report.domain, "bare.example");
+
+    const missing = await fetch(`${getBaseUrl(server)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ options: {} }),
+    });
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).error.message, "input.domain is required.");
+  } finally {
+    await close(server);
+  }
+});
+
+test("HTTP backend rejects attacker-forced heavyweight diagnostics unless explicitly allowed", async () => {
+  const blocked = createAuditHttpServer({ runAudit: async () => sampleReport });
+  await listen(blocked);
+  try {
+    const response = await fetch(`${getBaseUrl(blocked)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com", options: { enableBrowser: true } } }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "diagnostics_disabled");
+  } finally {
+    await close(blocked);
+  }
+
+  const allowed = createAuditHttpServer({
+    allowExpensiveDiagnostics: true,
+    runAudit: async (input) => ({ ...sampleReport, domain: input.domain }),
+  });
+  await listen(allowed);
+  try {
+    const response = await fetch(`${getBaseUrl(allowed)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com", options: { enableBrowser: true, format: "json", maxPages: 1 } } }),
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    await close(allowed);
+  }
+});
+
 function listen(server: ReturnType<typeof createAuditHttpServer>): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);

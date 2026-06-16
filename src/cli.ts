@@ -436,7 +436,8 @@ function parseApplyCommand(args: string[]): CliCommand {
         options.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
         break;
       default:
-        throw new CliUsageError(arg.startsWith("-") ? `Unknown option: ${arg}` : `Unexpected argument: ${arg}`);
+        // Non-dash tokens are consumed as positionals above, so arg is always an option here.
+        throw new CliUsageError(`Unknown option: ${arg}`);
     }
   }
 
@@ -928,7 +929,10 @@ function parseBooleanAssignment(arg: string): { flag: string; value: boolean } |
 
 function readValue(args: string[], index: number, flag: string): string {
   const value = args[index];
-  if (!value || value.startsWith("-")) throw new CliUsageError(`${flag} requires a value.`);
+  // Treat the next token as "missing" only when it is itself a long-form option
+  // (`--flag`); single-dash values such as a password "-secret" or a negative
+  // number "-5" are accepted (and later range-validated where applicable).
+  if (!value || value.startsWith("--")) throw new CliUsageError(`${flag} requires a value.`);
   return value;
 }
 
