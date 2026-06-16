@@ -176,6 +176,83 @@ test("parseCliArgs parses ad-unit batch commands and validates input", () => {
   );
 });
 
+test("parseCliArgs parses a report read command (API-key path)", () => {
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "key-abc";
+  try {
+    const command = parseCliArgs([
+      "report",
+      "by-date",
+      "--start",
+      "2026-06-01",
+      "--end",
+      "2026-06-07",
+      "--domain",
+      "example.com",
+      "--ad-root",
+      "root-1",
+      "--api-key-env",
+      "SULVO_TEST_KEY",
+      "--csv",
+    ]);
+    assert.equal(command.kind, "report-read");
+    if (command.kind !== "report-read") return;
+    assert.equal(command.reportType, "by-date");
+    assert.deepEqual(command.query, { start: "2026-06-01", end: "2026-06-07", domains: ["example.com"], adRoots: ["root-1"] });
+    assert.equal(command.readOptions.apiKey, "key-abc");
+    assert.equal(command.format, "csv");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
+  }
+});
+
+test("parseCliArgs parses report direct-bidder and rejects unknown report types", () => {
+  const command = parseCliArgs(["report", "direct-bidder", "sovrn", "--start", "2026-06-01", "--end", "2026-06-01", "--api-key", "k"]);
+  assert.equal(command.kind, "report-read");
+  if (command.kind !== "report-read") return;
+  assert.equal(command.reportType, "direct-bidder-analysis");
+  assert.equal(command.directBidder, "sovrn");
+  assert.throws(() => parseCliArgs(["report", "nonsense"]), CliUsageError);
+});
+
+test("parseCliArgs parses report advanced create and validates required flags", () => {
+  const command = parseCliArgs([
+    "report",
+    "advanced",
+    "create",
+    "--report-type",
+    "dimensions",
+    "--to-address",
+    "me@example.com",
+    "--immediate",
+    "--domain",
+    "example.com",
+    "--dimension",
+    "country",
+    "--email",
+    "pub@example.com",
+    "--password",
+    "secret1",
+  ]);
+  assert.equal(command.kind, "report-advanced-create");
+  if (command.kind !== "report-advanced-create") return;
+  assert.equal(command.input.reportType, "dimensions");
+  assert.equal(command.input.immediateRun, true);
+  assert.deepEqual(command.input.dimensions, ["country"]);
+  assert.deepEqual(command.credentials, { email: "pub@example.com", password: "secret1" });
+
+  // Missing --report-type / --immediate|--schedule / credentials are usage errors.
+  assert.throws(
+    () => parseCliArgs(["report", "advanced", "create", "--to-address", "me@example.com", "--immediate", "--domain", "x.com", "--email", "p@x.com", "--password", "s"]),
+    CliUsageError,
+  );
+  assert.throws(
+    () => parseCliArgs(["report", "advanced", "create", "--report-type", "adUnit", "--to-address", "me@example.com", "--immediate", "--domain", "x.com"]),
+    CliUsageError,
+  );
+});
+
 test("parseCliArgs supports normal Sulvo signup start", () => {
   const command = parseCliArgs([
     "signup",

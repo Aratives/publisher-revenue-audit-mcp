@@ -157,6 +157,36 @@ publisher-revenue-audit ad-unit auto-sticky example.com --ad-type sticky_display
 
 The MCP equivalents — `create_sulvo_ad_unit`, `create_sulvo_interstitial_units`, `create_sulvo_auto_sticky_units` — read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server's environment rather than accepting a password as a tool argument, so credentials stay out of the model context and transcript.
 
+## Reports (authenticated)
+
+The reports service uses a **hybrid** auth model that matches what the Sulvo backend supports (it has no OAuth flow for programmatic clients):
+
+- **Read reports** use a self-service, read-only **API key** (`Authorization: Bearer`) — generate one in the Sulvo dashboard under **Account Settings → API key**, then set `SULVO_API_KEY` (or pass `--api-key-env ENV`). These hit `/api/v1/*` and return rows inline.
+- **The advanced-report builder** (`adUnit` / `dimensions` / `customData`) is a *write* with no API-key path, so it uses the **password session** (`--email` + `--password-env`). Advanced reports are delivered by **email** (immediate or on a recurring schedule), not returned inline.
+
+```bash
+# Read reports (API key)
+SULVO_API_KEY=… publisher-revenue-audit report by-date --start 2026-06-01 --end 2026-06-07 --domain example.com --json
+publisher-revenue-audit report by-domain-and-ad-unit --start 2026-06-01 --end 2026-06-07 --api-key-env SULVO_API_KEY --csv
+publisher-revenue-audit report bot-scores --start 2026-06-01 --end 2026-06-07 --ad-root <root> --api-key-env SULVO_API_KEY
+publisher-revenue-audit report direct-bidder <bidder> --start 2026-06-01 --end 2026-06-01 --api-key-env SULVO_API_KEY
+publisher-revenue-audit report ad-units --api-key-env SULVO_API_KEY
+
+# Advanced report builder (password session, emailed/scheduled)
+SULVO_PASSWORD=… publisher-revenue-audit report advanced create --report-type dimensions --to-address you@example.com \
+  --immediate --start 2026-06-01 --end 2026-06-07 --domain example.com --dimension country \
+  --email publisher@example.com --password-env SULVO_PASSWORD
+SULVO_PASSWORD=… publisher-revenue-audit report advanced create --report-type customData --to-address you@example.com \
+  --schedule --frequency weekly --domain example.com --utm campaign --timezone America/Los_Angeles --name "Weekly UTM" \
+  --email publisher@example.com --password-env SULVO_PASSWORD
+publisher-revenue-audit report advanced list --email publisher@example.com --password-env SULVO_PASSWORD
+publisher-revenue-audit report advanced delete <reportId> --email publisher@example.com --password-env SULVO_PASSWORD
+```
+
+Read report types: `by-date`, `by-date-and-ad-unit`, `by-domain-and-ad-unit`, `bot-filtering`, `bot-scores`, `invalid-activity`, `direct-bidder-analysis` (`direct-bidder`), `ad-units-by-domain` (`ad-units`). Tabular reads support `--format json|markdown|csv`; envelope shapes (e.g. bot reports) fall back to JSON for csv. Read exit codes: `0` ok, `3` auth/API error, `64` usage.
+
+The MCP equivalents read the same env credentials: `get_sulvo_report` (uses `SULVO_API_KEY`) and `list_sulvo_advanced_reports` / `save_sulvo_advanced_report` / `delete_sulvo_advanced_report` (use `SULVO_EMAIL` / `SULVO_PASSWORD`).
+
 ## Tools
 
 ### `run_publisher_revenue_audit`

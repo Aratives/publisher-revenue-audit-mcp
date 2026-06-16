@@ -1,0 +1,155 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  SulvoApiError,
+  formatSulvoReport,
+  getDirectBidderAnalysisReport,
+  getReportByDate,
+  saveAdvancedReport,
+  type SulvoSession,
+} from "./reports.js";
+
+const API = "https://surge.sulvo.test/api";
+const SESSION: SulvoSession = { cookies: "ac_tk=access-1; rf_tk=refresh-1", user: {} };
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+function restore(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+test("getReportByDate sends the API key as a Bearer token with normalized query params", async () => {
+  let receivedUrl = "";
+  let receivedAuth: unknown;
+  let receivedCookie: unknown;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    receivedUrl = String(url);
+    const headers = init?.headers as Record<string, string>;
+    receivedAuth = headers.authorization;
+    receivedCookie = headers.cookie;
+    return jsonResponse({ data: [{ date: "2026-06-01", impressions: 1000, earnings: 2.5 }] });
+  };
+
+  const data = await getReportByDate(
+    { start: "2026-06-01", end: "2026-06-07", domains: ["https://www.example.com/"], adRoots: ["root-1"], adProvider: "relabe" },
+    { apiKey: "key-123", apiUrl: API, fetchImpl },
+  );
+
+  const url = new URL(receivedUrl);
+  assert.equal(url.pathname, "/api/v1/reports/by-date");
+  assert.equal(receivedAuth, "Bearer key-123");
+  assert.equal(receivedCookie, undefined); // reads use the key, not the session cookie
+  assert.equal(url.searchParams.get("start"), "2026-06-01T00:00:00.000Z");
+  assert.equal(url.searchParams.get("end"), "2026-06-07T23:59:59.999Z");
+  assert.deepEqual(url.searchParams.getAll("domains"), ["example.com"]);
+  assert.deepEqual(url.searchParams.getAll("adRoots"), ["root-1"]);
+  assert.equal(url.searchParams.get("adProvider"), "relabe");
+  assert.deepEqual(data, [{ date: "2026-06-01", impressions: 1000, earnings: 2.5 }]);
+});
+
+test("read reports require an API key", async () => {
+  const original = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    await assert.rejects(
+      () => getReportByDate({ start: "2026-06-01", end: "2026-06-07" }, { apiUrl: API, fetchImpl: async () => jsonResponse({ data: [] }) }),
+      (error) => error instanceof SulvoApiError && /SULVO_API_KEY/.test(error.message),
+    );
+  } finally {
+    restore("SULVO_API_KEY", original);
+  }
+});
+
+test("getDirectBidderAnalysisReport passes the bidder and returns the keyed envelope", async () => {
+  let receivedUrl = "";
+  const fetchImpl: typeof fetch = async (url) => {
+    receivedUrl = String(url);
+    return jsonResponse({ data: { "example.com": [{ directBidder: "sovrn", directEarnings: 12.3 }] } });
+  };
+  const data = await getDirectBidderAnalysisReport(
+    { directBidder: "sovrn", start: "2026-06-01", end: "2026-06-01" },
+    { apiKey: "k", apiUrl: API, fetchImpl },
+  );
+  const url = new URL(receivedUrl);
+  assert.equal(url.pathname, "/api/v1/reports/direct-bidder-analysis");
+  assert.equal(url.searchParams.get("directBidder"), "sovrn");
+  assert.ok(data && typeof data === "object" && "example.com" in (data as Record<string, unknown>));
+
+  await assert.rejects(
+    () => getDirectBidderAnalysisReport({ directBidder: "" }, { apiKey: "k", apiUrl: API, fetchImpl }),
+    SulvoApiError,
+  );
+});
+
+test("saveAdvancedReport posts via the session cookie and validates input", async () => {
+  let receivedCookie: unknown;
+  let receivedBody: Record<string, unknown> | undefined;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    assert.equal(String(url), "https://surge.sulvo.test/api/reports/save-advanced-report");
+    receivedCookie = (init?.headers as Record<string, string>).cookie;
+    receivedBody = JSON.parse(String(init?.body));
+    return jsonResponse({ data: { _id: "rep-1", reportType: "dimensions" } });
+  };
+
+  const saved = await saveAdvancedReport(
+    { reportType: "dimensions", toAddress: "Me@Example.com", immediateRun: true, domains: ["https://www.example.com/"], dimensions: ["country"] },
+    SESSION,
+    { apiUrl: API, fetchImpl },
+  );
+
+  assert.equal(receivedCookie, "ac_tk=access-1; rf_tk=refresh-1");
+  assert.equal(receivedBody?.reportType, "dimensions");
+  assert.equal(receivedBody?.toAddress, "me@example.com");
+  assert.equal(receivedBody?.immediateRun, true);
+  assert.deepEqual(receivedBody?.domains, ["example.com"]);
+  assert.deepEqual(receivedBody?.dimensions, ["country"]);
+  assert.equal((saved as { _id?: string })._id, "rep-1");
+});
+
+test("saveAdvancedReport rejects invalid input before calling the API", async () => {
+  let called = false;
+  const fetchImpl: typeof fetch = async () => {
+    called = true;
+    return jsonResponse({ data: {} });
+  };
+  // bad report type
+  await assert.rejects(
+    () => saveAdvancedReport({ reportType: "bogus" as never, toAddress: "me@x.com", immediateRun: true, domains: ["example.com"] }, SESSION, { apiUrl: API, fetchImpl }),
+    SulvoApiError,
+  );
+  // scheduled without frequency
+  await assert.rejects(
+    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: false, domains: ["example.com"] }, SESSION, { apiUrl: API, fetchImpl }),
+    SulvoApiError,
+  );
+  // no target
+  await assert.rejects(
+    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: true }, SESSION, { apiUrl: API, fetchImpl }),
+    SulvoApiError,
+  );
+  assert.equal(called, false);
+});
+
+test("formatSulvoReport renders json, csv, and a markdown table", () => {
+  const rows = [
+    { date: "2026-06-01", earnings: 2.5 },
+    { date: "2026-06-02", earnings: 3 },
+  ];
+  assert.deepEqual(JSON.parse(formatSulvoReport("R", rows, "json")), rows);
+
+  const csv = formatSulvoReport("R", rows, "csv");
+  assert.equal(csv.split("\n")[0], "date,earnings");
+  assert.match(csv, /2026-06-01,2\.5/);
+
+  const md = formatSulvoReport("Daily", rows, "markdown");
+  assert.match(md, /# Daily/);
+  assert.match(md, /\| date \| earnings \|/);
+
+  // Non-tabular envelope falls back to a JSON block in markdown / raw JSON in csv.
+  const envelope = { byDate: [{ date: "2026-06-01", blockedRequests: 5 }] };
+  assert.match(formatSulvoReport("Bots", envelope, "markdown"), /```json/);
+});

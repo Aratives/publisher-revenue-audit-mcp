@@ -380,6 +380,94 @@ test("create_sulvo_ad_unit errors clearly when env credentials are missing", asy
   }
 });
 
+test("get_sulvo_report uses the env API key and the injected read client", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "key-xyz";
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let received: { type?: unknown; apiKey?: unknown; directBidder?: unknown } = {};
+  const server = createServer({
+    getReadReport: async (type, _query, options, extra) => {
+      received = { type, apiKey: options?.apiKey, directBidder: extra?.directBidder };
+      return [{ date: "2026-06-01", earnings: 2 }];
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({
+      name: "get_sulvo_report",
+      arguments: { reportType: "by-date", start: "2026-06-01", end: "2026-06-07", outputFormat: "json" },
+    });
+    assert.equal(result.isError, undefined);
+    assert.equal(received.type, "by-date");
+    assert.equal(received.apiKey, "key-xyz");
+    assert.deepEqual(JSON.parse(getText(result)), [{ date: "2026-06-01", earnings: 2 }]);
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+    await client.close();
+    await server.close();
+  }
+});
+
+test("get_sulvo_report errors clearly when SULVO_API_KEY is missing", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let called = false;
+  const server = createServer({ getReadReport: async () => { called = true; return []; } });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({ name: "get_sulvo_report", arguments: { reportType: "by-date" } });
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /SULVO_API_KEY/);
+    assert.equal(called, false);
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+    await client.close();
+    await server.close();
+  }
+});
+
+test("save_sulvo_advanced_report uses env credentials and the injected client", async () => {
+  const originalEmail = process.env.SULVO_EMAIL;
+  const originalPassword = process.env.SULVO_PASSWORD;
+  process.env.SULVO_EMAIL = "pub@example.com";
+  process.env.SULVO_PASSWORD = "secret1";
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let received: { credentials?: unknown; input?: { reportType?: string } } = {};
+  const server = createServer({
+    saveAdvancedReport: async (credentials, input) => {
+      received = { credentials, input };
+      return { _id: "rep-1", reportType: input.reportType };
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({
+      name: "save_sulvo_advanced_report",
+      arguments: { reportType: "adUnit", toAddress: "me@example.com", immediateRun: true, domains: ["example.com"], outputFormat: "json" },
+    });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(received.credentials, { email: "pub@example.com", password: "secret1" });
+    assert.equal(received.input?.reportType, "adUnit");
+    assert.equal(JSON.parse(getText(result))._id, "rep-1");
+  } finally {
+    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
+    else process.env.SULVO_EMAIL = originalEmail;
+    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
+    else process.env.SULVO_PASSWORD = originalPassword;
+    await client.close();
+    await server.close();
+  }
+});
+
 function getText(result: Awaited<ReturnType<Client["callTool"]>>): string {
   if (!("content" in result)) return "";
   const content = result.content as Array<{ type: string; text?: string }>;
