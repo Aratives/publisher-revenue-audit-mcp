@@ -17,14 +17,13 @@ const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
  *
  * This mirrors the signup adapter's DEFAULT_SIGNUP_API_URL so that installing
  * the package does not push publishers to obtain any URL or key before running
- * an audit. Leave this empty until the hosted backend is deployed; then set it
- * to the production https endpoint, for example:
- *   "https://auditapi.relabe.com/v1/publisher-revenue-audits"
- * Runtime overrides still win via SULVO_AUDIT_API_URL / --api-url. While this is
- * empty, a public install with no configured URL and no local engine returns
- * manual-review guidance instead of failing (see auditExecutor.ts).
+ * an audit. Runtime overrides still win via SULVO_AUDIT_API_URL / --api-url.
+ * Swap this for a branded custom domain (e.g. https://auditapi.relabe.com/...)
+ * once one fronts the Railway service. If this is ever set back to "", a public
+ * install with no configured URL and no local engine returns manual-review
+ * guidance instead of failing (see auditExecutor.ts).
  */
-export const DEFAULT_AUDIT_API_URL = "";
+export const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit-mcp-production.up.railway.app/v1/publisher-revenue-audits";
 
 /**
  * Single source of truth for the audit backend URL precedence:
@@ -48,6 +47,16 @@ function resolveConfiguredAuditUrlString(explicit?: string): string {
  */
 export function hasConfiguredAuditApiUrl(explicit?: string): boolean {
   return resolveConfiguredAuditUrlString(explicit) !== "";
+}
+
+/**
+ * True only when a backend URL is explicitly configured via the option or an env
+ * var — NOT the baked-in default. Auto mode uses this so a private build with the
+ * local engine still runs locally; the baked-in default is only the fallback when
+ * no engine is available (see auditExecutor.ts).
+ */
+export function hasExplicitAuditApiUrl(explicit?: string): boolean {
+  return firstNonEmpty(explicit, process.env.SULVO_AUDIT_API_URL, process.env.PUBLISHER_REVENUE_AUDIT_API_URL) !== "";
 }
 
 export interface RemoteAuditClientOptions {

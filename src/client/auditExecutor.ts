@@ -1,4 +1,9 @@
-import { runRemotePublisherRevenueAudit, RemoteAuditConfigurationError, hasConfiguredAuditApiUrl } from "./remote.js";
+import {
+  runRemotePublisherRevenueAudit,
+  RemoteAuditConfigurationError,
+  hasConfiguredAuditApiUrl,
+  hasExplicitAuditApiUrl,
+} from "./remote.js";
 import { getAuditChecklist } from "../audit/checklist.js";
 import type { CheckRun, RevenueAuditFinding, RevenueAuditInput, RevenueAuditReport } from "../audit/types.js";
 
@@ -28,35 +33,18 @@ export async function executePublisherRevenueAudit(
   deps: AuditExecutionDeps = {},
 ): Promise<RevenueAuditReport> {
   const mode = resolveAuditExecutionMode(options.mode);
-  const hasRemoteUrl = hasConfiguredAuditApiUrl(options.apiUrl);
   const runRemote = deps.runRemote ?? runRemotePublisherRevenueAudit;
+  const loadLocalEngine = deps.loadLocalEngine ?? defaultLoadLocalEngine;
 
-  if (mode === "remote" || (mode === "auto" && hasRemoteUrl)) {
-    return runRemote(input, {
-      apiUrl: options.apiUrl,
-      timeoutMs: options.timeoutMs,
-    });
+  // Forced remote, or auto with an EXPLICITLY configured URL (option/env), goes
+  // straight to the hosted backend. The baked-in default URL deliberately does not
+  // count here: a private build with the local engine should still run locally and
+  // only fall back to the hosted default when the engine is absent.
+  if (mode === "remote" || (mode === "auto" && hasExplicitAuditApiUrl(options.apiUrl))) {
+    return runRemote(input, { apiUrl: options.apiUrl, timeoutMs: options.timeoutMs });
   }
 
-  return runLocalOrGuidedAudit(input, mode, deps.loadLocalEngine ?? defaultLoadLocalEngine);
-}
-
-export function resolveAuditExecutionMode(value?: string): AuditExecutionMode {
-  const configured = (value ?? process.env.SULVO_AUDIT_MODE ?? "").trim();
-  if (configured === "") return "auto";
-  if (configured === "auto" || configured === "remote" || configured === "local") return configured;
-  throw new RemoteAuditConfigurationError("SULVO_AUDIT_MODE must be one of: auto, remote, local.");
-}
-
-function defaultLoadLocalEngine(): Promise<LocalAuditEngine> {
-  return import("../audit/runAudit.js");
-}
-
-async function runLocalOrGuidedAudit(
-  input: RevenueAuditInput,
-  mode: AuditExecutionMode,
-  loadLocalEngine: () => Promise<LocalAuditEngine>,
-): Promise<RevenueAuditReport> {
+  // mode === "local", or auto with no explicit URL: prefer the local engine.
   let engine: LocalAuditEngine;
   try {
     engine = await loadLocalEngine();
@@ -71,12 +59,27 @@ async function runLocalOrGuidedAudit(
       );
     }
 
-    // Auto mode on a public install: no backend URL and no local engine. Return
-    // public manual-review guidance instead of failing the call, so installing
-    // the package never requires obtaining a Sulvo backend URL or key first.
+    // Auto mode, engine absent (a public install): use the baked-in default hosted
+    // backend when one is configured, otherwise return public manual-review
+    // guidance instead of failing — so installing the package never requires
+    // obtaining a Sulvo backend URL or key first.
+    if (hasConfiguredAuditApiUrl(options.apiUrl)) {
+      return runRemote(input, { apiUrl: options.apiUrl, timeoutMs: options.timeoutMs });
+    }
     return buildNoBackendGuidanceReport(input);
   }
   return engine.runPublisherRevenueAudit(input);
+}
+
+export function resolveAuditExecutionMode(value?: string): AuditExecutionMode {
+  const configured = (value ?? process.env.SULVO_AUDIT_MODE ?? "").trim();
+  if (configured === "") return "auto";
+  if (configured === "auto" || configured === "remote" || configured === "local") return configured;
+  throw new RemoteAuditConfigurationError("SULVO_AUDIT_MODE must be one of: auto, remote, local.");
+}
+
+function defaultLoadLocalEngine(): Promise<LocalAuditEngine> {
+  return import("../audit/runAudit.js");
 }
 
 function isLocalEngineMissing(error: unknown): boolean {
