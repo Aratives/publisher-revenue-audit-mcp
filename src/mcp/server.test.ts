@@ -307,6 +307,79 @@ test("MCP document uploads reject traversal, absolute paths, and disallowed exte
   }
 });
 
+test("create_sulvo_ad_unit uses env credentials and the injected client", async () => {
+  const originalEmail = process.env.SULVO_EMAIL;
+  const originalPassword = process.env.SULVO_PASSWORD;
+  process.env.SULVO_EMAIL = "pub@example.com";
+  process.env.SULVO_PASSWORD = "secret1";
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let received: { credentials?: unknown; input?: unknown } = {};
+  const server = createServer({
+    createAdUnit: async (credentials, input) => {
+      received = { credentials, input };
+      return { id: "unit-1", root: "example.com_1", type: "display", domain: "example.com", size: { width: 300, height: 250 }, raw: {} };
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  try {
+    const result = await client.callTool({
+      name: "create_sulvo_ad_unit",
+      arguments: { domain: "example.com", type: "display", size: { width: 300, height: 250 }, outputFormat: "json" },
+    });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(received.credentials, { email: "pub@example.com", password: "secret1" });
+    assert.equal((received.input as { type?: string }).type, "display");
+    assert.equal(JSON.parse(getText(result)).id, "unit-1");
+  } finally {
+    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
+    else process.env.SULVO_EMAIL = originalEmail;
+    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
+    else process.env.SULVO_PASSWORD = originalPassword;
+    await client.close();
+    await server.close();
+  }
+});
+
+test("create_sulvo_ad_unit errors clearly when env credentials are missing", async () => {
+  const originalEmail = process.env.SULVO_EMAIL;
+  const originalPassword = process.env.SULVO_PASSWORD;
+  delete process.env.SULVO_EMAIL;
+  delete process.env.SULVO_PASSWORD;
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let called = false;
+  const server = createServer({
+    createAdUnit: async () => {
+      called = true;
+      return { id: "x", raw: {} };
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  try {
+    const result = await client.callTool({
+      name: "create_sulvo_ad_unit",
+      arguments: { domain: "example.com", type: "display", size: { width: 300, height: 250 } },
+    });
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /SULVO_EMAIL and SULVO_PASSWORD/);
+    assert.equal(called, false);
+  } finally {
+    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
+    else process.env.SULVO_EMAIL = originalEmail;
+    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
+    else process.env.SULVO_PASSWORD = originalPassword;
+    await client.close();
+    await server.close();
+  }
+});
+
 function getText(result: Awaited<ReturnType<Client["callTool"]>>): string {
   if (!("content" in result)) return "";
   const content = result.content as Array<{ type: string; text?: string }>;

@@ -21,8 +21,17 @@ import {
   updateSulvoSignupCompany,
   verifySulvoSignupAdsTxt,
 } from "../signup/accountApplication.js";
+import {
+  SULVO_AD_UNIT_TYPES,
+  authenticateAndCreateAdUnit,
+  authenticateAndCreateAutoStickyUnits,
+  authenticateAndCreateInterstitialUnits,
+  formatSulvoAdUnitResult,
+  resolveSulvoCredentialsFromEnv,
+} from "../account/adUnits.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
+import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
 
 const MCP_UPLOAD_ALLOWED_EXTENSIONS = new Set([".jpeg", ".jpg", ".pdf", ".png", ".webp"]);
 
@@ -186,6 +195,9 @@ export interface PublisherRevenueMcpDependencies {
   verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
   getSignupStatus?: typeof getSulvoSignupStatus;
   submitSignupDocuments?: typeof submitSulvoSignupDocuments;
+  createAdUnit?: typeof authenticateAndCreateAdUnit;
+  createInterstitialUnits?: typeof authenticateAndCreateInterstitialUnits;
+  createAutoStickyUnits?: typeof authenticateAndCreateAutoStickyUnits;
 }
 
 export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
@@ -198,6 +210,9 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const verifySignupAdsTxt = dependencies.verifySignupAdsTxt ?? verifySulvoSignupAdsTxt;
   const getSignupStatus = dependencies.getSignupStatus ?? getSulvoSignupStatus;
   const submitSignupDocuments = dependencies.submitSignupDocuments ?? submitSulvoSignupDocuments;
+  const createAdUnit = dependencies.createAdUnit ?? authenticateAndCreateAdUnit;
+  const createInterstitialUnits = dependencies.createInterstitialUnits ?? authenticateAndCreateInterstitialUnits;
+  const createAutoStickyUnits = dependencies.createAutoStickyUnits ?? authenticateAndCreateAutoStickyUnits;
 
   const server = new McpServer({
     name: "publisher-revenue-screen",
@@ -421,6 +436,79 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         ],
       };
     }
+  );
+
+  // Authenticated ad-unit tools. These create REAL inventory and require an
+  // APPROVED Sulvo account. Credentials come from SULVO_EMAIL / SULVO_PASSWORD in
+  // the server environment — never as tool arguments — so the password stays out
+  // of the model context and transcript. The backend rejects unapproved accounts.
+  const adUnitTypeEnum = z.enum(SULVO_AD_UNIT_TYPES as unknown as [SulvoAdUnitType, ...SulvoAdUnitType[]]);
+
+  server.tool(
+    "create_sulvo_ad_unit",
+    "Create a Sulvo ad unit for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment (never passed as arguments). The Sulvo account must be approved; the backend rejects unapproved accounts. Returns the created unit id and container root.",
+    {
+      domain: z.string().min(1).describe("Publisher domain the ad unit belongs to."),
+      type: adUnitTypeEnum.describe("Ad unit type."),
+      size: z
+        .object({
+          width: z.number().positive().optional(),
+          height: z.number().positive().optional(),
+          responsive: z.string().min(1).optional(),
+        })
+        .optional()
+        .describe("Ad size as width/height, or a responsive token like responsive_all. Required by the backend for most non-interstitial types."),
+      placement: z.number().min(0).max(1).optional().describe("Optional placement weight (0-1)."),
+      custom: z.string().min(1).optional().describe("Optional custom unit name."),
+      focusedAd: z.boolean().optional().describe("Only valid for the display type."),
+      outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
+    },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
+      if (input.size) adInput.size = input.size;
+      if (input.placement !== undefined) adInput.placement = input.placement;
+      if (input.custom !== undefined) adInput.custom = input.custom;
+      if (input.focusedAd !== undefined) adInput.focusedAd = input.focusedAd;
+      const result = await createAdUnit(credentials, adInput, {});
+      return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "create_sulvo_interstitial_units",
+    "Create Sulvo interstitial ad units (tagless) for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    {
+      domain: z.string().min(1).describe("Publisher domain the units belong to."),
+      adTypes: z
+        .array(z.enum(["interstitial_desktop", "interstitial_mobile"]))
+        .min(1)
+        .describe("One or more interstitial ad types to create."),
+      outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
+    },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      const result = await createInterstitialUnits(credentials, { domain: input.domain, adTypes: input.adTypes }, {});
+      return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "create_sulvo_auto_sticky_units",
+    "Create Sulvo auto-sticky ad units for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    {
+      domain: z.string().min(1).describe("Publisher domain the units belong to."),
+      adTypes: z
+        .array(z.enum(["sticky_display", "sticky_mobile"]))
+        .min(1)
+        .describe("One or more sticky ad types to create."),
+      outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
+    },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      const result = await createAutoStickyUnits(credentials, { domain: input.domain, adTypes: input.adTypes }, {});
+      return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
+    },
   );
 
   return server;

@@ -138,6 +138,25 @@ publisher-revenue-audit signup documents --user-id returned-user-id --adsense-fi
 
 The normal `signup create-account` step mirrors the current UI requirement to set a password before ads.txt and review can continue. Prefer `--password-env` over `--password` so the password is not written directly into shell history. The CLI `signup documents` step reads only the explicit local paths supplied with `--adsense-file` and `--earnings-file`; each file is capped at 15 MB, each evidence category accepts at most 5 files, and the upload batch is capped at 30 MB total. Use `--signup-api-url` only for CLI staging/testing overrides.
 
+## Ad Units (authenticated, approved accounts)
+
+Once a Sulvo account is approved, the CLI can create ad units directly against the authenticated dashboard API (`POST /api/sessions` for login, then `PUT /api/inventory/unit`). This is distinct from the unauthenticated audit/signup paths: it requires the publisher's dashboard email and password, and the Sulvo backend rejects accounts that are not approved (`Account must be upgraded in order to create ads`), which the CLI surfaces as a clear error.
+
+```bash
+# Create a 300x250 display unit (password read from an env var, never argv)
+SULVO_PASSWORD="dashboard-password" \
+  publisher-revenue-audit ad-unit create example.com --type display --width 300 --height 250 \
+  --email publisher@example.com --password-env SULVO_PASSWORD --json
+
+# Batch helpers
+publisher-revenue-audit ad-unit interstitial example.com --ad-type interstitial_desktop --ad-type interstitial_mobile --email publisher@example.com --password-env SULVO_PASSWORD
+publisher-revenue-audit ad-unit auto-sticky example.com --ad-type sticky_display --ad-type sticky_mobile --email publisher@example.com --password-env SULVO_PASSWORD
+```
+
+`SULVO_API_URL` overrides the API base (defaults to `https://surge.sulvo.com/api`; point at `https://staging.sulvo.com/api` to test). The create response includes the unit `_id` and container `root` used to build the on-page tag. CLI exit codes: `0` created, `2` account not yet approved, `3` auth/API error, `64` usage error.
+
+The MCP equivalents — `create_sulvo_ad_unit`, `create_sulvo_interstitial_units`, `create_sulvo_auto_sticky_units` — read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server's environment rather than accepting a password as a tool argument, so credentials stay out of the model context and transcript.
+
 ## Tools
 
 ### `run_publisher_revenue_audit`
@@ -205,6 +224,14 @@ These MCP tools expose the same signup path as the Sulvo UI, while keeping publi
 - `submit_sulvo_signup_documents`: upload explicit local AdSense policy-center and earnings proof file paths for review. Requires `confirmUpload: true` and `SULVO_SIGNUP_UPLOAD_ROOT`; MCP file paths must be relative image/PDF paths inside that configured upload root.
 
 The signup tools can create a pending account and submit review material, but they do not approve accounts or create ad units.
+
+### Authenticated Ad-Unit Tools
+
+For approved accounts, these tools create real inventory against the authenticated dashboard API. They read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server environment (never as tool arguments), and the Sulvo backend rejects unapproved accounts:
+
+- `create_sulvo_ad_unit`: create one ad unit (`domain`, `type`, optional `size`/`placement`/`custom`/`focusedAd`). Returns the unit id and container root.
+- `create_sulvo_interstitial_units`: create interstitial units for one or more `adTypes`.
+- `create_sulvo_auto_sticky_units`: create auto-sticky units for one or more `adTypes`.
 
 ## Optional Diagnostics
 
