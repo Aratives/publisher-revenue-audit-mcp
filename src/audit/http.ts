@@ -9,6 +9,7 @@ export interface FetchOptions {
   maxBytes?: number;
   maxRedirects?: number;
   userAgent?: string;
+  signal?: AbortSignal;
   /** Per-host DNS resolution cache. Shared across calls to avoid redundant lookups within a session. */
   dnsCache?: Map<string, PublicDnsRecord[]>;
 }
@@ -58,6 +59,7 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
   let current = new URL(inputUrl);
 
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount++) {
+    throwIfAborted(options.signal);
     const target = normalizeTarget(current.href);
     let records: PublicDnsRecord[];
     if (options.dnsCache?.has(target.hostname)) {
@@ -70,6 +72,7 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
       timeoutMs,
       maxBytes,
       userAgent,
+      signal: options.signal,
     });
 
     const location = response.headers.location;
@@ -97,7 +100,7 @@ export async function fetchPublicResource(inputUrl: string, options: FetchOption
 async function requestPinnedPublicResource(
   url: URL,
   addresses: PublicDnsRecord[],
-  options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">>,
+  options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">> & Pick<FetchOptions, "signal">,
 ): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }> {
   if (addresses.length === 0) {
     throw new Error(`No public DNS records found for ${url.hostname}.`);
@@ -117,18 +120,21 @@ async function requestPinnedPublicResource(
 function requestPinnedPublicResourceAddress(
   url: URL,
   address: PublicDnsRecord,
-  options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">>,
+  options: Required<Pick<FetchOptions, "timeoutMs" | "maxBytes" | "userAgent">> & Pick<FetchOptions, "signal">,
 ): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }> {
   return new Promise((resolve, reject) => {
+    throwIfAborted(options.signal);
     const requestFn = url.protocol === "https:" ? httpsRequest : httpRequest;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
+    const removeAbortListener = linkAbortSignal(options.signal, () => controller.abort());
     let settled = false;
 
     const fail = (error: Error): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      removeAbortListener?.();
       reject(error);
     };
 
@@ -163,10 +169,11 @@ function requestPinnedPublicResourceAddress(
             response.destroy();
             throw new Error(`Response exceeded maximum size of ${options.maxBytes} bytes.`);
           }
-          const body = await readLimitedBytes(response, options.maxBytes);
+          const body = await readLimitedBytes(response, options.maxBytes, controller.signal);
           if (settled) return;
           settled = true;
           clearTimeout(timeout);
+          removeAbortListener?.();
           resolve({
             status: response.statusCode || 0,
             headers: normalizeHeaders(response.headers),
@@ -187,11 +194,12 @@ function isRedirect(status: number): boolean {
   return [301, 302, 303, 307, 308].includes(status);
 }
 
-async function readLimitedBytes(response: IncomingMessage, maxBytes: number): Promise<Uint8Array> {
+async function readLimitedBytes(response: IncomingMessage, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let bytesRead = 0;
 
   for await (const rawChunk of response) {
+    throwIfAborted(signal);
     const chunk = typeof rawChunk === "string" ? Buffer.from(rawChunk) : rawChunk;
     bytesRead += chunk.byteLength;
     if (bytesRead > maxBytes) {
@@ -202,6 +210,20 @@ async function readLimitedBytes(response: IncomingMessage, maxBytes: number): Pr
   }
 
   return concatChunks(chunks, bytesRead);
+}
+
+function linkAbortSignal(signal: AbortSignal | undefined, abort: () => void): (() => void) | undefined {
+  if (!signal) return undefined;
+  const onAbort = () => abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  throw error;
 }
 
 function concatChunks(chunks: Uint8Array[], length: number): Uint8Array {

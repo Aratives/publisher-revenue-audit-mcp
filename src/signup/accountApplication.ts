@@ -1,0 +1,772 @@
+import { readFile, stat } from "node:fs/promises";
+import { isIP } from "node:net";
+import path from "node:path";
+
+import { ResponseBodyLimitError, isAbortError, readJsonResponseBody } from "../client/responseBody.js";
+import { PACKAGE_VERSION } from "../version.js";
+
+const DEFAULT_SIGNUP_API_URL = "https://signupapi.relabe.com/v0";
+const DEFAULT_SIGNUP_TIMEOUT_MS = 30_000;
+const DEFAULT_SIGNUP_MAX_RESPONSE_BYTES = 1_000_000;
+export const MAX_SIGNUP_UPLOAD_BYTES = 15_000_000;
+export const MAX_SIGNUP_UPLOAD_FILES_PER_FIELD = 5;
+export const MAX_SIGNUP_UPLOAD_TOTAL_BYTES = 30_000_000;
+
+export interface SulvoAccountApplicationInput {
+  email: string;
+  domain: string;
+}
+
+export interface SulvoSignupStartInput extends SulvoAccountApplicationInput {
+  monthlyPageviews?: number;
+}
+
+export interface SulvoSignupCreateAccountInput {
+  email: string;
+  domain: string;
+  monthlyPageviews: number;
+  firstName: string;
+  lastName: string;
+  password: string;
+  phone?: string;
+  mixpanelId?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmContent?: string;
+}
+
+export interface SulvoSignupCompanyInput {
+  userId: string;
+  website?: string;
+  address?: string;
+  city?: string;
+  zip?: string;
+  state?: string;
+  country?: string;
+  employeeCount?: number;
+  monthlyAdRevenue?: number;
+}
+
+export interface SulvoSignupDocumentsInput {
+  userId: string;
+  adsenseFiles: string[];
+  earningsFiles: string[];
+  createTaglessUnit: boolean;
+}
+
+interface PreparedUploadFile {
+  filePath: string;
+  resolvedPath: string;
+  size: number;
+}
+
+export interface SulvoAccountApplicationOptions {
+  apiUrl?: string;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface SulvoAccountApplicationResult {
+  status: "submitted" | "domain_unavailable";
+  email: string;
+  domain: string;
+  monthlyPageviews?: number;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupAccountResult {
+  status: "account_created" | "domain_unavailable";
+  email: string;
+  domain: string;
+  monthlyPageviews: number;
+  userId?: string;
+  hasUnblockerTrial?: boolean;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupCompanyResult {
+  status: "company_updated";
+  userId: string;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupAdsTxtResult {
+  status: "ads_txt_lines";
+  userId: string;
+  requiredLines: string[];
+  optionalLines: string[];
+  adsTxt: string;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupAdsTxtVerificationResult {
+  status: "ads_txt_verified" | "ads_txt_not_verified";
+  userId: string;
+  reason?: string;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupDocumentsResult {
+  status: "documents_submitted" | "ads_txt_not_verified" | "auto_denied";
+  userId: string;
+  reason?: string;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export interface SulvoSignupStatusResult {
+  status: "status_unavailable";
+  userId: string;
+  completedAt: string;
+  message: string;
+  nextSteps: string[];
+}
+
+export type SulvoSignupResult =
+  | SulvoAccountApplicationResult
+  | SulvoSignupAccountResult
+  | SulvoSignupCompanyResult
+  | SulvoSignupAdsTxtResult
+  | SulvoSignupAdsTxtVerificationResult
+  | SulvoSignupDocumentsResult
+  | SulvoSignupStatusResult;
+
+export class SulvoAccountApplicationError extends Error {
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "SulvoAccountApplicationError";
+    this.status = status;
+  }
+}
+
+export async function applyForSulvoAccount(
+  input: SulvoAccountApplicationInput,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoAccountApplicationResult> {
+  return startSulvoSignup(input, options);
+}
+
+export async function startSulvoSignup(
+  input: SulvoSignupStartInput,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoAccountApplicationResult> {
+  const email = normalizeEmail(input.email);
+  const domain = normalizeSignupDomain(input.domain);
+  const monthlyPageviews = input.monthlyPageviews === undefined ? undefined : validatePositiveNumber(input.monthlyPageviews, "monthlyPageviews");
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const domainAvailable = await verifySignupDomain(domain, { baseUrl, maxResponseBytes, timeoutMs, fetchImpl });
+  if (!domainAvailable) {
+    return {
+      status: "domain_unavailable",
+      email,
+      domain,
+      monthlyPageviews,
+      completedAt: new Date().toISOString(),
+      message: "Sulvo could not accept this domain for account review.",
+      nextSteps: [
+        "Use a primary publisher domain that can be reviewed by Sulvo.",
+        "Run the audit again on the corrected domain before applying.",
+      ],
+    };
+  }
+
+  await submitSignupLead({ email, domain }, { baseUrl, maxResponseBytes, timeoutMs, fetchImpl });
+
+  return {
+    status: "submitted",
+    email,
+    domain,
+    monthlyPageviews,
+    completedAt: new Date().toISOString(),
+    message: "Sulvo signup started.",
+    nextSteps: [
+      "Continue with account creation by submitting first name, last name, password, and monthly pageviews.",
+      "Current audit tools remain available without login, API key, or OAuth.",
+      "Ad-unit generation should stay disabled until the Sulvo account is approved.",
+    ],
+  };
+}
+
+export async function createSulvoSignupAccount(
+  input: SulvoSignupCreateAccountInput,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupAccountResult> {
+  const email = normalizeEmail(input.email);
+  const domain = normalizeSignupDomain(input.domain);
+  const monthlyPageviews = validatePositiveNumber(input.monthlyPageviews, "monthlyPageviews");
+  const firstName = normalizeRequiredText(input.firstName, "firstName", 30);
+  const lastName = normalizeRequiredText(input.lastName, "lastName", 30);
+  const password = normalizePassword(input.password);
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const domainAvailable = await verifySignupDomain(domain, { baseUrl, maxResponseBytes, timeoutMs, fetchImpl });
+  if (!domainAvailable) {
+    return {
+      status: "domain_unavailable",
+      email,
+      domain,
+      monthlyPageviews,
+      completedAt: new Date().toISOString(),
+      message: "Sulvo could not accept this domain for account review.",
+      nextSteps: ["Use a primary publisher domain that can be reviewed by Sulvo."],
+    };
+  }
+
+  const body = await requestJson(buildEndpoint(baseUrl, ""), {
+    method: "POST",
+    timeoutMs,
+    maxResponseBytes,
+    fetchImpl,
+    body: {
+      mixpanelId: input.mixpanelId ?? "",
+      email,
+      firstName,
+      lastName,
+      phone: input.phone ?? "",
+      password,
+      platform: "sulvo",
+      domain,
+      traffic: monthlyPageviews,
+      utmSource: input.utmSource ?? "",
+      utmMedium: input.utmMedium ?? "",
+      utmContent: input.utmContent ?? "",
+    },
+  });
+  const data = extractResponseData(body, "account creation");
+  if (typeof data.userId !== "string" || !data.userId) {
+    throw new SulvoAccountApplicationError("Sulvo signup API did not return a userId.");
+  }
+
+  return {
+    status: "account_created",
+    email,
+    domain,
+    monthlyPageviews,
+    userId: data.userId,
+    hasUnblockerTrial: typeof data.hasUnblockerTrial === "boolean" ? data.hasUnblockerTrial : undefined,
+    completedAt: new Date().toISOString(),
+    message: "Sulvo account created and placed under review.",
+    nextSteps: [
+      "Check the submitted inbox for the email verification message.",
+      "Continue with optional company info, then ads.txt verification.",
+    ],
+  };
+}
+
+export async function updateSulvoSignupCompany(
+  input: SulvoSignupCompanyInput,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupCompanyResult> {
+  const userId = normalizeRequiredText(input.userId, "userId");
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const body = removeUndefined({
+    userId,
+    website: input.website ? normalizeSignupDomain(input.website) : undefined,
+    address: normalizeOptionalText(input.address),
+    city: normalizeOptionalText(input.city),
+    zip: normalizeOptionalText(input.zip),
+    state: normalizeOptionalText(input.state),
+    country: normalizeOptionalText(input.country),
+    employeeCount: input.employeeCount === undefined ? undefined : validatePositiveNumber(input.employeeCount, "employeeCount"),
+    monthlyAdRevenue:
+      input.monthlyAdRevenue === undefined ? undefined : validatePositiveNumber(input.monthlyAdRevenue, "monthlyAdRevenue"),
+  });
+
+  await requestJson(buildEndpoint(baseUrl, "company"), {
+    method: "PUT",
+    timeoutMs,
+    maxResponseBytes,
+    fetchImpl,
+    body,
+  });
+
+  return {
+    status: "company_updated",
+    userId,
+    completedAt: new Date().toISOString(),
+    message: "Sulvo company information saved.",
+    nextSteps: ["Continue to ads.txt verification."],
+  };
+}
+
+export async function getSulvoSignupAdsTxt(
+  userIdInput: string,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupAdsTxtResult> {
+  const userId = normalizeRequiredText(userIdInput, "userId");
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = buildEndpoint(baseUrl, "ads-txt");
+  url.searchParams.set("userId", userId);
+  const body = await requestJson(url, { method: "GET", timeoutMs, maxResponseBytes, fetchImpl });
+  const data = extractResponseData(body, "ads.txt retrieval");
+  const requiredLines = readStringArray(data.requiredLines, "requiredLines");
+  const optionalLines = readStringArray(data.optionalLines, "optionalLines");
+  const adsTxt = [...requiredLines, ...optionalLines].join("\n");
+
+  return {
+    status: "ads_txt_lines",
+    userId,
+    requiredLines,
+    optionalLines,
+    adsTxt,
+    completedAt: new Date().toISOString(),
+    message: "Add these lines to the publisher ads.txt file, then verify.",
+    nextSteps: ["Publish the ads.txt lines on the submitted domain.", "Run ads.txt verification after propagation."],
+  };
+}
+
+export async function verifySulvoSignupAdsTxt(
+  userIdInput: string,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupAdsTxtVerificationResult> {
+  const userId = normalizeRequiredText(userIdInput, "userId");
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const body = await requestJson(buildEndpoint(baseUrl, "ads-txt/verify"), {
+    method: "POST",
+    timeoutMs,
+    maxResponseBytes,
+    fetchImpl,
+    body: { userId },
+  });
+  const data = extractResponseData(body, "ads.txt verification");
+  const verified = data.adsTxtVerified === true;
+
+  return {
+    status: verified ? "ads_txt_verified" : "ads_txt_not_verified",
+    userId,
+    reason: typeof data.reason === "string" ? data.reason : undefined,
+    completedAt: new Date().toISOString(),
+    message: verified ? "Sulvo ads.txt verification passed." : "Sulvo ads.txt verification did not pass yet.",
+    nextSteps: verified
+      ? ["Continue to document upload unless this is an unblocker-trial signup."]
+      : ["Update ads.txt with the exact Sulvo lines and retry verification."],
+  };
+}
+
+export async function getSulvoSignupStatus(
+  userIdInput: string,
+  _options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupStatusResult> {
+  const userId = normalizeRequiredText(userIdInput, "userId");
+  return {
+    status: "status_unavailable",
+    userId,
+    completedAt: new Date().toISOString(),
+    message: "The current Sulvo signup API does not expose a public application-status endpoint.",
+    nextSteps: [
+      "Watch the submitted inbox for Sulvo review and approval updates.",
+      "Keep ad-unit generation disabled until Sulvo account approval is confirmed.",
+    ],
+  };
+}
+
+export async function submitSulvoSignupDocuments(
+  input: SulvoSignupDocumentsInput,
+  options: SulvoAccountApplicationOptions = {},
+): Promise<SulvoSignupDocumentsResult> {
+  const userId = normalizeRequiredText(input.userId, "userId");
+  if (input.adsenseFiles.length === 0) throw new SulvoAccountApplicationError("At least one AdSense policy-center file is required.");
+  if (input.earningsFiles.length === 0) throw new SulvoAccountApplicationError("At least one earnings file is required.");
+  const adsenseFiles = await prepareUploadFiles(input.adsenseFiles, "AdSense policy-center");
+  const earningsFiles = await prepareUploadFiles(input.earningsFiles, "earnings");
+  validateUploadBatch([...adsenseFiles, ...earningsFiles]);
+
+  const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
+  const timeoutMs = resolveSignupTimeoutMs(options.timeoutMs);
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_SIGNUP_MAX_RESPONSE_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const formData = new FormData();
+  formData.append("userId", userId);
+  formData.append("createTaglessUnit", String(input.createTaglessUnit));
+  for (const file of adsenseFiles) await appendUploadFile(formData, "adsenseFiles", file);
+  for (const file of earningsFiles) await appendUploadFile(formData, "earningsFiles", file);
+
+  const body = await requestJson(buildEndpoint(baseUrl, "screening-information"), {
+    method: "POST",
+    timeoutMs,
+    maxResponseBytes,
+    fetchImpl,
+    body: formData,
+  });
+  const data = extractResponseData(body, "document upload");
+
+  if (data.autoDenied === true) {
+    return {
+      status: "auto_denied",
+      userId,
+      completedAt: new Date().toISOString(),
+      message: "Sulvo automatically denied this signup.",
+      nextSteps: ["Review the submitted domain and application details before trying again."],
+    };
+  }
+  if (data.adsTxtVerified === false) {
+    return {
+      status: "ads_txt_not_verified",
+      userId,
+      reason: typeof data.reason === "string" ? data.reason : undefined,
+      completedAt: new Date().toISOString(),
+      message: "Sulvo requires ads.txt verification before document submission can complete.",
+      nextSteps: ["Return to ads.txt verification, then retry document submission."],
+    };
+  }
+
+  return {
+    status: "documents_submitted",
+    userId,
+    completedAt: new Date().toISOString(),
+    message: "Sulvo signup documents submitted for review.",
+    nextSteps: ["Watch for Sulvo approval email.", "Ad-unit generation should stay disabled until account approval."],
+  };
+}
+
+export function formatSulvoAccountApplicationResult(
+  result: SulvoAccountApplicationResult,
+  format: "markdown" | "json" = "markdown",
+): string {
+  return formatSulvoSignupResult(result, format);
+}
+
+export function formatSulvoSignupResult(
+  result: SulvoSignupResult,
+  format: "markdown" | "json" = "markdown",
+): string {
+  if (format === "json") return JSON.stringify(result, null, 2);
+
+  const lines = [
+    "# Sulvo Signup",
+    "",
+    `Status: ${formatStatus(result.status)}`,
+    ...formatResultFacts(result),
+    "",
+    result.message,
+  ];
+  if ("adsTxt" in result && result.adsTxt) {
+    lines.push("", "## ads.txt Lines", "", "```text", result.adsTxt, "```");
+  }
+  lines.push("", "## Next Steps", ...result.nextSteps.map((step) => `- ${step}`));
+  return lines.join("\n");
+}
+
+export function resolveSignupApiBaseUrl(value?: string): URL {
+  const configured = value ?? process.env.SULVO_SIGNUP_API_URL ?? DEFAULT_SIGNUP_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    throw new SulvoAccountApplicationError(`Invalid Sulvo signup API URL: ${configured}`);
+  }
+
+  if (parsed.protocol !== "https:" && !isLoopbackHttp(parsed)) {
+    throw new SulvoAccountApplicationError("SULVO_SIGNUP_API_URL must use https:// outside localhost development.");
+  }
+
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+  if (parsed.pathname.endsWith("/signup")) {
+    parsed.pathname = parsed.pathname.slice(0, -"/signup".length);
+  }
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+  return parsed;
+}
+
+export function normalizeSignupDomain(value: string): string {
+  const raw = value.trim();
+  if (!raw) throw new SulvoAccountApplicationError("Publisher domain is required.");
+
+  const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withProtocol);
+  } catch {
+    throw new SulvoAccountApplicationError("Publisher domain is invalid.");
+  }
+
+  let hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+  if (hostname.startsWith("www.")) hostname = hostname.slice(4);
+  const ipHost = hostname.replace(/^\[|\]$/g, "");
+  if (!hostname || !hostname.includes(".") || hostname.includes("..") || isIP(ipHost)) {
+    throw new SulvoAccountApplicationError("Publisher domain must be a public root domain.");
+  }
+  return hostname;
+}
+
+function normalizeEmail(value: string): string {
+  const email = value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new SulvoAccountApplicationError("A valid email address is required.");
+  }
+  return email;
+}
+
+function resolveSignupTimeoutMs(value?: number): number {
+  if (value !== undefined) return validateTimeoutMs(value);
+  const configured = process.env.SULVO_SIGNUP_TIMEOUT_MS;
+  if (!configured) return DEFAULT_SIGNUP_TIMEOUT_MS;
+  return validateTimeoutMs(Number(configured));
+}
+
+async function verifySignupDomain(
+  domain: string,
+  options: Required<Pick<SulvoAccountApplicationOptions, "maxResponseBytes" | "timeoutMs" | "fetchImpl">> & { baseUrl: URL },
+): Promise<boolean> {
+  const url = buildEndpoint(options.baseUrl, "verify-domain");
+  url.searchParams.set("domain", domain);
+  const body = await requestJson(url, {
+    method: "GET",
+    timeoutMs: options.timeoutMs,
+    maxResponseBytes: options.maxResponseBytes,
+    fetchImpl: options.fetchImpl,
+  });
+
+  if (!isRecord(body) || !isRecord(body.data) || typeof body.data.valid !== "boolean") {
+    throw new SulvoAccountApplicationError("Sulvo signup API returned an invalid domain verification response.");
+  }
+  return body.data.valid;
+}
+
+async function submitSignupLead(
+  input: { email: string; domain: string },
+  options: Required<Pick<SulvoAccountApplicationOptions, "maxResponseBytes" | "timeoutMs" | "fetchImpl">> & { baseUrl: URL },
+): Promise<void> {
+  const url = buildEndpoint(options.baseUrl, "signup");
+  await requestJson(url, {
+    method: "POST",
+    timeoutMs: options.timeoutMs,
+    maxResponseBytes: options.maxResponseBytes,
+    fetchImpl: options.fetchImpl,
+    body: {
+      email: input.email,
+      domain: input.domain,
+      platform: "sulvo",
+    },
+  });
+}
+
+async function requestJson(
+  url: URL,
+  options: {
+    method: "GET" | "POST" | "PUT";
+    maxResponseBytes: number;
+    timeoutMs: number;
+    fetchImpl: typeof fetch;
+    body?: BodyInit | Record<string, unknown>;
+  },
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+
+  let response: Response;
+  let body: unknown;
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  const requestBody: BodyInit | undefined =
+    options.body === undefined ? undefined : isFormData ? (options.body as BodyInit) : JSON.stringify(options.body);
+  try {
+    response = await options.fetchImpl(url, {
+      method: options.method,
+      headers: {
+        "accept": "application/json",
+        ...(options.body && !isFormData ? { "content-type": "application/json" } : {}),
+        "user-agent": `publisher-revenue-audit-mcp/${PACKAGE_VERSION}`,
+        "x-sulvo-client": "publisher-revenue-audit-mcp",
+        "x-sulvo-client-version": PACKAGE_VERSION,
+      },
+      body: requestBody,
+      signal: controller.signal,
+    });
+    body = await readJsonResponseBody(response, {
+      emptyValue: {},
+      label: "Sulvo signup response",
+      maxBytes: options.maxResponseBytes,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw new SulvoAccountApplicationError(`Sulvo signup request timed out after ${options.timeoutMs}ms.`);
+    }
+    if (error instanceof ResponseBodyLimitError) {
+      throw new SulvoAccountApplicationError(error.message);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new SulvoAccountApplicationError(`Sulvo signup request failed: ${message}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!response.ok) {
+    throw new SulvoAccountApplicationError(formatSignupApiError(body, response.status), response.status);
+  }
+  return body;
+}
+
+function buildEndpoint(baseUrl: URL, path: string): URL {
+  const url = new URL(baseUrl.href);
+  const suffix = path.replace(/^\/+/, "");
+  url.pathname = suffix ? `${url.pathname.replace(/\/+$/, "")}/${suffix}` : url.pathname.replace(/\/+$/, "/");
+  url.search = "";
+  return url;
+}
+
+async function prepareUploadFiles(filePaths: string[], label: string): Promise<PreparedUploadFile[]> {
+  if (filePaths.length > MAX_SIGNUP_UPLOAD_FILES_PER_FIELD) {
+    throw new SulvoAccountApplicationError(`${label} uploads support at most ${MAX_SIGNUP_UPLOAD_FILES_PER_FIELD} files.`);
+  }
+  return Promise.all(filePaths.map((filePath) => prepareUploadFile(filePath)));
+}
+
+async function prepareUploadFile(filePath: string): Promise<PreparedUploadFile> {
+  const resolvedPath = path.resolve(filePath);
+  const fileStat = await stat(resolvedPath);
+  if (!fileStat.isFile()) throw new SulvoAccountApplicationError(`Upload path is not a file: ${filePath}`);
+  if (fileStat.size > MAX_SIGNUP_UPLOAD_BYTES) {
+    throw new SulvoAccountApplicationError(`Upload file exceeds ${MAX_SIGNUP_UPLOAD_BYTES} bytes: ${filePath}`);
+  }
+  return {
+    filePath,
+    resolvedPath,
+    size: fileStat.size,
+  };
+}
+
+function validateUploadBatch(files: PreparedUploadFile[]): void {
+  const seen = new Set<string>();
+  let totalBytes = 0;
+
+  for (const file of files) {
+    if (seen.has(file.resolvedPath)) {
+      throw new SulvoAccountApplicationError(`Upload file was provided more than once: ${file.filePath}`);
+    }
+    seen.add(file.resolvedPath);
+    totalBytes += file.size;
+  }
+
+  if (totalBytes > MAX_SIGNUP_UPLOAD_TOTAL_BYTES) {
+    throw new SulvoAccountApplicationError(`Upload batch exceeds ${MAX_SIGNUP_UPLOAD_TOTAL_BYTES} total bytes.`);
+  }
+}
+
+async function appendUploadFile(formData: FormData, field: string, file: PreparedUploadFile): Promise<void> {
+  const buffer = await readFile(file.resolvedPath);
+  const blob = new Blob([new Uint8Array(buffer)], { type: "application/octet-stream" });
+  formData.append(field, blob, path.basename(file.resolvedPath));
+}
+
+function formatSignupApiError(body: unknown, status: number): string {
+  if (isRecord(body) && isRecord(body.error)) {
+    if (typeof body.error.message === "string") return body.error.message;
+    if (Array.isArray(body.error.validations) && body.error.validations.length > 0) {
+      const messages = body.error.validations
+        .map((validation) => (isRecord(validation) && typeof validation.message === "string" ? validation.message : ""))
+        .filter(Boolean);
+      if (messages.length > 0) return messages.join("; ");
+    }
+  }
+  if (typeof body === "string" && body.trim()) return body;
+  return `Sulvo signup API returned HTTP ${status}.`;
+}
+
+function validateTimeoutMs(value: number): number {
+  if (!Number.isInteger(value) || value < 1_000 || value > 120_000) {
+    throw new SulvoAccountApplicationError("Sulvo signup timeout must be an integer from 1000 to 120000 milliseconds.");
+  }
+  return value;
+}
+
+function extractResponseData(body: unknown, context: string): Record<string, unknown> {
+  if (isRecord(body) && isRecord(body.data)) return body.data;
+  if (isRecord(body)) return body;
+  throw new SulvoAccountApplicationError(`Sulvo signup API returned an invalid ${context} response.`);
+}
+
+function readStringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new SulvoAccountApplicationError(`Sulvo signup API response is missing ${field}.`);
+  return value.map((item) => String(item));
+}
+
+function normalizePassword(value: string): string {
+  if (typeof value !== "string" || value.length < 6) {
+    throw new SulvoAccountApplicationError("Signup password must contain at least 6 characters.");
+  }
+  return value;
+}
+
+function normalizeRequiredText(value: string, field: string, maxLength?: number): string {
+  const text = value.trim();
+  if (!text) throw new SulvoAccountApplicationError(`${field} is required.`);
+  if (maxLength !== undefined && text.length > maxLength) {
+    throw new SulvoAccountApplicationError(`${field} must be ${maxLength} characters or fewer.`);
+  }
+  return text;
+}
+
+function normalizeOptionalText(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  return text ? text : undefined;
+}
+
+function validatePositiveNumber(value: number, field: string): number {
+  if (!Number.isFinite(value) || value <= 0) throw new SulvoAccountApplicationError(`${field} must be a positive number.`);
+  return value;
+}
+
+function removeUndefined(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
+}
+
+function formatStatus(status: SulvoSignupResult["status"]): string {
+  return status
+    .split("_")
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function formatResultFacts(result: SulvoSignupResult): string[] {
+  const facts: string[] = [];
+  if ("domain" in result) facts.push(`Domain: ${result.domain}`);
+  if ("email" in result) facts.push(`Email: ${result.email}`);
+  if ("monthlyPageviews" in result && result.monthlyPageviews !== undefined) {
+    facts.push(`Monthly pageviews: ${result.monthlyPageviews}`);
+  }
+  if ("userId" in result && result.userId) facts.push(`User ID: ${result.userId}`);
+  if ("reason" in result && result.reason) facts.push(`Reason: ${result.reason}`);
+  return facts;
+}
+
+function isLoopbackHttp(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1")
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}

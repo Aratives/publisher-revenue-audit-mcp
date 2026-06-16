@@ -9,6 +9,7 @@ npm ci
 npm test
 npm run smoke:cli
 npm run smoke:mcp
+npm run check:public-package
 npm run inspect
 npm pack --dry-run --json
 npm publish --dry-run
@@ -18,8 +19,11 @@ Expected notes:
 
 - `npm run smoke:mcp` starts the compiled MCP server over stdio and makes live calls, including a small `example.com` screen.
 - `npm run smoke:cli` calls the compiled CLI for checklist output, benchmark JSON, safe localhost rejection, and compact JSON.
+- `npm run check:public-package` confirms the npm tarball contains only the public adapter surface and omits the private local audit engine.
 - `npm run inspect` starts MCP Inspector for manual tool listing/call verification. Stop it after confirming the server loads. Current Inspector releases may require Node 22 even though this MCP package supports Node 20.
 - `npm publish --dry-run` may warn that npm login is required even though it does not publish.
+
+To manually check the private hosted backend, run `npm run build && node dist/http.js` in one terminal and request `GET /healthz` from another. Stop the server after confirming the health check responds.
 
 Optional browser diagnostics:
 
@@ -46,7 +50,7 @@ Before pushing, confirm no private automation files, logs, reports, credentials,
 
 ## npm
 
-After the GitHub repo is public and CI passes:
+After the public package boundary check and CI pass:
 
 ```bash
 npm login
@@ -58,8 +62,24 @@ GitHub Actions can publish from releases when `NPM_TOKEN` is configured as a rep
 Then test installation:
 
 ```bash
-npx -y publisher-revenue-audit-mcp
-npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit example.com --compact
+SULVO_AUDIT_API_URL=https://your-sulvo-audit-service.example/v1/publisher-revenue-audits npx -y publisher-revenue-audit-mcp
+SULVO_AUDIT_API_URL=https://your-sulvo-audit-service.example/v1/publisher-revenue-audits npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit example.com --compact
 ```
 
 Use the MCP client configuration in `docs/client-configuration.md`.
+
+## Railway Backend
+
+Deploy the repository to Railway with `railway.json`. Set these production variables on the Railway service:
+
+- `SULVO_AUDIT_CORS_ORIGIN` - optional browser CORS origin; leave unset for CLI/MCP-only access.
+- `PAGESPEED_API_KEY` - optional PageSpeed quota.
+- `AUDIT_TIMEOUT_MS`, `AUDIT_MAX_HTML_BYTES`, `AUDIT_BROWSER_TIMEOUT_MS`, and `AUDIT_PAGESPEED_TIMEOUT_MS` - optional collection limits.
+- `SULVO_AUDIT_MAX_BODY_BYTES` - optional HTTP request body limit.
+- `SULVO_AUDIT_TIMEOUT_MS` - optional hosted HTTP audit timeout. Defaults to 120 seconds.
+- `SULVO_AUDIT_MAX_CONCURRENT` - optional hosted HTTP audit concurrency cap. Defaults to 4 and returns `503` with `Retry-After` when saturated.
+- `SULVO_SIGNUP_API_URL` - optional signup API base URL override for staging account-application tests. Production defaults to `https://signupapi.relabe.com/v0`.
+
+For desktop MCP clients that should upload signup evidence files, set `SULVO_SIGNUP_UPLOAD_ROOT` in the local MCP client environment. Do not set it on the hosted audit backend unless that backend also intentionally hosts local evidence files.
+
+After deploy, use the Railway service URL plus `/v1/publisher-revenue-audits` as `SULVO_AUDIT_API_URL` in CLI/MCP client configs.

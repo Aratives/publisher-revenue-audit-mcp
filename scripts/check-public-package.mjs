@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+
+const forbiddenPatterns = [
+  /^dist\/audit\/runAudit\./,
+  /^dist\/audit\/artifacts\./,
+  /^dist\/audit\/domain\./,
+  /^dist\/audit\/http\./,
+  /^dist\/audit\/limit\./,
+  /^dist\/audit\/report\./,
+  /^dist\/audit\/checks\//,
+  /^dist\/http\./,
+  /\.map$/,
+  /\.test\./,
+];
+const forbiddenCommandPatterns = forbiddenPatterns.filter(
+  (pattern) => String(pattern) !== String(/\.map$/) && String(pattern) !== String(/\.test\./),
+);
+
+const requiredFiles = [
+  "dist/cli.js",
+  "dist/index.js",
+  "dist/client/auditExecutor.js",
+  "dist/client/remote.js",
+  "dist/client/responseBody.js",
+  "dist/signup/accountApplication.js",
+  "dist/mcp/server.js",
+  "dist/mcp/stdio.js",
+  "dist/audit/benchmarks.js",
+  "dist/audit/checklist.js",
+  "dist/audit/output.js",
+  "README.md",
+  "package.json",
+];
+
+const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "dev", "inspect", "prepare", "prepack", "smoke:cli", "smoke:mcp", "test", "typecheck"]);
+
+if (process.argv.includes("--self-test")) {
+  runSelfTest();
+  process.exit(0);
+}
+
+const pack = await runNpm(["pack", "--dry-run", "--json"]);
+const entries = JSON.parse(pack.stdout);
+const files = entries[0]?.files?.map((file) => file.path) ?? [];
+const packageJson = JSON.parse(await readFile("package.json", "utf8"));
+
+const forbidden = files.filter((file) => forbiddenPatterns.some((pattern) => pattern.test(file)));
+if (forbidden.length > 0) {
+  throw new Error(`Public package includes private or source-map files:\n${forbidden.join("\n")}`);
+}
+
+const missing = requiredFiles.filter((file) => !files.includes(file));
+if (missing.length > 0) {
+  throw new Error(`Public package is missing required adapter files:\n${missing.join("\n")}`);
+}
+
+const missingExports = exportedFiles(packageJson.exports).filter((file) => !files.includes(file));
+if (missingExports.length > 0) {
+  throw new Error(`Public package is missing exported files:\n${missingExports.join("\n")}`);
+}
+
+const forbiddenReferences = publicCommandReferences(packageJson).filter((entry) =>
+  forbiddenCommandPatterns.some((pattern) => pattern.test(entry.target)),
+);
+if (forbiddenReferences.length > 0) {
+  throw new Error(
+    `Public package scripts or bins reference private or omitted files:\n${forbiddenReferences
+      .map((entry) => `${entry.name}: ${entry.target}`)
+      .join("\n")}`,
+  );
+}
+
+const missingRuntimeReferences = publicCommandReferences(packageJson)
+  .filter((entry) => entry.requiredInPackage)
+  .filter((entry) => !files.includes(entry.target));
+if (missingRuntimeReferences.length > 0) {
+  throw new Error(
+    `Public package scripts or bins reference files omitted from the package:\n${missingRuntimeReferences
+      .map((entry) => `${entry.name}: ${entry.target}`)
+      .join("\n")}`,
+  );
+}
+
+console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
+
+function exportedFiles(exportsMap) {
+  const targets = new Set();
+  collectExportTargets(exportsMap, targets);
+  return [...targets].map((target) => target.replace(/^\.\//, "")).filter((target) => target.startsWith("dist/"));
+}
+
+function collectExportTargets(value, targets) {
+  if (typeof value === "string") {
+    targets.add(value);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const entry of Object.values(value)) collectExportTargets(entry, targets);
+}
+
+function publicCommandReferences(packageJson) {
+  const entries = [];
+  for (const [name, target] of Object.entries(packageJson.bin ?? {})) {
+    if (typeof target === "string") entries.push({ name: `bin.${name}`, target, requiredInPackage: true });
+  }
+  for (const [name, command] of Object.entries(packageJson.scripts ?? {})) {
+    if (typeof command !== "string") continue;
+    const matches = command.matchAll(/(?:^|\s)(?:node|tsx)\s+([^\s]+)/g);
+    for (const match of matches) {
+      if (match[1]) {
+        entries.push({
+          name: `scripts.${name}`,
+          target: match[1].replace(/^\.\//, ""),
+          requiredInPackage: !DEV_ONLY_SCRIPT_NAMES.has(name),
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+function runSelfTest() {
+  const references = publicCommandReferences({
+    bin: { good: "dist/cli.js" },
+    scripts: {
+      start: "node dist/missing.js",
+      test: "node dist/test-runner.test.js",
+    },
+  });
+  const missing = references.filter((entry) => entry.requiredInPackage).filter((entry) => !["dist/cli.js"].includes(entry.target));
+  if (missing.length !== 1 || missing[0]?.target !== "dist/missing.js") {
+    throw new Error("Self-test failed: omitted runtime script target was not detected.");
+  }
+  console.log("Public package check self-test passed.");
+}
+
+function runNpm(args) {
+  const npmCli = process.env.npm_execpath;
+  if (npmCli) return run(process.execPath, [npmCli, ...args], false);
+  return run("npm", args, true);
+}
+
+function run(command, args, shell) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd: process.cwd(), shell, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(`npm pack failed with exit ${code}.\n${stderr}`));
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}

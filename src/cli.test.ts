@@ -56,8 +56,172 @@ test("parseCliArgs supports equals-style boolean assignments", () => {
   assert.equal(command.input.options?.enableBrowser, false);
 });
 
+test("parseCliArgs separates hosted backend flags from audit input", () => {
+  const command = parseCliArgs([
+    "example.com",
+    "--remote",
+    "--api-url",
+    "https://audit.sulvo.test/v1/publisher-revenue-audits",
+    "--api-timeout-ms",
+    "3000",
+    "--json",
+  ]);
+
+  assert.equal(command.kind, "audit");
+  if (command.kind !== "audit") return;
+  assert.deepEqual(command.execution, {
+    mode: "remote",
+    apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits",
+    timeoutMs: 3000,
+  });
+  assert.equal(command.input.options?.format, "json");
+  assert.equal("apiUrl" in command.input.options!, false);
+});
+
+test("parseCliArgs supports unauthenticated Sulvo account applications", () => {
+  const command = parseCliArgs([
+    "apply",
+    "example.com",
+    "--email",
+    "publisher@example.com",
+    "--signup-api-url",
+    "https://signupapi.sulvo.test/v0",
+    "--json",
+  ]);
+
+  assert.equal(command.kind, "apply");
+  if (command.kind !== "apply") return;
+  assert.deepEqual(command.input, {
+    domain: "example.com",
+    email: "publisher@example.com",
+  });
+  assert.deepEqual(command.options, {
+    apiUrl: "https://signupapi.sulvo.test/v0",
+  });
+  assert.equal(command.format, "json");
+});
+
+test("parseCliArgs supports normal Sulvo signup start", () => {
+  const command = parseCliArgs([
+    "signup",
+    "start",
+    "example.com",
+    "--email",
+    "publisher@example.com",
+    "--monthly-pageviews",
+    "125000",
+    "--signup-api-url",
+    "https://signupapi.sulvo.test/v0",
+    "--signup-timeout-ms",
+    "5000",
+    "--json",
+  ]);
+
+  assert.equal(command.kind, "signup-start");
+  if (command.kind !== "signup-start") return;
+  assert.deepEqual(command.input, {
+    domain: "example.com",
+    email: "publisher@example.com",
+    monthlyPageviews: 125000,
+  });
+  assert.deepEqual(command.options, {
+    apiUrl: "https://signupapi.sulvo.test/v0",
+    timeoutMs: 5000,
+  });
+  assert.equal(command.format, "json");
+});
+
+test("parseCliArgs supports signup start without traffic", () => {
+  const command = parseCliArgs(["signup", "start", "example.com", "--email", "publisher@example.com"]);
+
+  assert.equal(command.kind, "signup-start");
+  if (command.kind !== "signup-start") return;
+  assert.deepEqual(command.input, {
+    domain: "example.com",
+    email: "publisher@example.com",
+    monthlyPageviews: undefined,
+  });
+});
+
+test("parseCliArgs supports normal Sulvo account creation", () => {
+  const command = parseCliArgs([
+    "signup",
+    "create-account",
+    "example.com",
+    "--email",
+    "publisher@example.com",
+    "--first-name",
+    "Jane",
+    "--last-name",
+    "Doe",
+    "--password",
+    "secret1",
+    "--monthly-pageviews",
+    "125000",
+    "--utm-source",
+    "audit-cli",
+  ]);
+
+  assert.equal(command.kind, "signup-create-account");
+  if (command.kind !== "signup-create-account") return;
+  assert.equal(command.input.domain, "example.com");
+  assert.equal(command.input.email, "publisher@example.com");
+  assert.equal(command.input.firstName, "Jane");
+  assert.equal(command.input.password, "secret1");
+  assert.equal(command.input.monthlyPageviews, 125000);
+  assert.equal(command.input.utmSource, "audit-cli");
+});
+
+test("parseCliArgs supports Sulvo signup documents", () => {
+  const command = parseCliArgs([
+    "signup",
+    "documents",
+    "--user-id",
+    "abc123",
+    "--adsense-file",
+    "policy.png",
+    "--earnings-file",
+    "earnings.pdf",
+    "--create-tagless-unit",
+    "yes",
+    "--signup-api-url",
+    "https://signupapi.sulvo.test/v0",
+    "--signup-timeout-ms",
+    "5000",
+    "--json",
+  ]);
+
+  assert.equal(command.kind, "signup-documents");
+  if (command.kind !== "signup-documents") return;
+  assert.deepEqual(command.input, {
+    userId: "abc123",
+    adsenseFiles: ["policy.png"],
+    earningsFiles: ["earnings.pdf"],
+    createTaglessUnit: true,
+  });
+  assert.deepEqual(command.options, {
+    apiUrl: "https://signupapi.sulvo.test/v0",
+    timeoutMs: 5000,
+  });
+  assert.equal(command.format, "json");
+});
+
+test("parseCliArgs supports Sulvo signup status", () => {
+  const command = parseCliArgs(["signup", "status", "--user-id", "abc123", "--json"]);
+
+  assert.equal(command.kind, "signup-status");
+  if (command.kind !== "signup-status") return;
+  assert.equal(command.userId, "abc123");
+  assert.equal(command.format, "json");
+});
+
 test("parseCliArgs treats checklist help like global help", () => {
   assert.deepEqual(parseCliArgs(["checklist", "--help"]), { kind: "help" });
+});
+
+test("parseCliArgs treats nested signup help like global help", () => {
+  assert.deepEqual(parseCliArgs(["signup", "start", "--help"]), { kind: "help" });
+  assert.deepEqual(parseCliArgs(["signup", "documents", "--help"]), { kind: "help" });
 });
 
 test("CLI version is sourced from package metadata", () => {

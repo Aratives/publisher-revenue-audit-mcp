@@ -16,7 +16,14 @@ import type {
   RevenueImpactMatrixItem,
 } from "./types.js";
 
-export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promise<RevenueAuditReport> {
+export interface RunPublisherRevenueAuditOptions {
+  signal?: AbortSignal;
+}
+
+export async function runPublisherRevenueAudit(
+  input: RevenueAuditInput,
+  options: RunPublisherRevenueAuditOptions = {},
+): Promise<RevenueAuditReport> {
   const generatedAt = new Date().toISOString();
   const findings: RevenueAuditFinding[] = [];
   const checksRun: CheckRun[] = [];
@@ -44,10 +51,11 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
   let homepageAuditable = false;
 
   try {
+    throwIfAborted(options.signal);
     const target = normalizeTarget(input.domain);
     domain = target.hostname;
 
-    const homepage = await limit(() => fetchPublicText(target.homepageUrl));
+    const homepage = await limit(() => fetchPublicText(target.homepageUrl, { signal: options.signal }));
     checksRun.push({
       name: "homepage fetch",
       status: homepage.status >= 200 && homepage.status < 300 ? "pass" : "warn",
@@ -70,7 +78,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
           articleUrls.map((articleUrl, index) =>
             limit(async () => {
               try {
-                const article = await fetchPublicText(articleUrl);
+                const article = await fetchPublicText(articleUrl, { signal: options.signal });
                 checksRun.push({
                   name: `content page fetch ${index + 1}`,
                   status: article.status >= 200 && article.status < 300 ? "pass" : "warn",
@@ -87,6 +95,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
                   partnerId: input.options?.partnerId,
                 });
               } catch (error) {
+                if (isAbortError(error) || options.signal?.aborted) throwAbortError();
                 status = "partial";
                 checksRun.push({
                   name: `content page fetch ${index + 1}`,
@@ -126,11 +135,12 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     }
 
     try {
-      const adsTxt = await limit(() => fetchPublicText(target.adsTxtUrl, { maxBytes: 1_000_000 }));
+      const adsTxt = await limit(() => fetchPublicText(target.adsTxtUrl, { maxBytes: 1_000_000, signal: options.signal }));
       const adsResult = evaluateAdsTxt(adsTxt.status, adsTxt.body);
       findings.push(adsResult.finding);
       checksRun.push(...adsResult.checks);
     } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throwAbortError();
       status = "partial";
       findings.push({
         status: "fail",
@@ -153,6 +163,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
           domain,
           includeScreenshots: input.options?.includeScreenshots,
           artifactsDir: input.options?.artifactsDir,
+          signal: options.signal,
         }),
       );
       findings.push(...browserResult.findings);
@@ -171,6 +182,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       const pageSpeedResult = await limit(() =>
         runPageSpeedDiagnostics(target.homepageUrl, {
           strategy: input.options?.pageSpeedStrategy,
+          signal: options.signal,
         }),
       );
       findings.push(...pageSpeedResult.findings);
@@ -184,6 +196,7 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
       });
     }
   } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) throwAbortError();
     status = "failed";
     const message = error instanceof Error ? error.message : String(error);
     findings.push({
@@ -279,6 +292,21 @@ export async function runPublisherRevenueAudit(input: RevenueAuditInput): Promis
     ...reportWithoutMarkdown,
     markdown,
   };
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  throwAbortError();
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function throwAbortError(): never {
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  throw error;
 }
 
 function discoverLikelyArticleUrls(html: string, origin: string): string[] {

@@ -14,11 +14,18 @@ After npm publication, prefer the `npx` form:
   "mcpServers": {
     "publisher-revenue-screen": {
       "command": "npx",
-      "args": ["-y", "publisher-revenue-audit-mcp"]
+      "args": ["-y", "publisher-revenue-audit-mcp"],
+      "env": {
+        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits"
+      }
     }
   }
 }
 ```
+
+The public npm package is a stdio MCP adapter. It runs locally inside the desktop app, but the audit itself is sent to the hosted Sulvo backend when `SULVO_AUDIT_API_URL` is configured. Current audit tools and Sulvo account application submission do not require API keys, OAuth, or a Sulvo login. Private development builds can omit the URL and run the local engine from this repository.
+
+MCP signup tools use trusted local environment configuration for signup API overrides. Set `SULVO_SIGNUP_API_URL` and `SULVO_SIGNUP_TIMEOUT_MS` in the MCP client environment only for staging/testing. Document-upload tools also require `SULVO_SIGNUP_UPLOAD_ROOT`; paths passed to `submit_sulvo_signup_documents` must be relative image/PDF paths inside that folder.
 
 For local testing before publication, use the compiled server:
 
@@ -27,7 +34,7 @@ For local testing before publication, use the compiled server:
   "mcpServers": {
     "publisher-revenue-screen": {
       "command": "node",
-      "args": ["/absolute/path/to/publisher-revenue-audit-mcp/dist/index.js"]
+      "args": ["/absolute/path/to/publisher-revenue-audit-mcp/dist/mcp/stdio.js"]
     }
   }
 }
@@ -44,7 +51,10 @@ Project-scoped `.mcp.json`:
   "mcpServers": {
     "publisher-revenue-screen": {
       "command": "npx",
-      "args": ["-y", "publisher-revenue-audit-mcp"]
+      "args": ["-y", "publisher-revenue-audit-mcp"],
+      "env": {
+        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits"
+      }
     }
   }
 }
@@ -53,7 +63,8 @@ Project-scoped `.mcp.json`:
 Claude Code CLI:
 
 ```bash
-claude mcp add publisher-revenue-screen -- npx -y publisher-revenue-audit-mcp
+SULVO_AUDIT_API_URL=https://your-sulvo-audit-service.example/v1/publisher-revenue-audits \
+  claude mcp add publisher-revenue-screen -- npx -y publisher-revenue-audit-mcp
 ```
 
 ## Cursor
@@ -65,7 +76,10 @@ Cursor supports project config at `.cursor/mcp.json` and global config at `~/.cu
   "mcpServers": {
     "publisher-revenue-screen": {
       "command": "npx",
-      "args": ["-y", "publisher-revenue-audit-mcp"]
+      "args": ["-y", "publisher-revenue-audit-mcp"],
+      "env": {
+        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits"
+      }
     }
   }
 }
@@ -81,7 +95,10 @@ VS Code uses a `servers` object in `.vscode/mcp.json` or the user-profile `mcp.j
     "publisher-revenue-screen": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "publisher-revenue-audit-mcp"]
+      "args": ["-y", "publisher-revenue-audit-mcp"],
+      "env": {
+        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits"
+      }
     }
   }
 }
@@ -92,13 +109,14 @@ VS Code uses a `servers` object in `.vscode/mcp.json` or the user-profile `mcp.j
 Codex can add a stdio MCP server from the CLI:
 
 ```bash
-codex mcp add publisher-revenue-screen -- npx -y publisher-revenue-audit-mcp
+SULVO_AUDIT_API_URL=https://your-sulvo-audit-service.example/v1/publisher-revenue-audits \
+  codex mcp add publisher-revenue-screen -- npx -y publisher-revenue-audit-mcp
 ```
 
 For local development before publication:
 
 ```bash
-codex mcp add publisher-revenue-screen -- node /absolute/path/to/publisher-revenue-audit-mcp/dist/index.js
+codex mcp add publisher-revenue-screen -- node /absolute/path/to/publisher-revenue-audit-mcp/dist/mcp/stdio.js
 ```
 
 ## Optional Diagnostics Environment
@@ -113,10 +131,12 @@ PageSpeed can run without an API key, but public quota is more reliable with one
       "args": ["-y", "publisher-revenue-audit-mcp"],
       "env": {
         "PAGESPEED_API_KEY": "optional-key",
+        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits",
         "AUDIT_TIMEOUT_MS": "60000",
         "AUDIT_MAX_HTML_BYTES": "2000000",
         "AUDIT_BROWSER_TIMEOUT_MS": "30000",
-        "AUDIT_ARTIFACTS_DIR": "audit-artifacts"
+        "AUDIT_ARTIFACTS_DIR": "audit-artifacts",
+        "SULVO_SIGNUP_UPLOAD_ROOT": "/path/to/publisher-evidence"
       }
     }
   }
@@ -133,7 +153,7 @@ npx playwright install chromium
 
 ```bash
 npm run build
-npx @modelcontextprotocol/inspector node dist/index.js
+npx @modelcontextprotocol/inspector node dist/mcp/stdio.js
 ```
 
 Then test:
@@ -141,6 +161,13 @@ Then test:
 - `get_publisher_revenue_audit_checklist`
 - `run_publisher_revenue_audit` with `{ "domain": "example.com" }`
 - `run_publisher_revenue_audit` with `{ "domain": "example.com", "options": { "enableBrowser": true, "enablePageSpeed": true, "format": "markdown_and_json" } }`
+- `apply_for_sulvo_account` with `{ "domain": "example.com", "email": "publisher@example.com", "outputFormat": "json" }`
+- `start_sulvo_signup` with `{ "domain": "example.com", "email": "publisher@example.com", "outputFormat": "json" }`
+- `create_sulvo_signup_account` with `{ "domain": "example.com", "email": "publisher@example.com", "firstName": "Jane", "lastName": "Doe", "password": "choose-a-strong-password", "monthlyPageviews": 125000, "outputFormat": "json" }`
+- `get_sulvo_signup_ads_txt` with `{ "userId": "returned-user-id", "outputFormat": "markdown" }`
+- `verify_sulvo_signup_ads_txt` with `{ "userId": "returned-user-id", "outputFormat": "json" }`
+- `get_sulvo_signup_status` with `{ "userId": "returned-user-id", "outputFormat": "json" }`
+- `submit_sulvo_signup_documents` with `{ "userId": "returned-user-id", "adsenseFiles": ["policy-center.png"], "earningsFiles": ["earnings.pdf"], "createTaglessUnit": false, "confirmUpload": true, "outputFormat": "json" }` after setting `SULVO_SIGNUP_UPLOAD_ROOT`.
 
 ## Local Smoke Test
 

@@ -4,7 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const transport = new StdioClientTransport({
   command: "node",
-  args: ["dist/index.js"],
+  args: ["dist/mcp/stdio.js"],
   cwd: process.cwd(),
   stderr: "pipe",
 });
@@ -18,9 +18,17 @@ try {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
+  assert(names.includes("apply_for_sulvo_account"), "Sulvo account application tool missing");
+  assert(names.includes("create_sulvo_signup_account"), "Sulvo account creation tool missing");
   assert(names.includes("get_publisher_monetization_benchmarks"), "benchmark tool missing");
   assert(names.includes("get_publisher_revenue_audit_checklist"), "checklist tool missing");
+  assert(names.includes("get_sulvo_signup_ads_txt"), "Sulvo ads.txt retrieval tool missing");
+  assert(names.includes("get_sulvo_signup_status"), "Sulvo signup status tool missing");
   assert(names.includes("run_publisher_revenue_audit"), "screen tool missing");
+  assert(names.includes("start_sulvo_signup"), "Sulvo signup start tool missing");
+  assert(names.includes("submit_sulvo_signup_documents"), "Sulvo document upload tool missing");
+  assert(names.includes("update_sulvo_signup_company"), "Sulvo company update tool missing");
+  assert(names.includes("verify_sulvo_signup_ads_txt"), "Sulvo ads.txt verification tool missing");
 
   const checklist = await client.callTool({ name: "get_publisher_revenue_audit_checklist", arguments: {} });
   assertTextIncludes(checklist, "Publisher Public Revenue Screen Checklist");

@@ -3,6 +3,7 @@ import type { CheckRun, RevenueAuditFinding } from "../types.js";
 export interface PageSpeedOptions {
   strategy?: "mobile" | "desktop";
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface PageSpeedResult {
@@ -38,19 +39,117 @@ export async function runPageSpeedDiagnostics(url: string, options: PageSpeedOpt
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const removeAbortListener = linkAbortSignal(options.signal, () => controller.abort());
   try {
+    throwIfAborted(options.signal);
     const response = await fetch(requestUrl, { signal: controller.signal });
-    const body = (await response.json().catch(() => ({}))) as PageSpeedApiResponse;
+    const body = await readPageSpeedJson(response, options.signal, controller.signal);
     if (!response.ok || body.error) {
       const message = body.error?.message || `PageSpeed API returned HTTP ${response.status}.`;
       return unavailableResult(message);
     }
     return interpretPageSpeed(body, strategy);
   } catch (error) {
+    if (options.signal?.aborted && isAbortError(error)) throw error;
     return unavailableResult(error instanceof Error ? error.message : String(error));
   } finally {
     clearTimeout(timeout);
+    removeAbortListener?.();
   }
+}
+
+function linkAbortSignal(signal: AbortSignal | undefined, abort: () => void): (() => void) | undefined {
+  if (!signal) return undefined;
+  const onAbort = () => abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  throw error;
+}
+
+async function readPageSpeedJson(
+  response: Response,
+  parentSignal: AbortSignal | undefined,
+  requestSignal: AbortSignal,
+): Promise<PageSpeedApiResponse> {
+  try {
+    const text = await readResponseText(response, requestSignal);
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text) as PageSpeedApiResponse;
+    } catch {
+      return {};
+    }
+  } catch (error) {
+    if (parentSignal?.aborted && isAbortError(error)) throw error;
+    if (requestSignal.aborted && isAbortError(error)) throw error;
+    return {};
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await readChunk(reader, signal);
+    if (done) break;
+    if (!value) continue;
+    const buffer = Buffer.from(value);
+    total += buffer.byteLength;
+    chunks.push(buffer);
+  }
+
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+async function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (signal.aborted) {
+    await reader.cancel().catch(() => undefined);
+    throwAbortError();
+  }
+
+  let removeAbortListener: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+  });
+
+  try {
+    const result = await Promise.race([reader.read(), aborted]);
+    if (signal.aborted) throwAbortError();
+    return result;
+  } finally {
+    removeAbortListener?.();
+  }
+}
+
+function throwAbortError(): never {
+  throw createAbortError();
+}
+
+function createAbortError(): Error {
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
 }
 
 function interpretPageSpeed(body: PageSpeedApiResponse, strategy: "mobile" | "desktop"): PageSpeedResult {

@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -7,8 +10,32 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "./server.js";
 
 test("MCP server exposes public audit tools and schemas", async () => {
+  const originalUploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+  let tempUploadRoot: string | undefined;
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createServer();
+  let submitDocumentsCalled = false;
+  let submittedDocumentInput: { adsenseFiles: string[]; earningsFiles: string[] } | undefined;
+  const server = createServer({
+    applyForAccount: async (input) => ({
+      status: "submitted",
+      email: input.email,
+      domain: input.domain,
+      completedAt: "2026-06-15T00:00:00.000Z",
+      message: "Sulvo account application submitted for review.",
+      nextSteps: ["Watch email.", "Wait for approval."],
+    }),
+    submitSignupDocuments: async (input) => {
+      submitDocumentsCalled = true;
+      submittedDocumentInput = input;
+      return {
+        status: "documents_submitted",
+        userId: "abc123",
+        completedAt: "2026-06-15T00:00:00.000Z",
+        message: "Submitted.",
+        nextSteps: ["Wait for approval."],
+      };
+    },
+  });
   const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
 
   await server.connect(serverTransport);
@@ -20,6 +47,18 @@ test("MCP server exposes public audit tools and schemas", async () => {
     assert.ok(auditTool);
     assert.ok(tools.tools.some((tool) => tool.name === "get_publisher_revenue_audit_checklist"));
     assert.ok(tools.tools.some((tool) => tool.name === "get_publisher_monetization_benchmarks"));
+    assert.ok(tools.tools.some((tool) => tool.name === "apply_for_sulvo_account"));
+    assert.ok(tools.tools.some((tool) => tool.name === "start_sulvo_signup"));
+    assert.ok(tools.tools.some((tool) => tool.name === "create_sulvo_signup_account"));
+    assert.ok(tools.tools.some((tool) => tool.name === "update_sulvo_signup_company"));
+    assert.ok(tools.tools.some((tool) => tool.name === "get_sulvo_signup_ads_txt"));
+    assert.ok(tools.tools.some((tool) => tool.name === "get_sulvo_signup_status"));
+    assert.ok(tools.tools.some((tool) => tool.name === "verify_sulvo_signup_ads_txt"));
+    assert.ok(tools.tools.some((tool) => tool.name === "submit_sulvo_signup_documents"));
+    const documentsTool = tools.tools.find((tool) => tool.name === "submit_sulvo_signup_documents");
+    assert.ok((documentsTool?.inputSchema.properties as Record<string, unknown> | undefined)?.confirmUpload);
+    const startTool = tools.tools.find((tool) => tool.name === "start_sulvo_signup");
+    assert.equal((startTool?.inputSchema.properties as Record<string, unknown> | undefined)?.signupApiUrl, undefined);
 
     const options = auditTool.inputSchema.properties?.options as
       | { properties?: Record<string, unknown> }
@@ -68,9 +107,143 @@ test("MCP server exposes public audit tools and schemas", async () => {
     });
     assert.equal(defaultBenchmarkResult.isError, undefined);
     assert.ok(getText(defaultBenchmarkResult).includes("Industry Monetization Benchmarks: OTHER"));
+
+    const applicationResult = await client.callTool({
+      name: "apply_for_sulvo_account",
+      arguments: {
+        domain: "example.com",
+        email: "publisher@example.com",
+        outputFormat: "json",
+      },
+    });
+    const application = JSON.parse(getText(applicationResult)) as { status: string; email: string; domain: string };
+    assert.equal(application.status, "submitted");
+    assert.equal(application.email, "publisher@example.com");
+    assert.equal(application.domain, "example.com");
+
+    const statusResult = await client.callTool({
+      name: "get_sulvo_signup_status",
+      arguments: {
+        userId: "abc123",
+        outputFormat: "json",
+      },
+    });
+    const status = JSON.parse(getText(statusResult)) as { status: string; userId: string };
+    assert.equal(status.status, "status_unavailable");
+    assert.equal(status.userId, "abc123");
+
+    const deniedUpload = await client.callTool({
+      name: "submit_sulvo_signup_documents",
+      arguments: {
+        userId: "abc123",
+        adsenseFiles: ["policy.png"],
+        earningsFiles: ["earnings.pdf"],
+        createTaglessUnit: false,
+        confirmUpload: false,
+      },
+    });
+    assert.equal(deniedUpload.isError, true);
+    assert.match(getText(deniedUpload), /requires confirmUpload=true/);
+    assert.equal(submitDocumentsCalled, false);
+
+    delete process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+    const deniedMissingRoot = await client.callTool({
+      name: "submit_sulvo_signup_documents",
+      arguments: {
+        userId: "abc123",
+        adsenseFiles: ["policy.png"],
+        earningsFiles: ["earnings.pdf"],
+        createTaglessUnit: false,
+        confirmUpload: true,
+      },
+    });
+    assert.equal(deniedMissingRoot.isError, true);
+    assert.match(getText(deniedMissingRoot), /SULVO_SIGNUP_UPLOAD_ROOT/);
+    assert.equal(submitDocumentsCalled, false);
+
+    tempUploadRoot = await mkdtemp(path.join(os.tmpdir(), "sulvo-mcp-upload-"));
+    await writeFile(path.join(tempUploadRoot, "policy.png"), "policy");
+    await writeFile(path.join(tempUploadRoot, "earnings.pdf"), "earnings");
+    process.env.SULVO_SIGNUP_UPLOAD_ROOT = tempUploadRoot;
+    const allowedUpload = await client.callTool({
+      name: "submit_sulvo_signup_documents",
+      arguments: {
+        userId: "abc123",
+        adsenseFiles: ["policy.png"],
+        earningsFiles: ["earnings.pdf"],
+        createTaglessUnit: false,
+        confirmUpload: true,
+        outputFormat: "json",
+      },
+    });
+    assert.equal(allowedUpload.isError, undefined);
+    assert.equal(JSON.parse(getText(allowedUpload)).status, "documents_submitted");
+    assert.equal(submitDocumentsCalled, true);
+    assert.equal(submittedDocumentInput?.adsenseFiles[0], path.resolve(tempUploadRoot, "policy.png"));
   } finally {
+    if (originalUploadRoot === undefined) delete process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+    else process.env.SULVO_SIGNUP_UPLOAD_ROOT = originalUploadRoot;
     await client.close();
     await server.close();
+    if (tempUploadRoot) await rm(tempUploadRoot, { recursive: true, force: true });
+  }
+});
+
+test("MCP document uploads reject symlink escapes from upload root", async (t) => {
+  const originalUploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "sulvo-mcp-upload-"));
+  const uploadRoot = path.join(tempRoot, "root");
+  const outsideRoot = path.join(tempRoot, "outside");
+  await writeFile(path.join(tempRoot, ".keep"), "");
+  await mkdir(uploadRoot);
+  await mkdir(outsideRoot);
+  const outsideFile = path.join(outsideRoot, "evidence.pdf");
+  await writeFile(outsideFile, "outside");
+  try {
+    await symlink(outsideFile, path.join(uploadRoot, "escape.pdf"));
+  } catch (error) {
+    await rm(tempRoot, { recursive: true, force: true });
+    if (originalUploadRoot === undefined) delete process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+    else process.env.SULVO_SIGNUP_UPLOAD_ROOT = originalUploadRoot;
+    t.skip(`symlink creation unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let submitDocumentsCalled = false;
+  const server = createServer({
+    submitSignupDocuments: async () => {
+      submitDocumentsCalled = true;
+      throw new Error("should not upload");
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+
+  process.env.SULVO_SIGNUP_UPLOAD_ROOT = uploadRoot;
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  try {
+    const result = await client.callTool({
+      name: "submit_sulvo_signup_documents",
+      arguments: {
+        userId: "abc123",
+        adsenseFiles: ["escape.pdf"],
+        earningsFiles: ["escape.pdf"],
+        createTaglessUnit: false,
+        confirmUpload: true,
+      },
+    });
+
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /inside SULVO_SIGNUP_UPLOAD_ROOT/);
+    assert.equal(submitDocumentsCalled, false);
+  } finally {
+    if (originalUploadRoot === undefined) delete process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+    else process.env.SULVO_SIGNUP_UPLOAD_ROOT = originalUploadRoot;
+    await client.close();
+    await server.close();
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });
 
