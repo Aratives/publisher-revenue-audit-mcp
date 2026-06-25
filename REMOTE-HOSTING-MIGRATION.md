@@ -162,3 +162,40 @@ restarts and scale to >1 instance. Flag as a prod prerequisite.
 4. **Drop signup upload tool**, point to the dashboard; **audit** → internal backend URL.
 5. **Thin CLI** over the hosted API; **deploy** on Railway behind TLS; smoke‑test with a real key.
 6. Retire the public‑package machinery + stale publish docs.
+
+### Implementation status (2026-06-25)
+- ✅ **Stage 1** — per‑request key seam (`sulvoApiKeyForRequest`).
+- ✅ **Stage 2** — `src/mcp/http.ts`: Express app, `mcpAuthRouter` + `StreamableHTTPServerTransport`
+  at `/mcp` behind `requireBearerAuth`, per‑session transports, `/healthz`.
+- ✅ **Stage 3** — `SulvoOAuthProvider` + `InMemoryOAuthStore` (AES‑256‑GCM‑encrypted keys) +
+  the `/sulvo-login` key‑exchange + 9 security tests. Adversarially verified.
+- ⏳ **Stage 4** — drop `submit_sulvo_signup_documents` from the MCP (it needs local files; replace
+  with a dashboard pointer) and update the smoke/server tests. Deferred — touches the tool list.
+- ⏳ **Stage 5** — thin public CLI over the hosted API. Deferred: needs its own small design (the CLI
+  talks to the hosted brain via MCP‑over‑HTTP or a small REST surface).
+
+### Deploy (Railway)
+- Start command: `npm run start:mcp` (`node dist/mcp/http.js`).
+- Required env: `MCP_PUBLIC_URL` (the server's public https URL, e.g. `https://mcp.sulvo.com`),
+  `SULVO_OAUTH_ENC_KEY` (base64 32‑byte key — **stable** so tokens survive restarts),
+  `SULVO_API_URL` (internal Sulvo API base), `PORT` (Railway provides it).
+- **Before real load:** swap `InMemoryOAuthStore` for a shared Redis/DB store (multi‑instance +
+  restart durability) and front it with TLS (Railway terminates TLS).
+
+### Security verification (Stage 3)
+Two adversarial passes (6‑agent + a focused re‑review) found **0 flaws** (no auth‑bypass,
+token forgery, PKCE downgrade, or cross‑tenant key leak). All flagged hardening was applied:
+refresh‑token expiry (30d) + atomic single‑use consume (codes + refresh), session‑identity
+binding (owner = length‑prefixed hash of client + key), GCM auth‑tag pinning + AAD, per‑IP +
+per‑ticket login throttling, fail‑closed key validation, client‑bound revoke, strict
+redirect_uri, PKCE‑challenge length guard, prod encryption‑key requirement, `trust proxy`.
+
+**Residual hardening (tracked, accepted for v1 — none exploitable as configured):**
+- **Redis migration is not a drop‑in:** single‑use relies on the store's *atomic* `consume*`
+  (the interface documents this — a naive get‑then‑delete on Redis would allow double‑redeem).
+- **Login‑CSRF / ticket binding:** the login form isn't bound to the browser session; bounded
+  (needs the victim to submit a valid key into an attacker page ≈ phishing). Add a `SameSite`
+  cookie binding when convenient.
+- **Refresh‑token family revocation** (RFC 9700) and **RFC 8707 audience enforcement** are not
+  implemented (single self‑contained AS+RS makes them low‑value today); scopes are decorative
+  (authorization is the Sulvo key). Revisit if a second resource server is added.
