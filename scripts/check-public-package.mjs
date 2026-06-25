@@ -44,7 +44,7 @@ const requiredFiles = [
 // (the private local audit engine, loaded only in private builds).
 const allowedMissingImports = new Set(["dist/audit/runAudit.js"]);
 
-const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "dev", "inspect", "prepare", "prepack", "smoke:cli", "smoke:mcp", "test", "typecheck"]);
+const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "clean", "dev", "inspect", "prebuild", "prepare", "prepack", "smoke:cli", "smoke:mcp", "test", "typecheck"]);
 
 if (process.argv.includes("--self-test")) {
   runSelfTest();

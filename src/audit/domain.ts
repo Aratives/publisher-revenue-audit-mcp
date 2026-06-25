@@ -66,6 +66,10 @@ export function normalizeTarget(input: string): NormalizedTarget {
   };
 }
 
+// Most hosts resolve to a handful of addresses; trying the first few is enough for
+// failover without letting a large DNS answer multiply the per-address fetch timeout.
+const MAX_RESOLVED_ADDRESSES = 3;
+
 export async function assertPublicHostname(hostname: string): Promise<string[]> {
   const records = await resolvePublicHostname(hostname);
   return records.map((record) => record.address);
@@ -89,7 +93,13 @@ export function assertPublicResolvedAddresses(
   if (unsafe) {
     throw new UnsafeTargetError(`Target resolves to a private or reserved address (${unsafe}).`);
   }
-  return records.map((record) => ({
+  // Bound how many resolved addresses the fetcher will iterate. EVERY record was
+  // already validated as public above, so this does not weaken the SSRF check — it
+  // only caps worst-case wall-clock when a hostile/misconfigured target returns many
+  // records that each stall to the full per-address timeout. (The fetcher tries each
+  // address with a fresh timeout, and the CLI/library path has no overall deadline,
+  // so without this an attacker-controlled DNS answer can amplify a single fetch.)
+  return records.slice(0, MAX_RESOLVED_ADDRESSES).map((record) => ({
     address: record.address,
     family: record.family === 6 ? 6 : 4,
   }));

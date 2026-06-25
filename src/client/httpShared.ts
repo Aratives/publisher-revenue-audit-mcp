@@ -75,21 +75,31 @@ export async function fetchJsonWithLimits(config: JsonRequestConfig): Promise<{ 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
 
-  let response: Response;
-  let body: unknown;
   try {
-    response = await config.fetchImpl(config.url, {
+    const response = await config.fetchImpl(config.url, {
       method: config.method,
       headers: config.headers,
       body: config.body,
       signal: controller.signal,
     });
-    body = await readJsonResponseBody(response, {
-      emptyValue: config.emptyValue,
-      label: config.label,
-      maxBytes: config.maxResponseBytes,
-      signal: controller.signal,
-    });
+    try {
+      const body = await readJsonResponseBody(response, {
+        emptyValue: config.emptyValue,
+        label: config.label,
+        maxBytes: config.maxResponseBytes,
+        signal: controller.signal,
+      });
+      return { response, body };
+    } catch (bodyError) {
+      // A non-2xx response whose error body is oversized would otherwise surface as a
+      // generic body-limit message, hiding the HTTP status the caller maps to a
+      // specific error. We don't need the giant error body — hand back the status with
+      // an empty body so the caller's response.ok path produces a status-aware error.
+      if (bodyError instanceof ResponseBodyLimitError && !response.ok) {
+        return { response, body: config.emptyValue };
+      }
+      throw bodyError;
+    }
   } catch (error) {
     if (isAbortError(error)) throw config.onTimeout(config.timeoutMs);
     if (error instanceof ResponseBodyLimitError) throw config.onBodyLimit(error.message);
@@ -98,6 +108,4 @@ export async function fetchJsonWithLimits(config: JsonRequestConfig): Promise<{ 
   } finally {
     clearTimeout(timer);
   }
-
-  return { response, body };
 }

@@ -23,9 +23,10 @@ import {
 import {
   SULVO_AD_UNIT_TYPES,
   SulvoApiError,
-  authenticateAndCreateAdUnit,
-  authenticateAndCreateAutoStickyUnits,
-  authenticateAndCreateInterstitialUnits,
+  createSulvoAdUnit,
+  createSulvoAutoStickyUnits,
+  createSulvoInterstitialUnits,
+  deleteSulvoAdUnit,
   formatSulvoAdUnitResult,
   isAccountNotApprovedError,
 } from "./account/adUnits.js";
@@ -34,9 +35,10 @@ import {
   SULVO_READ_REPORT_TYPES,
   SULVO_REPORT_DIMENSIONS,
   SULVO_REPORT_FREQUENCIES,
-  authenticateAndDeleteAdvancedReport,
-  authenticateAndListAdvancedReports,
-  authenticateAndSaveAdvancedReport,
+  deleteAdvancedReport,
+  listAdvancedReports,
+  resolveSulvoApiKey,
+  saveAdvancedReport,
   formatSulvoReport,
   getSulvoReadReport,
 } from "./account/reports.js";
@@ -49,7 +51,6 @@ import type {
   SulvoAdUnitSize,
   SulvoAdUnitType,
   SulvoClientOptions,
-  SulvoCredentials,
 } from "./account/adUnits.js";
 import type {
   SaveAdvancedReportInput,
@@ -143,7 +144,7 @@ type CliCommand =
     }
   | {
       kind: "ad-unit-create";
-      credentials: SulvoCredentials;
+      apiKey: string;
       clientOptions: SulvoClientOptions;
       input: CreateSulvoAdUnitInput;
       format: "markdown" | "json";
@@ -151,9 +152,17 @@ type CliCommand =
     }
   | {
       kind: "ad-unit-interstitial" | "ad-unit-auto-sticky";
-      credentials: SulvoCredentials;
+      apiKey: string;
       clientOptions: SulvoClientOptions;
       input: CreateSulvoBatchUnitsInput;
+      format: "markdown" | "json";
+      outputPath?: string;
+    }
+  | {
+      kind: "ad-unit-delete";
+      apiKey: string;
+      clientOptions: SulvoClientOptions;
+      adId: string;
       format: "markdown" | "json";
       outputPath?: string;
     }
@@ -168,14 +177,14 @@ type CliCommand =
     }
   | {
       kind: "report-advanced-list";
-      credentials: SulvoCredentials;
+      apiKey: string;
       clientOptions: SulvoClientOptions;
       format: "markdown" | "json" | "csv";
       outputPath?: string;
     }
   | {
       kind: "report-advanced-create";
-      credentials: SulvoCredentials;
+      apiKey: string;
       clientOptions: SulvoClientOptions;
       input: SaveAdvancedReportInput;
       format: "markdown" | "json" | "csv";
@@ -183,7 +192,7 @@ type CliCommand =
     }
   | {
       kind: "report-advanced-delete";
-      credentials: SulvoCredentials;
+      apiKey: string;
       clientOptions: SulvoClientOptions;
       reportId: string;
       format: "markdown" | "json" | "csv";
@@ -284,13 +293,20 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     }
     if (isAdUnitCliCommand(command)) {
       try {
+        if (command.kind === "ad-unit-delete") {
+          await deleteSulvoAdUnit(command.adId, command.apiKey, command.clientOptions);
+          await writeOutput(`Deleted ad unit ${command.adId}.`, command.outputPath);
+          return CLI_EXIT.success;
+        }
         const result = await runAdUnitCliCommand(command);
         await writeOutput(formatSulvoAdUnitResult(result, command.format), command.outputPath);
         return CLI_EXIT.success;
       } catch (error) {
         if (error instanceof SulvoApiError) {
           await writeToStderr(`Error: ${error.message}\n`);
-          // Approval gate -> partial (account not yet upgraded); other auth/API errors -> failed.
+          // Client-side usage problems (missing key, invalid input) -> usage (64);
+          // approval gate -> partial; other auth/API errors -> failed.
+          if (error.code === "usage") return CLI_EXIT.usage;
           return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
         }
         throw error;
@@ -303,6 +319,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } catch (error) {
         if (error instanceof SulvoApiError) {
           await writeToStderr(`Error: ${error.message}\n`);
+          // Missing key / invalid pre-network input -> usage (64), not a fetch failure (3).
+          if (error.code === "usage") return CLI_EXIT.usage;
           return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
         }
         throw error;
@@ -939,15 +957,14 @@ function signupExitCode(status: SulvoSignupResult["status"]): number {
 }
 
 interface AdUnitParseState {
-  email: string;
-  password?: string;
+  apiKey?: string;
   clientOptions: SulvoClientOptions;
   format: "markdown" | "json";
   outputPath?: string;
 }
 
 function createAdUnitParseState(): AdUnitParseState {
-  return { email: "", clientOptions: {}, format: "markdown" };
+  return { clientOptions: {}, format: "markdown" };
 }
 
 function parseAdUnitCommand(args: string[]): CliCommand {
@@ -963,6 +980,8 @@ function parseAdUnitCommand(args: string[]): CliCommand {
     case "auto-sticky":
     case "auto-sticky-units":
       return parseAdUnitBatchCommand("ad-unit-auto-sticky", rest);
+    case "delete":
+      return parseAdUnitDeleteCommand(rest);
     default:
       throw new CliUsageError(`Unknown ad-unit command: ${step}`);
   }
@@ -1006,7 +1025,7 @@ function parseAdUnitCreateCommand(args: string[]): CliCommand {
         size.responsive = readValue(args, ++index, arg);
         break;
       case "--placement":
-        placement = parseNonNegativeNumber(readValue(args, ++index, arg), arg);
+        placement = parseUnitInterval(readValue(args, ++index, arg), arg);
         break;
       case "--custom":
         custom = readValue(args, ++index, arg);
@@ -1023,7 +1042,7 @@ function parseAdUnitCreateCommand(args: string[]): CliCommand {
     throw new CliUsageError(positionals.length === 0 ? "ad-unit create requires a publisher domain." : "Only one publisher domain is supported.");
   }
   if (!type) throw new CliUsageError("ad-unit create requires --type.");
-  const credentials = finalizeAdUnitCredentials(state);
+  const apiKey = finalizeAdUnitApiKey(state);
 
   const input: CreateSulvoAdUnitInput = { domain: positionals[0]!, type };
   if (size.width !== undefined || size.height !== undefined || size.responsive !== undefined) input.size = size;
@@ -1031,7 +1050,7 @@ function parseAdUnitCreateCommand(args: string[]): CliCommand {
   if (custom !== undefined) input.custom = custom;
   if (focusedAd) input.focusedAd = true;
 
-  return { kind: "ad-unit-create", credentials, clientOptions: state.clientOptions, input, format: state.format, outputPath: state.outputPath };
+  return { kind: "ad-unit-create", apiKey, clientOptions: state.clientOptions, input, format: state.format, outputPath: state.outputPath };
 }
 
 function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-sticky", args: string[]): CliCommand {
@@ -1067,13 +1086,64 @@ function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-st
     throw new CliUsageError(positionals.length === 0 ? "ad-unit requires a publisher domain." : "Only one publisher domain is supported.");
   }
   if (adTypes.length === 0) throw new CliUsageError("Specify at least one --ad-type.");
-  const credentials = finalizeAdUnitCredentials(state);
+  const apiKey = finalizeAdUnitApiKey(state);
 
   return {
     kind,
-    credentials,
+    apiKey,
     clientOptions: state.clientOptions,
     input: { domain: positionals[0]!, adTypes },
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+// Resolve an id that may be supplied as a single positional OR a flag. Rejects an
+// over-specified pair (positional + differing flag) and the multi-positional case
+// consistently, so the ad-unit and advanced-report delete commands behave identically.
+function resolveIdOrFlag(positionals: string[], flagValue: string | undefined, label: string, flagName: string): string {
+  if (positionals.length > 1) throw new CliUsageError(`Only one ${label} is supported.`);
+  const positional = positionals[0];
+  if (positional !== undefined && flagValue !== undefined && positional !== flagValue) {
+    throw new CliUsageError(`Conflicting ${label}: "${positional}" (positional) vs "${flagValue}" (${flagName}).`);
+  }
+  const id = flagValue ?? positional;
+  if (id === undefined) throw new CliUsageError(`Missing ${label} (pass it positionally or with ${flagName}).`);
+  return id;
+}
+
+function parseAdUnitDeleteCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createAdUnitParseState();
+  const positionals: string[] = [];
+  let adIdFlag: string | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseAdUnitSharedOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === "--ad-id") {
+      adIdFlag = readValue(args, ++index, arg);
+      continue;
+    }
+    throw new CliUsageError(`Unknown option: ${arg}`);
+  }
+
+  const adId = resolveIdOrFlag(positionals, adIdFlag, "ad unit id", "--ad-id");
+  const apiKey = finalizeAdUnitApiKey(state);
+
+  return {
+    kind: "ad-unit-delete",
+    apiKey,
+    clientOptions: state.clientOptions,
+    adId,
     format: state.format,
     outputPath: state.outputPath,
   };
@@ -1082,17 +1152,15 @@ function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-st
 function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitParseState): number | undefined {
   const arg = args[index]!;
   switch (arg) {
-    case "--email":
-      state.email = readValue(args, index + 1, arg);
+    case "--api-key":
+      warnApiKeyArgUsage();
+      state.apiKey = readValue(args, index + 1, arg);
       return index + 1;
-    case "--password":
-      state.password = readValue(args, index + 1, arg);
-      return index + 1;
-    case "--password-env": {
+    case "--api-key-env": {
       const envName = readValue(args, index + 1, arg);
       const envValue = process.env[envName];
       if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
-      state.password = envValue;
+      state.apiKey = envValue;
       return index + 1;
     }
     case "--api-url":
@@ -1115,12 +1183,22 @@ function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitPar
   }
 }
 
-function finalizeAdUnitCredentials(state: AdUnitParseState): SulvoCredentials {
-  if (!state.email) throw new CliUsageError("ad-unit commands require --email.");
-  if (!state.password) {
-    throw new CliUsageError("ad-unit commands require --password-env ENV (preferred) or --password.");
+function finalizeAdUnitApiKey(state: AdUnitParseState): string {
+  return finalizeWriteApiKey(state.apiKey, "ad-unit");
+}
+
+// Resolve the write-scoped API key for a write command: an explicit --api-key /
+// --api-key-env wins, otherwise SULVO_API_KEY from the environment. The key must
+// carry the relevant write scope (inventory:write / reports:write); the backend
+// enforces scope + ownership.
+function finalizeWriteApiKey(apiKey: string | undefined, commandLabel: string): string {
+  const key = resolveSulvoApiKey(apiKey);
+  if (!key) {
+    throw new CliUsageError(
+      `${commandLabel} commands require a write-scoped API key: pass --api-key-env ENV (preferred) or --api-key, or set SULVO_API_KEY.`,
+    );
   }
-  return { email: state.email, password: state.password };
+  return key;
 }
 
 function parseAdUnitType(value: string): SulvoAdUnitType {
@@ -1135,15 +1213,15 @@ function isAdUnitCliCommand(command: CliCommand): command is Extract<CliCommand,
 }
 
 function runAdUnitCliCommand(
-  command: Extract<CliCommand, { kind: `ad-unit-${string}` }>,
+  command: Extract<CliCommand, { kind: "ad-unit-create" | "ad-unit-interstitial" | "ad-unit-auto-sticky" }>,
 ): Promise<SulvoAdUnitResult | SulvoAdUnitResult[]> {
   switch (command.kind) {
     case "ad-unit-create":
-      return authenticateAndCreateAdUnit(command.credentials, command.input, command.clientOptions);
+      return createSulvoAdUnit(command.input, command.apiKey, command.clientOptions);
     case "ad-unit-interstitial":
-      return authenticateAndCreateInterstitialUnits(command.credentials, command.input, command.clientOptions);
+      return createSulvoInterstitialUnits(command.input, command.apiKey, command.clientOptions);
     case "ad-unit-auto-sticky":
-      return authenticateAndCreateAutoStickyUnits(command.credentials, command.input, command.clientOptions);
+      return createSulvoAutoStickyUnits(command.input, command.apiKey, command.clientOptions);
   }
 }
 
@@ -1161,15 +1239,14 @@ const READ_REPORT_ALIASES: Record<string, SulvoReadReportType> = {
 };
 
 interface ReportCredState {
-  email: string;
-  password?: string;
+  apiKey?: string;
   clientOptions: SulvoClientOptions;
   format: "markdown" | "json" | "csv";
   outputPath?: string;
 }
 
 function createReportCredState(): ReportCredState {
-  return { email: "", clientOptions: {}, format: "markdown" };
+  return { clientOptions: {}, format: "markdown" };
 }
 
 function parseReportCommand(args: string[]): CliCommand {
@@ -1221,6 +1298,7 @@ function parseReportReadCommand(reportType: SulvoReadReportType, args: string[])
         directBidder = readValue(args, ++index, arg);
         break;
       case "--api-key":
+        warnApiKeyArgUsage();
         readOptions.apiKey = readValue(args, ++index, arg);
         break;
       case "--api-key-env": {
@@ -1256,6 +1334,13 @@ function parseReportReadCommand(reportType: SulvoReadReportType, args: string[])
   if (domains.length) query.domains = domains;
 
   if (reportType === "direct-bidder-analysis") {
+    // The bidder comes from --direct-bidder OR a single positional, never both and
+    // never with extras — match the strictness the other report types already apply
+    // so a fat-fingered second bidder is rejected instead of silently dropped.
+    const allowedPositionals = directBidder ? 0 : 1;
+    if (positionals.length > allowedPositionals) {
+      throw new CliUsageError(`Unexpected argument: ${positionals[allowedPositionals]}`);
+    }
     directBidder = directBidder ?? positionals[0];
     if (!directBidder) throw new CliUsageError("report direct-bidder requires a bidder name (positional or --direct-bidder).");
   } else if (positionals.length > 0) {
@@ -1291,7 +1376,7 @@ function parseAdvancedListCommand(args: string[]): CliCommand {
   }
   return {
     kind: "report-advanced-list",
-    credentials: finalizeReportCredentials(state),
+    apiKey: finalizeReportApiKey(state),
     clientOptions: state.clientOptions,
     format: state.format,
     outputPath: state.outputPath,
@@ -1371,7 +1456,7 @@ function parseAdvancedCreateCommand(args: string[]): CliCommand {
   if (!input.reportType) throw new CliUsageError("report advanced create requires --report-type (adUnit, dimensions, or customData).");
   if (!input.toAddress) throw new CliUsageError("report advanced create requires --to-address (delivery email).");
   if (!immediateSet) throw new CliUsageError("report advanced create requires --immediate or --schedule.");
-  const credentials = finalizeReportCredentials(state);
+  const apiKey = finalizeReportApiKey(state);
 
   if (adRoots.length) input.adRoots = adRoots;
   if (domains.length) input.domains = domains;
@@ -1380,7 +1465,7 @@ function parseAdvancedCreateCommand(args: string[]): CliCommand {
 
   return {
     kind: "report-advanced-create",
-    credentials,
+    apiKey,
     clientOptions: state.clientOptions,
     input: input as SaveAdvancedReportInput,
     format: state.format,
@@ -1392,7 +1477,7 @@ function parseAdvancedDeleteCommand(args: string[]): CliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
   const state = createReportCredState();
   const positionals: string[] = [];
-  let reportId: string | undefined;
+  let reportIdFlag: string | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -1405,15 +1490,14 @@ function parseAdvancedDeleteCommand(args: string[]): CliCommand {
       positionals.push(arg);
       continue;
     }
-    if (arg === "--report-id") reportId = readValue(args, ++index, arg);
+    if (arg === "--report-id") reportIdFlag = readValue(args, ++index, arg);
     else throw new CliUsageError(`Unknown option: ${arg}`);
   }
 
-  reportId = reportId ?? positionals[0];
-  if (!reportId) throw new CliUsageError("report advanced delete requires a report id (positional or --report-id).");
+  const reportId = resolveIdOrFlag(positionals, reportIdFlag, "report id", "--report-id");
   return {
     kind: "report-advanced-delete",
-    credentials: finalizeReportCredentials(state),
+    apiKey: finalizeReportApiKey(state),
     clientOptions: state.clientOptions,
     reportId,
     format: state.format,
@@ -1424,17 +1508,15 @@ function parseAdvancedDeleteCommand(args: string[]): CliCommand {
 function parseReportCredOption(args: string[], index: number, state: ReportCredState): number | undefined {
   const arg = args[index]!;
   switch (arg) {
-    case "--email":
-      state.email = readValue(args, index + 1, arg);
+    case "--api-key":
+      warnApiKeyArgUsage();
+      state.apiKey = readValue(args, index + 1, arg);
       return index + 1;
-    case "--password":
-      state.password = readValue(args, index + 1, arg);
-      return index + 1;
-    case "--password-env": {
+    case "--api-key-env": {
       const envName = readValue(args, index + 1, arg);
       const envValue = process.env[envName];
       if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
-      state.password = envValue;
+      state.apiKey = envValue;
       return index + 1;
     }
     case "--api-url":
@@ -1460,10 +1542,8 @@ function parseReportCredOption(args: string[], index: number, state: ReportCredS
   }
 }
 
-function finalizeReportCredentials(state: ReportCredState): SulvoCredentials {
-  if (!state.email) throw new CliUsageError("report advanced commands require --email.");
-  if (!state.password) throw new CliUsageError("report advanced commands require --password-env ENV (preferred) or --password.");
-  return { email: state.email, password: state.password };
+function finalizeReportApiKey(state: ReportCredState): string {
+  return finalizeWriteApiKey(state.apiKey, "report advanced");
 }
 
 function parseAdvancedReportType(value: string): SulvoAdvancedReportType {
@@ -1499,17 +1579,17 @@ async function runReportCliCommand(command: Extract<CliCommand, { kind: `report-
       return;
     }
     case "report-advanced-list": {
-      const reports = await authenticateAndListAdvancedReports(command.credentials, command.clientOptions);
+      const reports = await listAdvancedReports(command.apiKey, command.clientOptions);
       await writeOutput(formatSulvoReport("Sulvo Advanced Reports", reports, command.format), command.outputPath);
       return;
     }
     case "report-advanced-create": {
-      const saved = await authenticateAndSaveAdvancedReport(command.credentials, command.input, command.clientOptions);
+      const saved = await saveAdvancedReport(command.input, command.apiKey, command.clientOptions);
       await writeOutput(formatSulvoReport("Sulvo Advanced Report Saved", saved, command.format), command.outputPath);
       return;
     }
     case "report-advanced-delete": {
-      await authenticateAndDeleteAdvancedReport(command.credentials, command.reportId, command.clientOptions);
+      await deleteAdvancedReport(command.reportId, command.apiKey, command.clientOptions);
       await writeOutput(`Deleted advanced report ${command.reportId}.`, command.outputPath);
       return;
     }
@@ -1675,6 +1755,14 @@ function parsePercentage(value: string, flag: string): number {
   return parsed;
 }
 
+// 0–1 weight. Matches the backend's create-ad schema (Joi.number().min(0).max(1))
+// and the MCP placement bound, so the CLI no longer forwards out-of-range values.
+function parseUnitInterval(value: string, flag: string): number {
+  const parsed = parseNonNegativeNumber(value, flag);
+  if (parsed > 1) throw new CliUsageError(`${flag} must be between 0 and 1.`);
+  return parsed;
+}
+
 function parseCliBoolean(value: string, flag: string): boolean {
   const normalized = value.toLowerCase();
   if (["true", "yes", "1"].includes(normalized)) return true;
@@ -1702,6 +1790,18 @@ async function writeToStderr(value: string): Promise<void> {
   process.stderr.write(value);
 }
 
+// A key passed as --api-key <value> is visible in the process table (ps,
+// /proc/<pid>/cmdline, Task Manager) and persists in shell history. Warn once and
+// steer the user to --api-key-env, which never puts the secret on the command line.
+let warnedApiKeyArgUsage = false;
+function warnApiKeyArgUsage(): void {
+  if (warnedApiKeyArgUsage) return;
+  warnedApiKeyArgUsage = true;
+  process.stderr.write(
+    "warning: --api-key exposes the key in the process table and shell history; prefer --api-key-env ENV (or SULVO_API_KEY).\n",
+  );
+}
+
 export function usageText(): string {
   return [
     "Publisher Revenue Audit CLI",
@@ -1717,7 +1817,7 @@ export function usageText(): string {
     "  publisher-revenue-audit signup verify-ads-txt --user-id value",
     "  publisher-revenue-audit signup status --user-id value",
     "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
-    "  publisher-revenue-audit ad-unit create <domain> --type display --width 300 --height 250 --email value --password-env ENV",
+    "  publisher-revenue-audit ad-unit create <domain> --type display --width 300 --height 250 --api-key-env SULVO_API_KEY",
     "  publisher-revenue-audit checklist [--out path]",
     "  publisher-revenue-audit benchmarks [--vertical other] [--json]",
     "",
@@ -1751,8 +1851,9 @@ export function usageText(): string {
     "  ad-unit create <domain> --type <type> [--width N --height N | --responsive responsive_all] [--placement N] [--custom name] [--focused-ad]",
     "  ad-unit interstitial <domain> --ad-type interstitial_desktop --ad-type interstitial_mobile",
     "  ad-unit auto-sticky <domain> --ad-type sticky_display --ad-type sticky_mobile",
-    "  --email value          Sulvo dashboard account email (required)",
-    "  --password-env ENV     Read the account password from this env var (preferred over --password)",
+    "  ad-unit delete <adId>",
+    "  --api-key-env ENV      Read a write-scoped API key (inventory:write) from this env var (preferred over --api-key)",
+    "  --api-key value        Write-scoped API key (or set SULVO_API_KEY); owners mint it in the Sulvo dashboard",
     "  --api-url url          Sulvo API base URL (or SULVO_API_URL; defaults to production)",
     "  --api-timeout-ms value Request timeout from 1000 to 120000",
     `  types: ${SULVO_AD_UNIT_TYPES.join(", ")}`,
@@ -1761,11 +1862,11 @@ export function usageText(): string {
     "  report <type> [--start YYYY-MM-DD --end YYYY-MM-DD] [--domain d]... [--ad-root r]... [--ad-provider p] [--json|--csv]",
     `  read report types: ${SULVO_READ_REPORT_TYPES.join(", ")}`,
     "  report direct-bidder <bidder> --start ... --end ...",
-    "  reads use the read-only API key: --api-key-env ENV (or SULVO_API_KEY), self-service from the Sulvo dashboard",
-    "  report advanced list --email value --password-env ENV",
-    "  report advanced create --report-type adUnit|dimensions|customData --to-address you@example.com (--immediate | --schedule --frequency daily) [--start --end] [--domain d]... [--ad-root r]... [--dimension country|device|os]... [--utm name]... [--name title] [--timezone tz] --email value --password-env ENV",
-    "  report advanced delete <reportId> --email value --password-env ENV",
-    "  (advanced reports are emailed/scheduled and use the password session, not the API key)",
+    "  all report access uses one API key: --api-key-env ENV (or SULVO_API_KEY), self-service from the Sulvo dashboard",
+    "  report advanced list --api-key-env SULVO_API_KEY",
+    "  report advanced create --report-type adUnit|dimensions|customData --to-address you@example.com (--immediate | --schedule --frequency daily) [--start --end] [--domain d]... [--ad-root r]... [--dimension country|device|os]... [--utm name]... [--name title] [--timezone tz] --api-key-env SULVO_API_KEY",
+    "  report advanced delete <reportId> --api-key-env SULVO_API_KEY",
+    "  (advanced-report writes need a key with reports:write; the list/read need reports:read)",
     "",
     "Audit options:",
     "  --vertical news|sports|entertainment|technology|education|gaming|other",

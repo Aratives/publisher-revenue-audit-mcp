@@ -5,6 +5,20 @@ import { CliUsageError, exitCodeForReport, parseCliArgs, renderCommandOutput } f
 import { PACKAGE_VERSION } from "./version.js";
 import type { RevenueAuditReport } from "./audit/types.js";
 
+test("parseCliArgs accepts one direct-bidder name but rejects extra positionals", () => {
+  // The read path resolves the API key at runtime, so parse needs no key flag here.
+  const command = parseCliArgs(["report", "direct-bidder", "openx"]);
+  assert.equal(command.kind, "report-read");
+
+  // A second bidder name must be rejected, not silently dropped.
+  assert.throws(() => parseCliArgs(["report", "direct-bidder", "openx", "rubicon"]), CliUsageError);
+  // Positional + explicit flag is also an over-specification.
+  assert.throws(
+    () => parseCliArgs(["report", "direct-bidder", "openx", "--direct-bidder", "rubicon"]),
+    CliUsageError,
+  );
+});
+
 test("parseCliArgs treats a bare domain as an audit command", () => {
   const command = parseCliArgs([
     "example.com",
@@ -102,8 +116,8 @@ test("parseCliArgs supports unauthenticated Sulvo account applications", () => {
 });
 
 test("parseCliArgs parses an authenticated ad-unit create command", () => {
-  const original = process.env.SULVO_TEST_PW;
-  process.env.SULVO_TEST_PW = "dash-secret";
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "write-key-1";
   try {
     const command = parseCliArgs([
       "ad-unit",
@@ -119,10 +133,8 @@ test("parseCliArgs parses an authenticated ad-unit create command", () => {
       "1",
       "--custom",
       "leaderboard",
-      "--email",
-      "pub@example.com",
-      "--password-env",
-      "SULVO_TEST_PW",
+      "--api-key-env",
+      "SULVO_TEST_KEY",
       "--api-url",
       "https://surge.sulvo.test/api",
       "--json",
@@ -134,46 +146,87 @@ test("parseCliArgs parses an authenticated ad-unit create command", () => {
     assert.deepEqual(command.input.size, { width: 300, height: 250 });
     assert.equal(command.input.placement, 1);
     assert.equal(command.input.custom, "leaderboard");
-    assert.deepEqual(command.credentials, { email: "pub@example.com", password: "dash-secret" });
+    assert.equal(command.apiKey, "write-key-1");
     assert.equal(command.clientOptions.apiUrl, "https://surge.sulvo.test/api");
     assert.equal(command.format, "json");
   } finally {
-    if (original === undefined) delete process.env.SULVO_TEST_PW;
-    else process.env.SULVO_TEST_PW = original;
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
+  }
+});
+
+test("parseCliArgs bounds ad-unit placement to 0-1 (matches the backend schema)", () => {
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "write-key-1";
+  try {
+    const base = ["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250", "--api-key-env", "SULVO_TEST_KEY"];
+    const ok = parseCliArgs([...base, "--placement", "0.5"]);
+    assert.equal(ok.kind, "ad-unit-create");
+    if (ok.kind === "ad-unit-create") assert.equal(ok.input.placement, 0.5);
+    assert.throws(() => parseCliArgs([...base, "--placement", "5"]), CliUsageError);
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
+  }
+});
+
+test("parseCliArgs delete commands reject a conflicting positional + id flag, accept a matching pair", () => {
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "write-key-1";
+  try {
+    // The conflict is detected before the key check, so no key is needed to trigger it.
+    assert.throws(() => parseCliArgs(["ad-unit", "delete", "A", "--ad-id", "B"]), CliUsageError);
+    assert.throws(() => parseCliArgs(["report", "advanced", "delete", "A", "--report-id", "B"]), CliUsageError);
+    // A matching positional + flag is accepted (both delete commands behave the same).
+    const adDelete = parseCliArgs(["ad-unit", "delete", "A", "--ad-id", "A", "--api-key-env", "SULVO_TEST_KEY"]);
+    assert.equal(adDelete.kind, "ad-unit-delete");
+    if (adDelete.kind === "ad-unit-delete") assert.equal(adDelete.adId, "A");
+    const reportDelete = parseCliArgs(["report", "advanced", "delete", "A", "--report-id", "A", "--api-key-env", "SULVO_TEST_KEY"]);
+    assert.equal(reportDelete.kind, "report-advanced-delete");
+    if (reportDelete.kind === "report-advanced-delete") assert.equal(reportDelete.reportId, "A");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
   }
 });
 
 test("parseCliArgs parses ad-unit batch commands and validates input", () => {
-  const command = parseCliArgs([
-    "ad-unit",
-    "interstitial",
-    "example.com",
-    "--ad-type",
-    "interstitial_desktop",
-    "--ad-type",
-    "interstitial_mobile",
-    "--email",
-    "pub@example.com",
-    "--password",
-    "dash-secret",
-  ]);
-  assert.equal(command.kind, "ad-unit-interstitial");
-  if (command.kind !== "ad-unit-interstitial") return;
-  assert.deepEqual(command.input, { domain: "example.com", adTypes: ["interstitial_desktop", "interstitial_mobile"] });
+  const originalKey = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    const command = parseCliArgs([
+      "ad-unit",
+      "interstitial",
+      "example.com",
+      "--ad-type",
+      "interstitial_desktop",
+      "--ad-type",
+      "interstitial_mobile",
+      "--api-key",
+      "write-key-1",
+    ]);
+    assert.equal(command.kind, "ad-unit-interstitial");
+    if (command.kind !== "ad-unit-interstitial") return;
+    assert.deepEqual(command.input, { domain: "example.com", adTypes: ["interstitial_desktop", "interstitial_mobile"] });
+    assert.equal(command.apiKey, "write-key-1");
 
-  // Missing credentials, missing type, and bad type are usage errors.
-  assert.throws(
-    () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250"]),
-    CliUsageError,
-  );
-  assert.throws(
-    () => parseCliArgs(["ad-unit", "create", "example.com", "--email", "pub@example.com", "--password", "x"]),
-    CliUsageError,
-  );
-  assert.throws(
-    () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "bogus", "--email", "pub@example.com", "--password", "x"]),
-    CliUsageError,
-  );
+    // Missing API key, missing type, and bad type are usage errors.
+    assert.throws(
+      () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250"]),
+      CliUsageError,
+    );
+    assert.throws(
+      () => parseCliArgs(["ad-unit", "create", "example.com", "--api-key", "k"]),
+      CliUsageError,
+    );
+    assert.throws(
+      () => parseCliArgs(["ad-unit", "create", "example.com", "--type", "bogus", "--api-key", "k"]),
+      CliUsageError,
+    );
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+  }
 });
 
 test("parseCliArgs parses a report read command (API-key path)", () => {
@@ -217,40 +270,45 @@ test("parseCliArgs parses report direct-bidder and rejects unknown report types"
 });
 
 test("parseCliArgs parses report advanced create and validates required flags", () => {
-  const command = parseCliArgs([
-    "report",
-    "advanced",
-    "create",
-    "--report-type",
-    "dimensions",
-    "--to-address",
-    "me@example.com",
-    "--immediate",
-    "--domain",
-    "example.com",
-    "--dimension",
-    "country",
-    "--email",
-    "pub@example.com",
-    "--password",
-    "secret1",
-  ]);
-  assert.equal(command.kind, "report-advanced-create");
-  if (command.kind !== "report-advanced-create") return;
-  assert.equal(command.input.reportType, "dimensions");
-  assert.equal(command.input.immediateRun, true);
-  assert.deepEqual(command.input.dimensions, ["country"]);
-  assert.deepEqual(command.credentials, { email: "pub@example.com", password: "secret1" });
+  const originalKey = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    const command = parseCliArgs([
+      "report",
+      "advanced",
+      "create",
+      "--report-type",
+      "dimensions",
+      "--to-address",
+      "me@example.com",
+      "--immediate",
+      "--domain",
+      "example.com",
+      "--dimension",
+      "country",
+      "--api-key",
+      "write-key-1",
+    ]);
+    assert.equal(command.kind, "report-advanced-create");
+    if (command.kind !== "report-advanced-create") return;
+    assert.equal(command.input.reportType, "dimensions");
+    assert.equal(command.input.immediateRun, true);
+    assert.deepEqual(command.input.dimensions, ["country"]);
+    assert.equal(command.apiKey, "write-key-1");
 
-  // Missing --report-type / --immediate|--schedule / credentials are usage errors.
-  assert.throws(
-    () => parseCliArgs(["report", "advanced", "create", "--to-address", "me@example.com", "--immediate", "--domain", "x.com", "--email", "p@x.com", "--password", "s"]),
-    CliUsageError,
-  );
-  assert.throws(
-    () => parseCliArgs(["report", "advanced", "create", "--report-type", "adUnit", "--to-address", "me@example.com", "--immediate", "--domain", "x.com"]),
-    CliUsageError,
-  );
+    // Missing --report-type / --immediate|--schedule / API key are usage errors.
+    assert.throws(
+      () => parseCliArgs(["report", "advanced", "create", "--to-address", "me@example.com", "--immediate", "--domain", "x.com", "--api-key", "k"]),
+      CliUsageError,
+    );
+    assert.throws(
+      () => parseCliArgs(["report", "advanced", "create", "--report-type", "adUnit", "--to-address", "me@example.com", "--immediate", "--domain", "x.com"]),
+      CliUsageError,
+    );
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+  }
 });
 
 test("parseCliArgs supports normal Sulvo signup start", () => {

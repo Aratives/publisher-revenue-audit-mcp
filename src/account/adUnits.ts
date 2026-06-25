@@ -5,23 +5,21 @@ import {
   extractData,
   extractDataArray,
   formatApiError,
-  loginToSulvo,
   normalizeDomain,
   removeUndefined,
   resolveSulvoApiBaseUrl,
   sulvoRequest,
   type SulvoClientOptions,
-  type SulvoCredentials,
-  type SulvoSession,
 } from "./sulvoSession.js";
 
-// Re-export the shared session primitives that CLI/MCP consumers import from here.
+// Re-export the shared primitives that CLI/MCP consumers import from here.
 export {
   SulvoApiError,
   isAccountNotApprovedError,
-  resolveSulvoCredentialsFromEnv,
+  resolveSulvoApiKey,
+  resolveSulvoApiKeyFromEnv,
 } from "./sulvoSession.js";
-export type { SulvoClientOptions, SulvoCredentials, SulvoSession } from "./sulvoSession.js";
+export type { SulvoClientOptions } from "./sulvoSession.js";
 
 export type SulvoAdUnitType =
   | "display"
@@ -84,7 +82,7 @@ export interface SulvoAdUnitResult {
 
 export async function createSulvoAdUnit(
   input: CreateSulvoAdUnitInput,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<SulvoAdUnitResult> {
   const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
@@ -97,10 +95,10 @@ export async function createSulvoAdUnit(
     focusedAd: input.focusedAd,
   });
 
-  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "inventory/unit"), {
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "v2/inventory/unit"), {
     method: "PUT",
     body: requestBody,
-    cookies: session.cookies,
+    apiKey,
     options,
   });
 
@@ -110,46 +108,34 @@ export async function createSulvoAdUnit(
 
 export async function createSulvoInterstitialUnits(
   input: CreateSulvoBatchUnitsInput,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<SulvoAdUnitResult[]> {
-  return createBatchUnits("inventory/interstitial-units", input, session, options);
+  return createBatchUnits("v2/inventory/interstitial-units", input, apiKey, options);
 }
 
 export async function createSulvoAutoStickyUnits(
   input: CreateSulvoBatchUnitsInput,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<SulvoAdUnitResult[]> {
-  return createBatchUnits("inventory/auto-sticky-units", input, session, options);
+  return createBatchUnits("v2/inventory/auto-sticky-units", input, apiKey, options);
 }
 
-/** Convenience one-shot: authenticate, then create a single ad unit. */
-export async function authenticateAndCreateAdUnit(
-  credentials: SulvoCredentials,
-  input: CreateSulvoAdUnitInput,
+/** Delete a Sulvo ad unit by id (DELETE /api/v2/inventory/unit/:adId, requires inventory:write). */
+export async function deleteSulvoAdUnit(
+  adId: string,
+  apiKey: string,
   options: SulvoClientOptions = {},
-): Promise<SulvoAdUnitResult> {
-  const session = await loginToSulvo(credentials, options);
-  return createSulvoAdUnit(input, session, options);
-}
-
-export async function authenticateAndCreateInterstitialUnits(
-  credentials: SulvoCredentials,
-  input: CreateSulvoBatchUnitsInput,
-  options: SulvoClientOptions = {},
-): Promise<SulvoAdUnitResult[]> {
-  const session = await loginToSulvo(credentials, options);
-  return createSulvoInterstitialUnits(input, session, options);
-}
-
-export async function authenticateAndCreateAutoStickyUnits(
-  credentials: SulvoCredentials,
-  input: CreateSulvoBatchUnitsInput,
-  options: SulvoClientOptions = {},
-): Promise<SulvoAdUnitResult[]> {
-  const session = await loginToSulvo(credentials, options);
-  return createSulvoAutoStickyUnits(input, session, options);
+): Promise<void> {
+  const id = (adId ?? "").trim();
+  if (!id) throw new SulvoApiError("An ad unit id is required to delete an ad unit.");
+  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
+  const { response, body } = await sulvoRequest(
+    buildEndpoint(baseUrl, `v2/inventory/unit/${encodeURIComponent(id)}`),
+    { method: "DELETE", apiKey, options },
+  );
+  if (!response.ok) throw adUnitError(body, response.status);
 }
 
 export function formatSulvoAdUnitResult(
@@ -179,7 +165,7 @@ export function formatSulvoAdUnitResult(
 async function createBatchUnits(
   path: string,
   input: CreateSulvoBatchUnitsInput,
-  session: SulvoSession,
+  apiKey: string,
   options: SulvoClientOptions,
 ): Promise<SulvoAdUnitResult[]> {
   if (!Array.isArray(input.adTypes) || input.adTypes.length === 0) {
@@ -189,7 +175,7 @@ async function createBatchUnits(
   const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, path), {
     method: "PUT",
     body: { domain: normalizeDomain(input.domain), adTypes: input.adTypes.map(normalizeType) },
-    cookies: session.cookies,
+    apiKey,
     options,
   });
   if (!response.ok) throw adUnitError(body, response.status);
@@ -197,7 +183,12 @@ async function createBatchUnits(
 }
 
 function adUnitError(body: unknown, status: number): SulvoApiError {
-  if (status === 401) return new SulvoApiError("Sulvo session is unauthenticated or expired. Log in again.", status);
+  if (status === 401 || status === 403) {
+    return new SulvoApiError(
+      "Sulvo API key is invalid, expired, or missing the inventory:write scope. Generate a write-scoped key in the Sulvo dashboard (Account Settings -> API key; owners only).",
+      status,
+    );
+  }
   return new SulvoApiError(formatApiError(body, status), status);
 }
 

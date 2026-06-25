@@ -307,17 +307,15 @@ test("MCP document uploads reject traversal, absolute paths, and disallowed exte
   }
 });
 
-test("create_sulvo_ad_unit uses env credentials and the injected client", async () => {
-  const originalEmail = process.env.SULVO_EMAIL;
-  const originalPassword = process.env.SULVO_PASSWORD;
-  process.env.SULVO_EMAIL = "pub@example.com";
-  process.env.SULVO_PASSWORD = "secret1";
+test("create_sulvo_ad_unit uses the env API key and the injected client", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "write-key-1";
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  let received: { credentials?: unknown; input?: unknown } = {};
+  let received: { apiKey?: unknown; input?: unknown } = {};
   const server = createServer({
-    createAdUnit: async (credentials, input) => {
-      received = { credentials, input };
+    createAdUnit: async (input, apiKey) => {
+      received = { apiKey, input };
       return { id: "unit-1", root: "example.com_1", type: "display", domain: "example.com", size: { width: 300, height: 250 }, raw: {} };
     },
   });
@@ -331,24 +329,20 @@ test("create_sulvo_ad_unit uses env credentials and the injected client", async 
       arguments: { domain: "example.com", type: "display", size: { width: 300, height: 250 }, outputFormat: "json" },
     });
     assert.equal(result.isError, undefined);
-    assert.deepEqual(received.credentials, { email: "pub@example.com", password: "secret1" });
+    assert.equal(received.apiKey, "write-key-1");
     assert.equal((received.input as { type?: string }).type, "display");
     assert.equal(JSON.parse(getText(result)).id, "unit-1");
   } finally {
-    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
-    else process.env.SULVO_EMAIL = originalEmail;
-    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
-    else process.env.SULVO_PASSWORD = originalPassword;
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
     await client.close();
     await server.close();
   }
 });
 
-test("create_sulvo_ad_unit errors clearly when env credentials are missing", async () => {
-  const originalEmail = process.env.SULVO_EMAIL;
-  const originalPassword = process.env.SULVO_PASSWORD;
-  delete process.env.SULVO_EMAIL;
-  delete process.env.SULVO_PASSWORD;
+test("create_sulvo_ad_unit errors clearly when the env API key is missing", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let called = false;
@@ -368,13 +362,11 @@ test("create_sulvo_ad_unit errors clearly when env credentials are missing", asy
       arguments: { domain: "example.com", type: "display", size: { width: 300, height: 250 } },
     });
     assert.equal(result.isError, true);
-    assert.match(getText(result), /SULVO_EMAIL and SULVO_PASSWORD/);
+    assert.match(getText(result), /SULVO_API_KEY/);
     assert.equal(called, false);
   } finally {
-    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
-    else process.env.SULVO_EMAIL = originalEmail;
-    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
-    else process.env.SULVO_PASSWORD = originalPassword;
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
     await client.close();
     await server.close();
   }
@@ -433,16 +425,14 @@ test("get_sulvo_report errors clearly when SULVO_API_KEY is missing", async () =
   }
 });
 
-test("save_sulvo_advanced_report uses env credentials and the injected client", async () => {
-  const originalEmail = process.env.SULVO_EMAIL;
-  const originalPassword = process.env.SULVO_PASSWORD;
-  process.env.SULVO_EMAIL = "pub@example.com";
-  process.env.SULVO_PASSWORD = "secret1";
+test("save_sulvo_advanced_report uses the env API key and the injected client", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "write-key-1";
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  let received: { credentials?: unknown; input?: { reportType?: string } } = {};
+  let received: { apiKey?: unknown; input?: { reportType?: string } } = {};
   const server = createServer({
-    saveAdvancedReport: async (credentials, input) => {
-      received = { credentials, input };
+    saveAdvancedReport: async (input, apiKey) => {
+      received = { apiKey, input };
       return { _id: "rep-1", reportType: input.reportType };
     },
   });
@@ -455,14 +445,12 @@ test("save_sulvo_advanced_report uses env credentials and the injected client", 
       arguments: { reportType: "adUnit", toAddress: "me@example.com", immediateRun: true, domains: ["example.com"], outputFormat: "json" },
     });
     assert.equal(result.isError, undefined);
-    assert.deepEqual(received.credentials, { email: "pub@example.com", password: "secret1" });
+    assert.equal(received.apiKey, "write-key-1");
     assert.equal(received.input?.reportType, "adUnit");
     assert.equal(JSON.parse(getText(result))._id, "rep-1");
   } finally {
-    if (originalEmail === undefined) delete process.env.SULVO_EMAIL;
-    else process.env.SULVO_EMAIL = originalEmail;
-    if (originalPassword === undefined) delete process.env.SULVO_PASSWORD;
-    else process.env.SULVO_PASSWORD = originalPassword;
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
     await client.close();
     await server.close();
   }

@@ -1,4 +1,5 @@
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 
@@ -73,6 +74,7 @@ interface PreparedUploadFile {
   filePath: string;
   resolvedPath: string;
   size: number;
+  content: Buffer;
 }
 
 export interface SulvoAccountApplicationOptions {
@@ -80,6 +82,13 @@ export interface SulvoAccountApplicationOptions {
   maxResponseBytes?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Optional containment root for upload paths. When set, every resolved upload
+   * file must live inside this directory (symlinks resolved). The MCP layer always
+   * passes SULVO_SIGNUP_UPLOAD_ROOT here so library callers get the same sandbox the
+   * MCP enforces; CLI callers omit it (the operator chooses their own local files).
+   */
+  uploadRoot?: string;
 }
 
 export interface SulvoAccountApplicationResult {
@@ -410,8 +419,11 @@ export async function submitSulvoSignupDocuments(
   const userId = normalizeRequiredText(input.userId, "userId");
   if (input.adsenseFiles.length === 0) throw new SulvoAccountApplicationError("At least one AdSense policy-center file is required.");
   if (input.earningsFiles.length === 0) throw new SulvoAccountApplicationError("At least one earnings file is required.");
-  const adsenseFiles = await prepareUploadFiles(input.adsenseFiles, "AdSense policy-center");
-  const earningsFiles = await prepareUploadFiles(input.earningsFiles, "earnings");
+  // Shared across both fields so the aggregate cap bounds the whole batch (and peak
+  // memory) as files are read, not just each field independently.
+  const uploadTotals = { totalBytes: 0 };
+  const adsenseFiles = await prepareUploadFiles(input.adsenseFiles, "AdSense policy-center", options.uploadRoot, uploadTotals);
+  const earningsFiles = await prepareUploadFiles(input.earningsFiles, "earnings", options.uploadRoot, uploadTotals);
   validateUploadBatch([...adsenseFiles, ...earningsFiles]);
 
   const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
@@ -421,8 +433,8 @@ export async function submitSulvoSignupDocuments(
   const formData = new FormData();
   formData.append("userId", userId);
   formData.append("createTaglessUnit", String(input.createTaglessUnit));
-  for (const file of adsenseFiles) await appendUploadFile(formData, "adsenseFiles", file);
-  for (const file of earningsFiles) await appendUploadFile(formData, "earningsFiles", file);
+  for (const file of adsenseFiles) appendUploadFile(formData, "adsenseFiles", file);
+  for (const file of earningsFiles) appendUploadFile(formData, "earningsFiles", file);
 
   const body = await requestJson(buildEndpoint(baseUrl, "screening-information"), {
     method: "POST",
@@ -641,28 +653,85 @@ function buildEndpoint(baseUrl: URL, path: string): URL {
   return url;
 }
 
-async function prepareUploadFiles(filePaths: string[], label: string): Promise<PreparedUploadFile[]> {
+async function prepareUploadFiles(
+  filePaths: string[],
+  label: string,
+  uploadRoot?: string,
+  accumulator?: { totalBytes: number },
+): Promise<PreparedUploadFile[]> {
   if (filePaths.length > MAX_SIGNUP_UPLOAD_FILES_PER_FIELD) {
     throw new SulvoAccountApplicationError(`${label} uploads support at most ${MAX_SIGNUP_UPLOAD_FILES_PER_FIELD} files.`);
   }
-  return Promise.all(filePaths.map((filePath) => prepareUploadFile(filePath)));
+  // Resolve the containment root once (symlinks included) so every file is checked
+  // against the same real directory.
+  const realRoot = uploadRoot ? await realpath(path.resolve(uploadRoot)) : undefined;
+  // Sequential (not Promise.all) so the running aggregate-size guard in
+  // prepareUploadFile can reject an over-budget batch BEFORE the next file's bytes are
+  // read into memory — bounding peak memory to the aggregate cap rather than the sum
+  // of all per-file caps.
+  const prepared: PreparedUploadFile[] = [];
+  for (const filePath of filePaths) {
+    prepared.push(await prepareUploadFile(filePath, realRoot, accumulator));
+  }
+  return prepared;
 }
 
-async function prepareUploadFile(filePath: string): Promise<PreparedUploadFile> {
+// O_NOFOLLOW (where the platform defines it) makes the final open fail if the
+// validated path was swapped for a symlink after realpath; platforms without it
+// (e.g. Windows) fall back to a plain read-only open.
+const UPLOAD_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+
+async function prepareUploadFile(
+  filePath: string,
+  realRoot?: string,
+  accumulator?: { totalBytes: number },
+): Promise<PreparedUploadFile> {
   // Resolve symlinks so the dedup/size accounting keys on the real inode: two
   // paths (or symlinks) pointing at the same file collapse to one entry instead
   // of being counted/uploaded twice.
   const resolvedPath = await realpath(path.resolve(filePath));
-  const fileStat = await stat(resolvedPath);
-  if (!fileStat.isFile()) throw new SulvoAccountApplicationError(`Upload path is not a file: ${filePath}`);
-  if (fileStat.size > MAX_SIGNUP_UPLOAD_BYTES) {
-    throw new SulvoAccountApplicationError(`Upload file exceeds ${MAX_SIGNUP_UPLOAD_BYTES} bytes: ${filePath}`);
+  // Defense in depth: when a containment root is supplied (the MCP layer always
+  // does), the symlink-resolved file must stay inside it, so a direct library
+  // caller can't read arbitrary local files. CLI callers pass no root by design.
+  if (realRoot) {
+    const relative = path.relative(realRoot, resolvedPath);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new SulvoAccountApplicationError(`Upload path escapes the allowed upload root: ${filePath}`);
+    }
   }
-  return {
-    filePath,
-    resolvedPath,
-    size: fileStat.size,
-  };
+  // Open once and drive BOTH the size check and the read from the same descriptor,
+  // so the bytes uploaded are exactly the file we validated — closing the realpath
+  // time-of-check/time-of-use window (a swap between stat and read can no longer make
+  // us upload a different/oversized file).
+  const handle = await open(resolvedPath, UPLOAD_OPEN_FLAGS);
+  try {
+    const fileStat = await handle.stat();
+    if (!fileStat.isFile()) throw new SulvoAccountApplicationError(`Upload path is not a file: ${filePath}`);
+    if (fileStat.size > MAX_SIGNUP_UPLOAD_BYTES) {
+      throw new SulvoAccountApplicationError(`Upload file exceeds ${MAX_SIGNUP_UPLOAD_BYTES} bytes: ${filePath}`);
+    }
+    // Enforce the batch aggregate from the fstat size BEFORE reading bytes, so an
+    // over-budget batch is rejected without first loading every file into memory.
+    if (accumulator) {
+      accumulator.totalBytes += fileStat.size;
+      if (accumulator.totalBytes > MAX_SIGNUP_UPLOAD_TOTAL_BYTES) {
+        throw new SulvoAccountApplicationError(`Upload batch exceeds ${MAX_SIGNUP_UPLOAD_TOTAL_BYTES} total bytes.`);
+      }
+    }
+    const content = await handle.readFile();
+    // Guard a grow-after-fstat race: the actual bytes read must also be within cap.
+    if (content.byteLength > MAX_SIGNUP_UPLOAD_BYTES) {
+      throw new SulvoAccountApplicationError(`Upload file exceeds ${MAX_SIGNUP_UPLOAD_BYTES} bytes: ${filePath}`);
+    }
+    return {
+      filePath,
+      resolvedPath,
+      size: content.byteLength,
+      content,
+    };
+  } finally {
+    await handle.close();
+  }
 }
 
 function validateUploadBatch(files: PreparedUploadFile[]): void {
@@ -682,9 +751,12 @@ function validateUploadBatch(files: PreparedUploadFile[]): void {
   }
 }
 
-async function appendUploadFile(formData: FormData, field: string, file: PreparedUploadFile): Promise<void> {
-  const buffer = await readFile(file.resolvedPath);
-  const blob = new Blob([new Uint8Array(buffer)], { type: "application/octet-stream" });
+function appendUploadFile(formData: FormData, field: string, file: PreparedUploadFile): void {
+  // Use the bytes already read (under the same descriptor we validated) — no second
+  // filesystem access that could resolve to a different file. The Uint8Array wrapper
+  // is required for a sound BlobPart type (Node's Buffer<ArrayBufferLike> isn't
+  // assignable directly); the transient copy is bounded by the per-file upload cap.
+  const blob = new Blob([new Uint8Array(file.content)], { type: "application/octet-stream" });
   formData.append(field, blob, path.basename(file.resolvedPath));
 }
 

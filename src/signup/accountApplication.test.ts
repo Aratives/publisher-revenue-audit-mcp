@@ -217,7 +217,7 @@ test("submitSulvoSignupDocuments sends multipart files", async () => {
   assert.equal(receivedContentType, undefined);
 });
 
-test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs before reading files", async () => {
+test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs before any network call", async () => {
   await assert.rejects(
     () =>
       submitSulvoSignupDocuments(
@@ -247,7 +247,7 @@ test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs b
   );
 });
 
-test("submitSulvoSignupDocuments rejects aggregate upload size before reading files", async () => {
+test("submitSulvoSignupDocuments rejects aggregate upload size before reading the whole batch", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "sulvo-signup-upload-"));
   try {
     const first = path.join(dir, "first.bin");
@@ -296,6 +296,58 @@ test("submitSulvoSignupDocuments rejects per-file upload size before reading fil
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("submitSulvoSignupDocuments confines uploads to uploadRoot when one is set", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sulvo-signup-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "sulvo-signup-outside-"));
+  try {
+    const insideA = path.join(root, "inside-a.pdf");
+    const insideB = path.join(root, "inside-b.pdf");
+    const outsideFile = path.join(outside, "outside.pdf");
+    await truncateFile(insideA, 64);
+    await truncateFile(insideB, 64);
+    await truncateFile(outsideFile, 64);
+
+    // A file outside the configured root is rejected before any network call.
+    await assert.rejects(
+      () =>
+        submitSulvoSignupDocuments(
+          {
+            userId: "abc123",
+            adsenseFiles: [outsideFile],
+            earningsFiles: [insideB],
+            createTaglessUnit: false,
+          },
+          { apiUrl: "https://signupapi.sulvo.test/v0", uploadRoot: root },
+        ),
+      /escapes the allowed upload root/,
+    );
+
+    // Files inside the root pass confinement and reach the upload call.
+    let uploaded = false;
+    const fetchImpl: typeof fetch = async () => {
+      uploaded = true;
+      return new Response(JSON.stringify({ data: { adsTxtVerified: true, autoDenied: false } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const result = await submitSulvoSignupDocuments(
+      {
+        userId: "abc123",
+        adsenseFiles: [insideA],
+        earningsFiles: [insideB],
+        createTaglessUnit: false,
+      },
+      { apiUrl: "https://signupapi.sulvo.test/v0", uploadRoot: root, fetchImpl },
+    );
+    assert.equal(uploaded, true);
+    assert.equal(result.status, "documents_submitted");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
   }
 });
 
