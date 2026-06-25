@@ -29,9 +29,19 @@ import {
   formatSulvoAdUnitResult,
   resolveSulvoCredentialsFromEnv,
 } from "../account/adUnits.js";
+import {
+  SULVO_READ_REPORT_TYPES,
+  authenticateAndDeleteAdvancedReport,
+  authenticateAndListAdvancedReports,
+  authenticateAndSaveAdvancedReport,
+  formatSulvoReport,
+  getSulvoReadReport,
+  resolveSulvoApiKeyFromEnv,
+} from "../account/reports.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
+import type { SaveAdvancedReportInput, SulvoReadReportType, SulvoReportQuery } from "../account/reports.js";
 
 const MCP_UPLOAD_ALLOWED_EXTENSIONS = new Set([".jpeg", ".jpg", ".pdf", ".png", ".webp"]);
 
@@ -198,6 +208,10 @@ export interface PublisherRevenueMcpDependencies {
   createAdUnit?: typeof authenticateAndCreateAdUnit;
   createInterstitialUnits?: typeof authenticateAndCreateInterstitialUnits;
   createAutoStickyUnits?: typeof authenticateAndCreateAutoStickyUnits;
+  getReadReport?: typeof getSulvoReadReport;
+  listAdvancedReports?: typeof authenticateAndListAdvancedReports;
+  saveAdvancedReport?: typeof authenticateAndSaveAdvancedReport;
+  deleteAdvancedReport?: typeof authenticateAndDeleteAdvancedReport;
 }
 
 export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
@@ -213,6 +227,10 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const createAdUnit = dependencies.createAdUnit ?? authenticateAndCreateAdUnit;
   const createInterstitialUnits = dependencies.createInterstitialUnits ?? authenticateAndCreateInterstitialUnits;
   const createAutoStickyUnits = dependencies.createAutoStickyUnits ?? authenticateAndCreateAutoStickyUnits;
+  const getReadReport = dependencies.getReadReport ?? getSulvoReadReport;
+  const listAdvancedReports = dependencies.listAdvancedReports ?? authenticateAndListAdvancedReports;
+  const saveAdvancedReport = dependencies.saveAdvancedReport ?? authenticateAndSaveAdvancedReport;
+  const deleteAdvancedReport = dependencies.deleteAdvancedReport ?? authenticateAndDeleteAdvancedReport;
 
   const server = new McpServer({
     name: "publisher-revenue-screen",
@@ -508,6 +526,103 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       const credentials = resolveSulvoCredentialsFromEnv();
       const result = await createAutoStickyUnits(credentials, { domain: input.domain, adTypes: input.adTypes }, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
+    },
+  );
+
+  // ---- Reports ----------------------------------------------------------------
+  // Reads use the read-only API key (SULVO_API_KEY in the server env); the advanced
+  // builder (writes/scheduling) uses the password session (SULVO_EMAIL/SULVO_PASSWORD).
+  const reportTypeEnum = z.enum(SULVO_READ_REPORT_TYPES as unknown as [SulvoReadReportType, ...SulvoReadReportType[]]);
+  const reportFormat = z.enum(["markdown", "json", "csv"]).default("markdown").optional();
+
+  server.tool(
+    "get_sulvo_report",
+    "Fetch a Sulvo report (read-only). Requires SULVO_API_KEY in the server environment (a publisher generates it in the dashboard: Account Settings -> API key). Covers by-date, by-date-and-ad-unit, by-domain-and-ad-unit, bot-filtering, bot-scores, invalid-activity, direct-bidder-analysis, and ad-units-by-domain.",
+    {
+      reportType: reportTypeEnum.describe("Which report to fetch."),
+      start: z.string().optional().describe("Start date (YYYY-MM-DD or ISO). Required by most date-bounded reports."),
+      end: z.string().optional().describe("End date (YYYY-MM-DD or ISO)."),
+      domains: z.array(z.string()).optional().describe("Filter to these publisher domains."),
+      adRoots: z.array(z.string()).optional().describe("Filter to these ad unit roots."),
+      adProvider: z.string().optional().describe("Optional provider filter (e.g. relabe, adsense)."),
+      directBidder: z.string().optional().describe("Required for direct-bidder-analysis: the bidder name."),
+      outputFormat: reportFormat,
+    },
+    async (input) => {
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      const query: SulvoReportQuery = {};
+      if (input.start !== undefined) query.start = input.start;
+      if (input.end !== undefined) query.end = input.end;
+      if (input.domains !== undefined) query.domains = input.domains;
+      if (input.adRoots !== undefined) query.adRoots = input.adRoots;
+      if (input.adProvider !== undefined) query.adProvider = input.adProvider;
+      const data = await getReadReport(input.reportType, query, { apiKey }, { directBidder: input.directBidder });
+      return { content: [{ type: "text", text: formatSulvoReport(`Sulvo Report: ${input.reportType}`, data, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "list_sulvo_advanced_reports",
+    "List the saved Sulvo advanced reports for the account. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    { outputFormat: reportFormat },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      const reports = await listAdvancedReports(credentials, {});
+      return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "save_sulvo_advanced_report",
+    "Create/update a Sulvo advanced report (adUnit, dimensions, or customData), run immediately (emailed) or on a recurring schedule. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment. Note: advanced reports are delivered by email, not returned inline.",
+    {
+      reportType: z.enum(["adUnit", "dimensions", "customData"]).describe("Advanced report type."),
+      toAddress: z.string().email().describe("Email address the report is delivered to."),
+      immediateRun: z.boolean().describe("true to run now (emailed), false to only schedule (requires frequency)."),
+      start: z.string().optional(),
+      end: z.string().optional(),
+      domains: z.array(z.string()).optional(),
+      adRoots: z.array(z.string()).optional(),
+      dimensions: z.array(z.enum(["country", "device", "os"])).optional(),
+      utms: z.array(z.string()).optional().describe("customData (UTM) reports only."),
+      utmHourlyBreakdown: z.boolean().optional(),
+      frequency: z.enum(["daily", "weekly", "biweekly", "monthly"]).optional().describe("Required when immediateRun is false."),
+      timeZone: z.string().optional().describe("IANA timezone for scheduled delivery."),
+      name: z.string().optional(),
+      reportId: z.string().optional().describe("Provide to update an existing saved report."),
+      outputFormat: reportFormat,
+    },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      const report: SaveAdvancedReportInput = {
+        reportType: input.reportType,
+        toAddress: input.toAddress,
+        immediateRun: input.immediateRun,
+      };
+      if (input.start !== undefined) report.start = input.start;
+      if (input.end !== undefined) report.end = input.end;
+      if (input.domains !== undefined) report.domains = input.domains;
+      if (input.adRoots !== undefined) report.adRoots = input.adRoots;
+      if (input.dimensions !== undefined) report.dimensions = input.dimensions;
+      if (input.utms !== undefined) report.utms = input.utms;
+      if (input.utmHourlyBreakdown !== undefined) report.utmHourlyBreakdown = input.utmHourlyBreakdown;
+      if (input.frequency !== undefined) report.frequency = input.frequency;
+      if (input.timeZone !== undefined) report.timeZone = input.timeZone;
+      if (input.name !== undefined) report.name = input.name;
+      if (input.reportId !== undefined) report.reportId = input.reportId;
+      const saved = await saveAdvancedReport(credentials, report, {});
+      return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Report Saved", saved, input.outputFormat) }] };
+    },
+  );
+
+  server.tool(
+    "delete_sulvo_advanced_report",
+    "Delete a saved Sulvo advanced report by id. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    { reportId: z.string().min(1).describe("The advanced report id to delete.") },
+    async (input) => {
+      const credentials = resolveSulvoCredentialsFromEnv();
+      await deleteAdvancedReport(credentials, input.reportId, {});
+      return { content: [{ type: "text", text: `Deleted advanced report ${input.reportId}.` }] };
     },
   );
 

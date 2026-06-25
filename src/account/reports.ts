@@ -1,0 +1,353 @@
+import { isRecord } from "../client/httpShared.js";
+import {
+  SulvoApiError,
+  buildEndpoint,
+  extractData,
+  extractDataArray,
+  loginToSulvo,
+  normalizeDomain,
+  removeUndefined,
+  resolveSulvoApiBaseUrl,
+  resolveSulvoApiKey,
+  sulvoRequest,
+  sulvoResponseError,
+  type SulvoClientOptions,
+  type SulvoCredentials,
+  type SulvoSession,
+} from "./sulvoSession.js";
+
+export {
+  SulvoApiError,
+  isAccountNotApprovedError,
+  resolveSulvoApiKeyFromEnv,
+  resolveSulvoCredentialsFromEnv,
+} from "./sulvoSession.js";
+export type { SulvoClientOptions, SulvoCredentials, SulvoSession } from "./sulvoSession.js";
+
+// ---- Read reports (API key, GET /api/v1/*) ----------------------------------
+
+export interface SulvoReportReadOptions extends SulvoClientOptions {
+  apiKey?: string;
+}
+
+export interface SulvoReportQuery {
+  start?: string; // YYYY-MM-DD or full ISO 8601
+  end?: string;
+  adRoots?: string[];
+  domains?: string[];
+  adProvider?: string;
+}
+
+export type SulvoReadReportType =
+  | "by-date"
+  | "by-date-and-ad-unit"
+  | "by-domain-and-ad-unit"
+  | "bot-filtering"
+  | "bot-scores"
+  | "invalid-activity"
+  | "direct-bidder-analysis"
+  | "ad-units-by-domain";
+
+export const SULVO_READ_REPORT_TYPES: readonly SulvoReadReportType[] = [
+  "by-date",
+  "by-date-and-ad-unit",
+  "by-domain-and-ad-unit",
+  "bot-filtering",
+  "bot-scores",
+  "invalid-activity",
+  "direct-bidder-analysis",
+  "ad-units-by-domain",
+];
+
+export function getReportByDate(query: SulvoReportQuery, options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/by-date", query, options);
+}
+
+export function getReportByDateAndAdUnit(query: SulvoReportQuery, options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/by-date-and-ad-unit", query, options);
+}
+
+export function getReportByDomainAndAdUnit(query: SulvoReportQuery, options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/by-domain-and-ad-unit", query, options);
+}
+
+export function getBotFilteringReport(query: SulvoReportQuery, options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/bot-filtering", query, options);
+}
+
+export function getBotScoresReport(query: SulvoReportQuery, options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/bot-scores", query, options);
+}
+
+export function getInvalidActivityReport(options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/reports/invalid-activity", {}, options);
+}
+
+export async function getDirectBidderAnalysisReport(
+  input: { directBidder: string; start?: string; end?: string },
+  options: SulvoReportReadOptions = {},
+): Promise<unknown> {
+  if (!input.directBidder || !input.directBidder.trim()) throw new SulvoApiError("A direct bidder name is required.");
+  return getReadReport("v1/reports/direct-bidder-analysis", { start: input.start, end: input.end }, options, {
+    directBidder: input.directBidder.trim(),
+  });
+}
+
+export function getAdUnitsByDomain(options: SulvoReportReadOptions = {}): Promise<unknown> {
+  return getReadReport("v1/inventory/ad-units-by-domain", {}, options);
+}
+
+/** Fetch a read report by its type (used by the CLI/MCP dispatch). */
+export function getSulvoReadReport(
+  type: SulvoReadReportType,
+  query: SulvoReportQuery,
+  options: SulvoReportReadOptions = {},
+  extra?: { directBidder?: string },
+): Promise<unknown> {
+  switch (type) {
+    case "invalid-activity":
+      return getInvalidActivityReport(options);
+    case "ad-units-by-domain":
+      return getAdUnitsByDomain(options);
+    case "direct-bidder-analysis":
+      return getDirectBidderAnalysisReport({ directBidder: extra?.directBidder ?? "", start: query.start, end: query.end }, options);
+    default:
+      return getReadReport(`v1/reports/${type}`, query, options);
+  }
+}
+
+async function getReadReport(
+  path: string,
+  query: SulvoReportQuery,
+  options: SulvoReportReadOptions,
+  extraParams?: Record<string, string>,
+): Promise<unknown> {
+  const apiKey = requireApiKey(options.apiKey);
+  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
+  const url = buildEndpoint(baseUrl, path);
+  applyReportQuery(url, query, extraParams);
+
+  const { response, body } = await sulvoRequest(url, { method: "GET", apiKey, options });
+  if (!response.ok) throw sulvoResponseError(body, response.status);
+  // Reports return either an array (by-date, invalid-activity, ad-units) or an
+  // object envelope (bot-filtering/bot-scores -> {byDate,...}; direct-bidder -> keyed by domain).
+  if (isRecord(body) && Array.isArray(body.data)) return body.data;
+  if (Array.isArray(body)) return body;
+  return extractData(body);
+}
+
+function requireApiKey(explicit?: string): string {
+  const key = resolveSulvoApiKey(explicit);
+  if (!key) {
+    throw new SulvoApiError(
+      "Read-only Sulvo report access requires SULVO_API_KEY (or --api-key). Generate one in the Sulvo dashboard: Account Settings -> API key.",
+    );
+  }
+  return key;
+}
+
+function applyReportQuery(url: URL, query: SulvoReportQuery, extraParams?: Record<string, string>): void {
+  if (query.start) url.searchParams.set("start", toIsoStart(query.start));
+  if (query.end) url.searchParams.set("end", toIsoEnd(query.end));
+  for (const root of query.adRoots ?? []) url.searchParams.append("adRoots", root);
+  for (const domain of query.domains ?? []) url.searchParams.append("domains", normalizeDomain(domain));
+  if (query.adProvider) url.searchParams.set("adProvider", query.adProvider);
+  for (const [key, value] of Object.entries(extraParams ?? {})) url.searchParams.set(key, value);
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function toIsoStart(value: string): string {
+  return DATE_ONLY.test(value) ? `${value}T00:00:00.000Z` : value;
+}
+
+function toIsoEnd(value: string): string {
+  return DATE_ONLY.test(value) ? `${value}T23:59:59.999Z` : value;
+}
+
+// ---- Advanced report builder (session cookie, /api/reports/*) ----------------
+
+export type SulvoAdvancedReportType = "adUnit" | "dimensions" | "customData";
+export const SULVO_ADVANCED_REPORT_TYPES: readonly SulvoAdvancedReportType[] = ["adUnit", "dimensions", "customData"];
+
+export type SulvoReportDimension = "country" | "device" | "os";
+export const SULVO_REPORT_DIMENSIONS: readonly SulvoReportDimension[] = ["country", "device", "os"];
+
+export type SulvoReportFrequency = "daily" | "weekly" | "biweekly" | "monthly";
+export const SULVO_REPORT_FREQUENCIES: readonly SulvoReportFrequency[] = ["daily", "weekly", "biweekly", "monthly"];
+
+export interface SaveAdvancedReportInput {
+  reportType: SulvoAdvancedReportType;
+  toAddress: string;
+  immediateRun: boolean;
+  start?: string;
+  end?: string;
+  adRoots?: string[];
+  domains?: string[];
+  dimensions?: SulvoReportDimension[];
+  utms?: string[];
+  utmHourlyBreakdown?: boolean;
+  frequency?: SulvoReportFrequency;
+  timeZone?: string;
+  name?: string;
+  reportId?: string;
+}
+
+export async function listAdvancedReports(session: SulvoSession, options: SulvoClientOptions = {}): Promise<unknown[]> {
+  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "reports/advanced-reports"), {
+    method: "GET",
+    cookies: session.cookies,
+    options,
+  });
+  if (!response.ok) throw sulvoResponseError(body, response.status);
+  return extractDataArray(body);
+}
+
+export async function saveAdvancedReport(
+  input: SaveAdvancedReportInput,
+  session: SulvoSession,
+  options: SulvoClientOptions = {},
+): Promise<Record<string, unknown>> {
+  const requestBody = validateAndBuildAdvancedReportBody(input);
+  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "reports/save-advanced-report"), {
+    method: "POST",
+    body: requestBody,
+    cookies: session.cookies,
+    options,
+  });
+  if (!response.ok) throw sulvoResponseError(body, response.status);
+  return extractData(body);
+}
+
+export async function deleteAdvancedReport(
+  reportId: string,
+  session: SulvoSession,
+  options: SulvoClientOptions = {},
+): Promise<void> {
+  const id = (reportId ?? "").trim();
+  if (!id) throw new SulvoApiError("A report id is required to delete an advanced report.");
+  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
+  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, `reports/delete-advanced-report/${encodeURIComponent(id)}`), {
+    method: "DELETE",
+    cookies: session.cookies,
+    options,
+  });
+  if (!response.ok) throw sulvoResponseError(body, response.status);
+}
+
+export async function authenticateAndListAdvancedReports(
+  credentials: SulvoCredentials,
+  options: SulvoClientOptions = {},
+): Promise<unknown[]> {
+  return listAdvancedReports(await loginToSulvo(credentials, options), options);
+}
+
+export async function authenticateAndSaveAdvancedReport(
+  credentials: SulvoCredentials,
+  input: SaveAdvancedReportInput,
+  options: SulvoClientOptions = {},
+): Promise<Record<string, unknown>> {
+  return saveAdvancedReport(input, await loginToSulvo(credentials, options), options);
+}
+
+export async function authenticateAndDeleteAdvancedReport(
+  credentials: SulvoCredentials,
+  reportId: string,
+  options: SulvoClientOptions = {},
+): Promise<void> {
+  return deleteAdvancedReport(reportId, await loginToSulvo(credentials, options), options);
+}
+
+function validateAndBuildAdvancedReportBody(input: SaveAdvancedReportInput): Record<string, unknown> {
+  if (!SULVO_ADVANCED_REPORT_TYPES.includes(input.reportType)) {
+    throw new SulvoApiError(`Invalid reportType: ${input.reportType}. Expected one of: ${SULVO_ADVANCED_REPORT_TYPES.join(", ")}.`);
+  }
+  const toAddress = (input.toAddress ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toAddress)) {
+    throw new SulvoApiError("Advanced reports require a valid delivery email (toAddress).");
+  }
+  if (typeof input.immediateRun !== "boolean") {
+    throw new SulvoApiError("Advanced reports require immediateRun (true to run now, false to only schedule).");
+  }
+  if (!input.immediateRun && !input.frequency) {
+    throw new SulvoApiError("A scheduled advanced report (immediateRun=false) requires a frequency.");
+  }
+  if (input.frequency && !SULVO_REPORT_FREQUENCIES.includes(input.frequency)) {
+    throw new SulvoApiError(`Invalid frequency: ${input.frequency}. Expected one of: ${SULVO_REPORT_FREQUENCIES.join(", ")}.`);
+  }
+  for (const dimension of input.dimensions ?? []) {
+    if (!SULVO_REPORT_DIMENSIONS.includes(dimension)) {
+      throw new SulvoApiError(`Invalid dimension: ${dimension}. Expected one of: ${SULVO_REPORT_DIMENSIONS.join(", ")}.`);
+    }
+  }
+  if (!input.adRoots?.length && !input.domains?.length) {
+    throw new SulvoApiError("Advanced reports require at least one adRoots or domains target.");
+  }
+
+  return removeUndefined({
+    _id: input.reportId,
+    reportType: input.reportType,
+    toAddress,
+    immediateRun: input.immediateRun,
+    start: input.start,
+    end: input.end,
+    adRoots: input.adRoots,
+    domains: input.domains?.map(normalizeDomain),
+    dimensions: input.dimensions,
+    utms: input.utms,
+    utmHourlyBreakdown: input.utmHourlyBreakdown,
+    frequency: input.frequency,
+    timeZone: input.timeZone,
+    name: input.name,
+  });
+}
+
+// ---- Formatting --------------------------------------------------------------
+
+export function formatSulvoReport(label: string, data: unknown, format: "markdown" | "json" | "csv" = "markdown"): string {
+  if (format === "json") return JSON.stringify(data, null, 2);
+  if (format === "csv") return toCsv(data);
+  return toMarkdown(label, data);
+}
+
+function toCsv(data: unknown): string {
+  const rows = Array.isArray(data) ? data.filter(isRecord) : [];
+  if (rows.length === 0) {
+    // Non-tabular shapes (envelopes/keyed objects) have no clean CSV; emit JSON.
+    return JSON.stringify(data, null, 2);
+  }
+  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const escape = (value: unknown): string => {
+    const text = value === null || value === undefined ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = [columns.join(",")];
+  for (const row of rows) lines.push(columns.map((col) => escape((row as Record<string, unknown>)[col])).join(","));
+  return lines.join("\n");
+}
+
+function toMarkdown(label: string, data: unknown): string {
+  const lines = [`# ${label}`, ""];
+  const rows = Array.isArray(data) ? data.filter(isRecord) : [];
+  if (Array.isArray(data) && rows.length === data.length && rows.length > 0) {
+    const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].slice(0, 12);
+    lines.push(`| ${columns.join(" | ")} |`);
+    lines.push(`| ${columns.map(() => "---").join(" | ")} |`);
+    for (const row of rows.slice(0, 100)) {
+      lines.push(`| ${columns.map((col) => formatCell((row as Record<string, unknown>)[col])).join(" | ")} |`);
+    }
+    if (rows.length > 100) lines.push("", `_…and ${rows.length - 100} more rows (use --format json for the full result)._`);
+    return lines.join("\n");
+  }
+  // Object envelopes / keyed shapes: emit a JSON block.
+  lines.push("```json", JSON.stringify(data, null, 2), "```");
+  return lines.join("\n");
+}
+
+function formatCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") return "{…}";
+  return String(value).replace(/\|/g, "\\|");
+}

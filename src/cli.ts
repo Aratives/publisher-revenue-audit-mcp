@@ -29,6 +29,17 @@ import {
   formatSulvoAdUnitResult,
   isAccountNotApprovedError,
 } from "./account/adUnits.js";
+import {
+  SULVO_ADVANCED_REPORT_TYPES,
+  SULVO_READ_REPORT_TYPES,
+  SULVO_REPORT_DIMENSIONS,
+  SULVO_REPORT_FREQUENCIES,
+  authenticateAndDeleteAdvancedReport,
+  authenticateAndListAdvancedReports,
+  authenticateAndSaveAdvancedReport,
+  formatSulvoReport,
+  getSulvoReadReport,
+} from "./account/reports.js";
 import { PACKAGE_VERSION } from "./version.js";
 import type { AuditExecutionOptions } from "./client/auditExecutor.js";
 import type {
@@ -40,6 +51,15 @@ import type {
   SulvoClientOptions,
   SulvoCredentials,
 } from "./account/adUnits.js";
+import type {
+  SaveAdvancedReportInput,
+  SulvoAdvancedReportType,
+  SulvoReadReportType,
+  SulvoReportDimension,
+  SulvoReportFrequency,
+  SulvoReportQuery,
+  SulvoReportReadOptions,
+} from "./account/reports.js";
 import type {
   SulvoAccountApplicationInput,
   SulvoAccountApplicationOptions,
@@ -136,6 +156,38 @@ type CliCommand =
       input: CreateSulvoBatchUnitsInput;
       format: "markdown" | "json";
       outputPath?: string;
+    }
+  | {
+      kind: "report-read";
+      reportType: SulvoReadReportType;
+      query: SulvoReportQuery;
+      directBidder?: string;
+      readOptions: SulvoReportReadOptions;
+      format: "markdown" | "json" | "csv";
+      outputPath?: string;
+    }
+  | {
+      kind: "report-advanced-list";
+      credentials: SulvoCredentials;
+      clientOptions: SulvoClientOptions;
+      format: "markdown" | "json" | "csv";
+      outputPath?: string;
+    }
+  | {
+      kind: "report-advanced-create";
+      credentials: SulvoCredentials;
+      clientOptions: SulvoClientOptions;
+      input: SaveAdvancedReportInput;
+      format: "markdown" | "json" | "csv";
+      outputPath?: string;
+    }
+  | {
+      kind: "report-advanced-delete";
+      credentials: SulvoCredentials;
+      clientOptions: SulvoClientOptions;
+      reportId: string;
+      format: "markdown" | "json" | "csv";
+      outputPath?: string;
     };
 
 export class CliUsageError extends Error {
@@ -173,6 +225,9 @@ export function parseCliArgs(argv: string[]): CliCommand {
   }
   if (command === "ad-unit" || command === "ad-units") {
     return parseAdUnitCommand(rest);
+  }
+  if (command === "report" || command === "reports") {
+    return parseReportCommand(rest);
   }
 
   return parseAuditCommand(rest);
@@ -236,6 +291,18 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         if (error instanceof SulvoApiError) {
           await writeToStderr(`Error: ${error.message}\n`);
           // Approval gate -> partial (account not yet upgraded); other auth/API errors -> failed.
+          return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
+        }
+        throw error;
+      }
+    }
+    if (isReportCliCommand(command)) {
+      try {
+        await runReportCliCommand(command);
+        return CLI_EXIT.success;
+      } catch (error) {
+        if (error instanceof SulvoApiError) {
+          await writeToStderr(`Error: ${error.message}\n`);
           return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
         }
         throw error;
@@ -437,7 +504,7 @@ function parseAuditCommand(args: string[]): CliCommand {
 
 function isNamedCommand(
   value: string,
-): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" | "ad-unit" | "ad-units" {
+): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" | "ad-unit" | "ad-units" | "report" | "reports" {
   return (
     value === "audit" ||
     value === "checklist" ||
@@ -447,7 +514,9 @@ function isNamedCommand(
     value === "account-application" ||
     value === "signup" ||
     value === "ad-unit" ||
-    value === "ad-units"
+    value === "ad-units" ||
+    value === "report" ||
+    value === "reports"
   );
 }
 
@@ -1078,6 +1147,375 @@ function runAdUnitCliCommand(
   }
 }
 
+const READ_REPORT_ALIASES: Record<string, SulvoReadReportType> = {
+  "by-date": "by-date",
+  "by-date-and-ad-unit": "by-date-and-ad-unit",
+  "by-domain-and-ad-unit": "by-domain-and-ad-unit",
+  "bot-filtering": "bot-filtering",
+  "bot-scores": "bot-scores",
+  "invalid-activity": "invalid-activity",
+  "direct-bidder": "direct-bidder-analysis",
+  "direct-bidder-analysis": "direct-bidder-analysis",
+  "ad-units": "ad-units-by-domain",
+  "ad-units-by-domain": "ad-units-by-domain",
+};
+
+interface ReportCredState {
+  email: string;
+  password?: string;
+  clientOptions: SulvoClientOptions;
+  format: "markdown" | "json" | "csv";
+  outputPath?: string;
+}
+
+function createReportCredState(): ReportCredState {
+  return { email: "", clientOptions: {}, format: "markdown" };
+}
+
+function parseReportCommand(args: string[]): CliCommand {
+  const step = args[0];
+  const rest = args.slice(1);
+  if (!step || step === "--help" || step === "-h") return { kind: "help" };
+  if (step === "advanced") return parseReportAdvancedCommand(rest);
+  const reportType = READ_REPORT_ALIASES[step];
+  if (!reportType) {
+    throw new CliUsageError(`Unknown report: ${step}. Expected one of: ${Object.keys(READ_REPORT_ALIASES).join(", ")}, or 'advanced'.`);
+  }
+  return parseReportReadCommand(reportType, rest);
+}
+
+function parseReportReadCommand(reportType: SulvoReadReportType, args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const query: SulvoReportQuery = {};
+  const readOptions: SulvoReportReadOptions = {};
+  const adRoots: string[] = [];
+  const domains: string[] = [];
+  const positionals: string[] = [];
+  let format: "markdown" | "json" | "csv" = "markdown";
+  let outputPath: string | undefined;
+  let directBidder: string | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--start":
+        query.start = readValue(args, ++index, arg);
+        break;
+      case "--end":
+        query.end = readValue(args, ++index, arg);
+        break;
+      case "--domain":
+        domains.push(readValue(args, ++index, arg));
+        break;
+      case "--ad-root":
+        adRoots.push(readValue(args, ++index, arg));
+        break;
+      case "--ad-provider":
+        query.adProvider = readValue(args, ++index, arg);
+        break;
+      case "--direct-bidder":
+        directBidder = readValue(args, ++index, arg);
+        break;
+      case "--api-key":
+        readOptions.apiKey = readValue(args, ++index, arg);
+        break;
+      case "--api-key-env": {
+        const envName = readValue(args, ++index, arg);
+        const envValue = process.env[envName];
+        if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
+        readOptions.apiKey = envValue;
+        break;
+      }
+      case "--api-url":
+        readOptions.apiUrl = readValue(args, ++index, arg);
+        break;
+      case "--api-timeout-ms":
+        readOptions.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
+        break;
+      case "--json":
+        format = "json";
+        break;
+      case "--markdown":
+        format = "markdown";
+        break;
+      case "--csv":
+        format = "csv";
+        break;
+      case "--out":
+        outputPath = readValue(args, ++index, arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+  if (adRoots.length) query.adRoots = adRoots;
+  if (domains.length) query.domains = domains;
+
+  if (reportType === "direct-bidder-analysis") {
+    directBidder = directBidder ?? positionals[0];
+    if (!directBidder) throw new CliUsageError("report direct-bidder requires a bidder name (positional or --direct-bidder).");
+  } else if (positionals.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
+  }
+
+  return { kind: "report-read", reportType, query, directBidder, readOptions, format, outputPath };
+}
+
+function parseReportAdvancedCommand(args: string[]): CliCommand {
+  const step = args[0];
+  const rest = args.slice(1);
+  if (!step || step === "--help" || step === "-h") return { kind: "help" };
+  switch (step) {
+    case "list":
+      return parseAdvancedListCommand(rest);
+    case "create":
+      return parseAdvancedCreateCommand(rest);
+    case "delete":
+      return parseAdvancedDeleteCommand(rest);
+    default:
+      throw new CliUsageError(`Unknown report advanced command: ${step}. Expected list, create, or delete.`);
+  }
+}
+
+function parseAdvancedListCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createReportCredState();
+  for (let index = 0; index < args.length; index += 1) {
+    const nextIndex = parseReportCredOption(args, index, state);
+    if (nextIndex === undefined) throw new CliUsageError(`Unknown option: ${args[index]}`);
+    index = nextIndex;
+  }
+  return {
+    kind: "report-advanced-list",
+    credentials: finalizeReportCredentials(state),
+    clientOptions: state.clientOptions,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseAdvancedCreateCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createReportCredState();
+  const input: Partial<SaveAdvancedReportInput> = {};
+  const adRoots: string[] = [];
+  const domains: string[] = [];
+  const dimensions: SulvoReportDimension[] = [];
+  const utms: string[] = [];
+  let immediateSet = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseReportCredOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    switch (arg) {
+      case "--report-type":
+        input.reportType = parseAdvancedReportType(readValue(args, ++index, arg));
+        break;
+      case "--to-address":
+        input.toAddress = readValue(args, ++index, arg);
+        break;
+      case "--immediate":
+        input.immediateRun = true;
+        immediateSet = true;
+        break;
+      case "--schedule":
+        input.immediateRun = false;
+        immediateSet = true;
+        break;
+      case "--start":
+        input.start = readValue(args, ++index, arg);
+        break;
+      case "--end":
+        input.end = readValue(args, ++index, arg);
+        break;
+      case "--domain":
+        domains.push(readValue(args, ++index, arg));
+        break;
+      case "--ad-root":
+        adRoots.push(readValue(args, ++index, arg));
+        break;
+      case "--dimension":
+        dimensions.push(parseReportDimension(readValue(args, ++index, arg)));
+        break;
+      case "--utm":
+        utms.push(readValue(args, ++index, arg));
+        break;
+      case "--utm-hourly":
+        input.utmHourlyBreakdown = true;
+        break;
+      case "--frequency":
+        input.frequency = parseReportFrequency(readValue(args, ++index, arg));
+        break;
+      case "--timezone":
+        input.timeZone = readValue(args, ++index, arg);
+        break;
+      case "--name":
+        input.name = readValue(args, ++index, arg);
+        break;
+      case "--report-id":
+        input.reportId = readValue(args, ++index, arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (!input.reportType) throw new CliUsageError("report advanced create requires --report-type (adUnit, dimensions, or customData).");
+  if (!input.toAddress) throw new CliUsageError("report advanced create requires --to-address (delivery email).");
+  if (!immediateSet) throw new CliUsageError("report advanced create requires --immediate or --schedule.");
+  const credentials = finalizeReportCredentials(state);
+
+  if (adRoots.length) input.adRoots = adRoots;
+  if (domains.length) input.domains = domains;
+  if (dimensions.length) input.dimensions = dimensions;
+  if (utms.length) input.utms = utms;
+
+  return {
+    kind: "report-advanced-create",
+    credentials,
+    clientOptions: state.clientOptions,
+    input: input as SaveAdvancedReportInput,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseAdvancedDeleteCommand(args: string[]): CliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  const state = createReportCredState();
+  const positionals: string[] = [];
+  let reportId: string | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const nextIndex = parseReportCredOption(args, index, state);
+    if (nextIndex !== undefined) {
+      index = nextIndex;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === "--report-id") reportId = readValue(args, ++index, arg);
+    else throw new CliUsageError(`Unknown option: ${arg}`);
+  }
+
+  reportId = reportId ?? positionals[0];
+  if (!reportId) throw new CliUsageError("report advanced delete requires a report id (positional or --report-id).");
+  return {
+    kind: "report-advanced-delete",
+    credentials: finalizeReportCredentials(state),
+    clientOptions: state.clientOptions,
+    reportId,
+    format: state.format,
+    outputPath: state.outputPath,
+  };
+}
+
+function parseReportCredOption(args: string[], index: number, state: ReportCredState): number | undefined {
+  const arg = args[index]!;
+  switch (arg) {
+    case "--email":
+      state.email = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--password":
+      state.password = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--password-env": {
+      const envName = readValue(args, index + 1, arg);
+      const envValue = process.env[envName];
+      if (!envValue) throw new CliUsageError(`${arg} references an empty or missing environment variable: ${envName}`);
+      state.password = envValue;
+      return index + 1;
+    }
+    case "--api-url":
+      state.clientOptions.apiUrl = readValue(args, index + 1, arg);
+      return index + 1;
+    case "--api-timeout-ms":
+      state.clientOptions.timeoutMs = parseInteger(readValue(args, index + 1, arg), arg, 1_000, 120_000);
+      return index + 1;
+    case "--json":
+      state.format = "json";
+      return index;
+    case "--markdown":
+      state.format = "markdown";
+      return index;
+    case "--csv":
+      state.format = "csv";
+      return index;
+    case "--out":
+      state.outputPath = readValue(args, index + 1, arg);
+      return index + 1;
+    default:
+      return undefined;
+  }
+}
+
+function finalizeReportCredentials(state: ReportCredState): SulvoCredentials {
+  if (!state.email) throw new CliUsageError("report advanced commands require --email.");
+  if (!state.password) throw new CliUsageError("report advanced commands require --password-env ENV (preferred) or --password.");
+  return { email: state.email, password: state.password };
+}
+
+function parseAdvancedReportType(value: string): SulvoAdvancedReportType {
+  if (!(SULVO_ADVANCED_REPORT_TYPES as readonly string[]).includes(value)) {
+    throw new CliUsageError(`Invalid --report-type: ${value}. Expected one of: ${SULVO_ADVANCED_REPORT_TYPES.join(", ")}.`);
+  }
+  return value as SulvoAdvancedReportType;
+}
+
+function parseReportDimension(value: string): SulvoReportDimension {
+  if (!(SULVO_REPORT_DIMENSIONS as readonly string[]).includes(value)) {
+    throw new CliUsageError(`Invalid --dimension: ${value}. Expected one of: ${SULVO_REPORT_DIMENSIONS.join(", ")}.`);
+  }
+  return value as SulvoReportDimension;
+}
+
+function parseReportFrequency(value: string): SulvoReportFrequency {
+  if (!(SULVO_REPORT_FREQUENCIES as readonly string[]).includes(value)) {
+    throw new CliUsageError(`Invalid --frequency: ${value}. Expected one of: ${SULVO_REPORT_FREQUENCIES.join(", ")}.`);
+  }
+  return value as SulvoReportFrequency;
+}
+
+function isReportCliCommand(command: CliCommand): command is Extract<CliCommand, { kind: `report-${string}` }> {
+  return command.kind.startsWith("report-");
+}
+
+async function runReportCliCommand(command: Extract<CliCommand, { kind: `report-${string}` }>): Promise<void> {
+  switch (command.kind) {
+    case "report-read": {
+      const data = await getSulvoReadReport(command.reportType, command.query, command.readOptions, { directBidder: command.directBidder });
+      await writeOutput(formatSulvoReport(`Sulvo Report: ${command.reportType}`, data, command.format), command.outputPath);
+      return;
+    }
+    case "report-advanced-list": {
+      const reports = await authenticateAndListAdvancedReports(command.credentials, command.clientOptions);
+      await writeOutput(formatSulvoReport("Sulvo Advanced Reports", reports, command.format), command.outputPath);
+      return;
+    }
+    case "report-advanced-create": {
+      const saved = await authenticateAndSaveAdvancedReport(command.credentials, command.input, command.clientOptions);
+      await writeOutput(formatSulvoReport("Sulvo Advanced Report Saved", saved, command.format), command.outputPath);
+      return;
+    }
+    case "report-advanced-delete": {
+      await authenticateAndDeleteAdvancedReport(command.credentials, command.reportId, command.clientOptions);
+      await writeOutput(`Deleted advanced report ${command.reportId}.`, command.outputPath);
+      return;
+    }
+  }
+}
+
 function parseBenchmarksCommand(args: string[]): CliCommand {
   let vertical: PublisherVertical = "other";
   let format: "markdown" | "json" = "markdown";
@@ -1318,6 +1756,16 @@ export function usageText(): string {
     "  --api-url url          Sulvo API base URL (or SULVO_API_URL; defaults to production)",
     "  --api-timeout-ms value Request timeout from 1000 to 120000",
     `  types: ${SULVO_AD_UNIT_TYPES.join(", ")}`,
+    "",
+    "Sulvo reports:",
+    "  report <type> [--start YYYY-MM-DD --end YYYY-MM-DD] [--domain d]... [--ad-root r]... [--ad-provider p] [--json|--csv]",
+    `  read report types: ${SULVO_READ_REPORT_TYPES.join(", ")}`,
+    "  report direct-bidder <bidder> --start ... --end ...",
+    "  reads use the read-only API key: --api-key-env ENV (or SULVO_API_KEY), self-service from the Sulvo dashboard",
+    "  report advanced list --email value --password-env ENV",
+    "  report advanced create --report-type adUnit|dimensions|customData --to-address you@example.com (--immediate | --schedule --frequency daily) [--start --end] [--domain d]... [--ad-root r]... [--dimension country|device|os]... [--utm name]... [--name title] [--timezone tz] --email value --password-env ENV",
+    "  report advanced delete <reportId> --email value --password-env ENV",
+    "  (advanced reports are emailed/scheduled and use the password session, not the API key)",
     "",
     "Audit options:",
     "  --vertical news|sports|entertainment|technology|education|gaming|other",
