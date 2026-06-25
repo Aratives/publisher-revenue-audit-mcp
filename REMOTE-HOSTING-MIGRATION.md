@@ -112,8 +112,53 @@ A CLI is local code by definition. Choose:
    the `files` allowlist, the publish/release docs under `docs/`) once the npm path is
    formally retired.
 
-## Open questions for you
-- **Auth:** paste‑key bearer (recommended) or full OAuth 2.1?
-- **Signup uploads:** presigned/web flow, or drop document upload from MCP?
-- **CLI:** keep a thin authenticated client, or MCP‑only?
-- **Hosting:** extend the current Railway backend, or stand up a separate MCP service?
+## Decisions (locked 2026-06-25)
+- **Auth → OAuth 2.1.** Required: Claude custom connectors only accept OAuth (PKCE S256);
+  static bearer / user‑pasted keys are not supported in the connector UI. The CLI + API +
+  `mcp-remote` may still use a plain bearer (Sulvo key) since they bypass that UI, so the
+  server supports **both** modes over the same per‑request‑key seam.
+- **Signup uploads → dropped from MCP.** Direct users to the Sulvo dashboard to upload
+  earnings or connect their AdSense account (both already in Surge). No presigned plumbing.
+- **CLI → thin public client.** Publicly available, but only arg‑parsing + authenticated
+  HTTP calls to the hosted server; all real logic stays in the private hosted brain.
+- **Hosting → Railway, one service** (extend the existing backend; split later if needed).
+
+## OAuth 2.1 implementation (SDK‑grounded)
+
+The MCP SDK (`@modelcontextprotocol/sdk` v1.29.0) ships the OAuth machinery, so we implement
+a provider, not the protocol:
+- `server/auth/router.js` `mcpAuthRouter({ provider, issuerUrl, ... })` installs `/authorize`,
+  `/token`, `/register` (DCR), `/revoke`, and the AS + protected‑resource metadata endpoints,
+  with PKCE S256 and rate limiting handled for us.
+- `server/streamableHttp.js` `StreamableHTTPServerTransport` is the HTTP transport.
+- We implement `OAuthServerProvider`: `authorize()`, `challengeForAuthorizationCode()`,
+  `exchangeAuthorizationCode()`, `exchangeRefreshToken()`, `verifyAccessToken()`, `clientsStore`.
+
+**Identity model (v1 = self‑contained AS, no Surge changes).** Surge's `oauth.js` is Surge
+acting as an OAuth *client* to external providers (the AdSense connect flow) — it is NOT a
+Sulvo authorization server we can proxy to. So for v1 the MCP server is its own AS and the
+`authorize()` step authenticates the user by a **one‑time Sulvo API‑key exchange**: our hosted
+authorize page takes the user's Sulvo key, validates it against the Sulvo API, and issues OAuth
+tokens bound to it. The user pastes the key **once** at connector setup; thereafter Claude uses
+OAuth access/refresh tokens. **v2 upgrade:** swap that page for a real Surge SSO login redirect
+(needs a small Surge "authenticate + return identity" endpoint) without touching the rest.
+
+**Per‑request key flow.** `verifyAccessToken(token)` returns `AuthInfo` with
+`extra: { sulvoApiKey }`; the SDK delivers `authInfo` to every tool handler via the request
+`extra`. A new `resolveSulvoApiKeyForRequest(extra)` reads `extra.authInfo.extra.sulvoApiKey`
+and falls back to `SULVO_API_KEY` (so stdio/dev still works). This replaces the global
+`resolveSulvoApiKeyFromEnv()` reads in the tool handlers — the seam every auth mode shares.
+
+**Token store.** Authorization codes (short‑lived), access + refresh tokens, and the
+token→Sulvo‑key map. The Sulvo key is sensitive → encrypt at rest. In‑memory is fine for a
+single dev instance; production on Railway needs a shared store (Redis/DB) so tokens survive
+restarts and scale to >1 instance. Flag as a prod prerequisite.
+
+### Staged build
+1. **Per‑request key seam** — `resolveSulvoApiKeyForRequest(extra)` + thread `extra` through the
+   tool handlers (env fallback). Decision‑independent foundation; unit‑testable.
+2. **HTTP transport** — `src/mcp/http.ts` mounting `StreamableHTTPServerTransport` (keep stdio dev).
+3. **OAuth provider** — `SulvoOAuthProvider` (Option‑C key exchange) + `mcpAuthRouter`, token store.
+4. **Drop signup upload tool**, point to the dashboard; **audit** → internal backend URL.
+5. **Thin CLI** over the hosted API; **deploy** on Railway behind TLS; smoke‑test with a real key.
+6. Retire the public‑package machinery + stale publish docs.

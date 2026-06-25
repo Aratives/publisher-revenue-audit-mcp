@@ -2,6 +2,7 @@ import path from "node:path";
 import { realpath } from "node:fs/promises";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { z } from "zod";
 
 import { getPublisherMonetizationBenchmarks } from "../audit/benchmarks.js";
@@ -485,8 +486,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       focusedAd: z.boolean().optional().describe("Only valid for the display type."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
       if (input.size) adInput.size = input.size;
       if (input.placement !== undefined) adInput.placement = input.placement;
@@ -508,8 +509,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more interstitial ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const result = await createInterstitialUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -526,8 +527,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more sticky ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const result = await createAutoStickyUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -537,8 +538,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_ad_unit",
     "Delete a Sulvo ad unit by id for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment. The key's account must own the unit; the backend enforces ownership.",
     { adId: z.string().min(1).describe("The ad unit id to delete.") },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       await deleteAdUnit(input.adId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted ad unit ${input.adId}.` }] };
     },
@@ -563,8 +564,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       directBidder: z.string().optional().describe("Required for direct-bidder-analysis: the bidder name."),
       outputFormat: reportFormat,
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const query: SulvoReportQuery = {};
       if (input.start !== undefined) query.start = input.start;
       if (input.end !== undefined) query.end = input.end;
@@ -580,8 +581,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "list_sulvo_advanced_reports",
     "List the saved Sulvo advanced reports for the account. Requires SULVO_API_KEY (with the reports:read scope) in the server environment.",
     { outputFormat: reportFormat },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const reports = await listAdvancedReports(apiKey, {});
       return { content: [{ type: "text", text: cappedReportText(formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat)) }] };
     },
@@ -607,8 +608,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       reportId: z.string().optional().describe("Provide to update an existing saved report."),
       outputFormat: reportFormat,
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const report: SaveAdvancedReportInput = {
         reportType: input.reportType,
         toAddress: input.toAddress,
@@ -634,8 +635,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_advanced_report",
     "Delete a saved Sulvo advanced report by id. Requires SULVO_API_KEY (with the reports:write scope) in the server environment.",
     { reportId: z.string().min(1).describe("The advanced report id to delete.") },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       await deleteAdvancedReport(input.reportId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted advanced report ${input.reportId}.` }] };
     },
@@ -659,6 +660,17 @@ function cappedReportText(text: string): string {
     `\n\n…[truncated ${dropped} of ${text.length} characters to protect the agent context. ` +
     `Use the CLI (publisher-revenue-audit report … --format json) for the full result.]`
   );
+}
+
+// Resolve the Sulvo API key for a single tool call. In a remote/HTTP deployment the
+// per-user key arrives on the validated auth context — the OAuth provider's
+// verifyAccessToken() puts it in authInfo.extra.sulvoApiKey, and the SDK delivers
+// authInfo to every handler via `extra`. Over stdio there is no auth layer, so fall
+// back to SULVO_API_KEY from the environment (today's single-tenant behavior).
+function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
+  const fromAuth = extra.authInfo?.extra?.sulvoApiKey;
+  if (typeof fromAuth === "string" && fromAuth.trim()) return fromAuth.trim();
+  return resolveSulvoApiKeyFromEnv();
 }
 
 function signupOptionsFrom(): SulvoAccountApplicationOptions {
