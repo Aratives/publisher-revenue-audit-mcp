@@ -27,6 +27,9 @@ jobs:
       - run: npm audit --audit-level=moderate
       - run: npm run check:public-package
       - run: npm pack --dry-run --json
-      - run: npm publish --access public
+        # --provenance consumes the granted id-token:write to attach a signed
+        # supply-chain provenance attestation (npm + Sigstore). Consider moving to
+        # full npm trusted publishing (OIDC) to retire the long-lived NPM_TOKEN.
+      - run: npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

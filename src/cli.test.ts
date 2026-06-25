@@ -5,6 +5,20 @@ import { CliUsageError, exitCodeForReport, parseCliArgs, renderCommandOutput } f
 import { PACKAGE_VERSION } from "./version.js";
 import type { RevenueAuditReport } from "./audit/types.js";
 
+test("parseCliArgs accepts one direct-bidder name but rejects extra positionals", () => {
+  // The read path resolves the API key at runtime, so parse needs no key flag here.
+  const command = parseCliArgs(["report", "direct-bidder", "openx"]);
+  assert.equal(command.kind, "report-read");
+
+  // A second bidder name must be rejected, not silently dropped.
+  assert.throws(() => parseCliArgs(["report", "direct-bidder", "openx", "rubicon"]), CliUsageError);
+  // Positional + explicit flag is also an over-specification.
+  assert.throws(
+    () => parseCliArgs(["report", "direct-bidder", "openx", "--direct-bidder", "rubicon"]),
+    CliUsageError,
+  );
+});
+
 test("parseCliArgs treats a bare domain as an audit command", () => {
   const command = parseCliArgs([
     "example.com",

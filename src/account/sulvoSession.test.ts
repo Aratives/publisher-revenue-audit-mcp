@@ -6,6 +6,7 @@ import {
   resolveSulvoApiBaseUrl,
   resolveSulvoApiKey,
   resolveSulvoApiKeyFromEnv,
+  sulvoResponseError,
 } from "./sulvoSession.js";
 
 function restore(name: string, value: string | undefined): void {
@@ -39,6 +40,36 @@ test("resolveSulvoApiKey reads the explicit value then the env, treating blank a
   } finally {
     restore("SULVO_API_KEY", original);
   }
+});
+
+test("resolveSulvoApiKeyFromEnv error is scope-neutral (covers write tools, not just read)", () => {
+  const original = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    assert.throws(
+      () => resolveSulvoApiKeyFromEnv(),
+      (error: unknown) => {
+        assert.ok(error instanceof SulvoApiError);
+        assert.doesNotMatch(error.message, /Read-only/);
+        assert.match(error.message, /inventory:write|reports:write/);
+        return true;
+      },
+    );
+  } finally {
+    restore("SULVO_API_KEY", original);
+  }
+});
+
+test("sulvoResponseError surfaces an actionable scope hint for 401 and 403", () => {
+  const unauth = sulvoResponseError({}, 401);
+  assert.ok(unauth instanceof SulvoApiError);
+  assert.equal(unauth.status, 401);
+
+  const forbidden = sulvoResponseError({}, 403);
+  assert.ok(forbidden instanceof SulvoApiError);
+  assert.equal(forbidden.status, 403);
+  assert.match(forbidden.message, /403/);
+  assert.match(forbidden.message, /scope/);
 });
 
 test("resolveSulvoApiKeyFromEnv requires SULVO_API_KEY to be set", () => {

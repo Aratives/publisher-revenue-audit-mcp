@@ -24,6 +24,34 @@ test("normalizeTarget rejects unsafe local and internal targets", () => {
   assert.throws(() => normalizeTarget("http://example.com:8080"), UnsafeTargetError);
 });
 
+test("assertPublicResolvedAddresses caps how many resolved addresses it returns", () => {
+  const records = [
+    { address: "93.184.216.34", family: 4 },
+    { address: "93.184.216.35", family: 4 },
+    { address: "93.184.216.36", family: 4 },
+    { address: "93.184.216.37", family: 4 },
+    { address: "93.184.216.38", family: 4 },
+  ];
+  const resolved = assertPublicResolvedAddresses("example.com", records);
+  assert.equal(resolved.length, 3);
+  assert.deepEqual(
+    resolved.map((record) => record.address),
+    ["93.184.216.34", "93.184.216.35", "93.184.216.36"],
+  );
+});
+
+test("assertPublicResolvedAddresses validates every record before capping", () => {
+  // A private address beyond the cap must still be rejected — capping must never let
+  // an unsafe trailing record slip past the SSRF check.
+  const records = [
+    { address: "93.184.216.34", family: 4 },
+    { address: "93.184.216.35", family: 4 },
+    { address: "93.184.216.36", family: 4 },
+    { address: "10.0.0.1", family: 4 },
+  ];
+  assert.throws(() => assertPublicResolvedAddresses("example.com", records), UnsafeTargetError);
+});
+
 test("isPrivateOrReservedAddress identifies private and public addresses", () => {
   assert.equal(isPrivateOrReservedAddress("10.0.0.1"), true);
   assert.equal(isPrivateOrReservedAddress("172.16.0.1"), true);

@@ -570,7 +570,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       if (input.adRoots !== undefined) query.adRoots = input.adRoots;
       if (input.adProvider !== undefined) query.adProvider = input.adProvider;
       const data = await getReadReport(input.reportType, query, { apiKey }, { directBidder: input.directBidder });
-      return { content: [{ type: "text", text: formatSulvoReport(`Sulvo Report: ${input.reportType}`, data, input.outputFormat) }] };
+      return { content: [{ type: "text", text: cappedReportText(formatSulvoReport(`Sulvo Report: ${input.reportType}`, data, input.outputFormat)) }] };
     },
   );
 
@@ -581,7 +581,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     async (input) => {
       const apiKey = resolveSulvoApiKeyFromEnv();
       const reports = await listAdvancedReports(apiKey, {});
-      return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat) }] };
+      return { content: [{ type: "text", text: cappedReportText(formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat)) }] };
     },
   );
 
@@ -624,7 +624,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       if (input.name !== undefined) report.name = input.name;
       if (input.reportId !== undefined) report.reportId = input.reportId;
       const saved = await saveAdvancedReport(report, apiKey, {});
-      return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Report Saved", saved, input.outputFormat) }] };
+      return { content: [{ type: "text", text: cappedReportText(formatSulvoReport("Sulvo Advanced Report Saved", saved, input.outputFormat)) }] };
     },
   );
 
@@ -642,8 +642,29 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   return server;
 }
 
+// MCP tool results are injected verbatim into the calling agent's context window.
+// formatSulvoReport only row-caps the markdown path; json/csv serialize every row
+// up to the 2MB fetch ceiling, so a large by-date/bot-scores result could blow the
+// agent's context in one call. Cap the inline text and point the caller at the CLI
+// for the full export. The CLI is unaffected — it calls formatSulvoReport directly.
+const MAX_MCP_REPORT_CHARS = 50_000;
+
+function cappedReportText(text: string): string {
+  if (text.length <= MAX_MCP_REPORT_CHARS) return text;
+  const dropped = text.length - MAX_MCP_REPORT_CHARS;
+  return (
+    text.slice(0, MAX_MCP_REPORT_CHARS) +
+    `\n\n…[truncated ${dropped} of ${text.length} characters to protect the agent context. ` +
+    `Use the CLI (publisher-revenue-audit report … --format json) for the full result.]`
+  );
+}
+
 function signupOptionsFrom(): SulvoAccountApplicationOptions {
-  return {};
+  // Thread the upload sandbox root into the library so its upload helper enforces
+  // the same containment the MCP layer does (defense in depth). Only set for
+  // document uploads; harmless for the other signup calls.
+  const uploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
+  return uploadRoot ? { uploadRoot } : {};
 }
 
 // Trust assumption: SULVO_SIGNUP_UPLOAD_ROOT must not be writable by untrusted

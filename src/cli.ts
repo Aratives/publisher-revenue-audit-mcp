@@ -1138,6 +1138,7 @@ function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitPar
   const arg = args[index]!;
   switch (arg) {
     case "--api-key":
+      warnApiKeyArgUsage();
       state.apiKey = readValue(args, index + 1, arg);
       return index + 1;
     case "--api-key-env": {
@@ -1282,6 +1283,7 @@ function parseReportReadCommand(reportType: SulvoReadReportType, args: string[])
         directBidder = readValue(args, ++index, arg);
         break;
       case "--api-key":
+        warnApiKeyArgUsage();
         readOptions.apiKey = readValue(args, ++index, arg);
         break;
       case "--api-key-env": {
@@ -1317,6 +1319,13 @@ function parseReportReadCommand(reportType: SulvoReadReportType, args: string[])
   if (domains.length) query.domains = domains;
 
   if (reportType === "direct-bidder-analysis") {
+    // The bidder comes from --direct-bidder OR a single positional, never both and
+    // never with extras — match the strictness the other report types already apply
+    // so a fat-fingered second bidder is rejected instead of silently dropped.
+    const allowedPositionals = directBidder ? 0 : 1;
+    if (positionals.length > allowedPositionals) {
+      throw new CliUsageError(`Unexpected argument: ${positionals[allowedPositionals]}`);
+    }
     directBidder = directBidder ?? positionals[0];
     if (!directBidder) throw new CliUsageError("report direct-bidder requires a bidder name (positional or --direct-bidder).");
   } else if (positionals.length > 0) {
@@ -1486,6 +1495,7 @@ function parseReportCredOption(args: string[], index: number, state: ReportCredS
   const arg = args[index]!;
   switch (arg) {
     case "--api-key":
+      warnApiKeyArgUsage();
       state.apiKey = readValue(args, index + 1, arg);
       return index + 1;
     case "--api-key-env": {
@@ -1756,6 +1766,18 @@ async function writeOutput(value: string, outputPath?: string): Promise<void> {
 
 async function writeToStderr(value: string): Promise<void> {
   process.stderr.write(value);
+}
+
+// A key passed as --api-key <value> is visible in the process table (ps,
+// /proc/<pid>/cmdline, Task Manager) and persists in shell history. Warn once and
+// steer the user to --api-key-env, which never puts the secret on the command line.
+let warnedApiKeyArgUsage = false;
+function warnApiKeyArgUsage(): void {
+  if (warnedApiKeyArgUsage) return;
+  warnedApiKeyArgUsage = true;
+  process.stderr.write(
+    "warning: --api-key exposes the key in the process table and shell history; prefer --api-key-env ENV (or SULVO_API_KEY).\n",
+  );
 }
 
 export function usageText(): string {

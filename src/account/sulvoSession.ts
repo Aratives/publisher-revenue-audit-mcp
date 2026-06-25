@@ -57,8 +57,11 @@ export function resolveSulvoApiKey(value?: string): string {
 export function resolveSulvoApiKeyFromEnv(): string {
   const key = resolveSulvoApiKey();
   if (!key) {
+    // Scope-neutral: this resolver backs both read tools and the write/inventory
+    // tools, so the message must not imply only a read key is needed.
     throw new SulvoApiError(
-      "Read-only Sulvo report access requires SULVO_API_KEY (generate one in the Sulvo dashboard: Account Settings -> API key).",
+      "Sulvo access requires SULVO_API_KEY (generate one in the Sulvo dashboard: Account Settings -> API key). " +
+        "Write/inventory tools additionally need an owner-minted key with the inventory:write / reports:write scope.",
     );
   }
   return key;
@@ -101,6 +104,17 @@ export async function sulvoRequest(
 /** Map a non-2xx response to a SulvoApiError with a friendly message for auth/approval failures. */
 export function sulvoResponseError(body: unknown, status: number): SulvoApiError {
   if (status === 401) return new SulvoApiError("Sulvo request is unauthenticated or the session/API key is invalid or expired.", status);
+  if (status === 403) {
+    // Mirror the write path's actionable 403 (see adUnitError): a 403 here means the
+    // key authenticated but lacks the needed scope, or the resource isn't owned by
+    // this account — not a generic failure.
+    return new SulvoApiError(
+      "Sulvo request was forbidden (HTTP 403): the API key authenticated but lacks the required scope " +
+        "(e.g. reports:read / reports:write), or the targeted resource doesn't belong to this account. " +
+        "Mint a key with the needed scope in the Sulvo dashboard (Account Settings -> API key).",
+      status,
+    );
+  }
   return new SulvoApiError(formatApiError(body, status), status);
 }
 

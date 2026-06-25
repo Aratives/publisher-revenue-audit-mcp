@@ -80,6 +80,13 @@ export interface SulvoAccountApplicationOptions {
   maxResponseBytes?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Optional containment root for upload paths. When set, every resolved upload
+   * file must live inside this directory (symlinks resolved). The MCP layer always
+   * passes SULVO_SIGNUP_UPLOAD_ROOT here so library callers get the same sandbox the
+   * MCP enforces; CLI callers omit it (the operator chooses their own local files).
+   */
+  uploadRoot?: string;
 }
 
 export interface SulvoAccountApplicationResult {
@@ -410,8 +417,8 @@ export async function submitSulvoSignupDocuments(
   const userId = normalizeRequiredText(input.userId, "userId");
   if (input.adsenseFiles.length === 0) throw new SulvoAccountApplicationError("At least one AdSense policy-center file is required.");
   if (input.earningsFiles.length === 0) throw new SulvoAccountApplicationError("At least one earnings file is required.");
-  const adsenseFiles = await prepareUploadFiles(input.adsenseFiles, "AdSense policy-center");
-  const earningsFiles = await prepareUploadFiles(input.earningsFiles, "earnings");
+  const adsenseFiles = await prepareUploadFiles(input.adsenseFiles, "AdSense policy-center", options.uploadRoot);
+  const earningsFiles = await prepareUploadFiles(input.earningsFiles, "earnings", options.uploadRoot);
   validateUploadBatch([...adsenseFiles, ...earningsFiles]);
 
   const baseUrl = resolveSignupApiBaseUrl(options.apiUrl);
@@ -641,18 +648,34 @@ function buildEndpoint(baseUrl: URL, path: string): URL {
   return url;
 }
 
-async function prepareUploadFiles(filePaths: string[], label: string): Promise<PreparedUploadFile[]> {
+async function prepareUploadFiles(
+  filePaths: string[],
+  label: string,
+  uploadRoot?: string,
+): Promise<PreparedUploadFile[]> {
   if (filePaths.length > MAX_SIGNUP_UPLOAD_FILES_PER_FIELD) {
     throw new SulvoAccountApplicationError(`${label} uploads support at most ${MAX_SIGNUP_UPLOAD_FILES_PER_FIELD} files.`);
   }
-  return Promise.all(filePaths.map((filePath) => prepareUploadFile(filePath)));
+  // Resolve the containment root once (symlinks included) so every file is checked
+  // against the same real directory.
+  const realRoot = uploadRoot ? await realpath(path.resolve(uploadRoot)) : undefined;
+  return Promise.all(filePaths.map((filePath) => prepareUploadFile(filePath, realRoot)));
 }
 
-async function prepareUploadFile(filePath: string): Promise<PreparedUploadFile> {
+async function prepareUploadFile(filePath: string, realRoot?: string): Promise<PreparedUploadFile> {
   // Resolve symlinks so the dedup/size accounting keys on the real inode: two
   // paths (or symlinks) pointing at the same file collapse to one entry instead
   // of being counted/uploaded twice.
   const resolvedPath = await realpath(path.resolve(filePath));
+  // Defense in depth: when a containment root is supplied (the MCP layer always
+  // does), the symlink-resolved file must stay inside it, so a direct library
+  // caller can't read arbitrary local files. CLI callers pass no root by design.
+  if (realRoot) {
+    const relative = path.relative(realRoot, resolvedPath);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new SulvoAccountApplicationError(`Upload path escapes the allowed upload root: ${filePath}`);
+    }
+  }
   const fileStat = await stat(resolvedPath);
   if (!fileStat.isFile()) throw new SulvoAccountApplicationError(`Upload path is not a file: ${filePath}`);
   if (fileStat.size > MAX_SIGNUP_UPLOAD_BYTES) {
