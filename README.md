@@ -140,52 +140,52 @@ The normal `signup create-account` step mirrors the current UI requirement to se
 
 ## Ad Units (authenticated, approved accounts)
 
-Once a Sulvo account is approved, the CLI can create ad units directly against the authenticated dashboard API (`POST /api/sessions` for login, then `PUT /api/inventory/unit`). This is distinct from the unauthenticated audit/signup paths: it requires the publisher's dashboard email and password, and the Sulvo backend rejects accounts that are not approved (`Account must be upgraded in order to create ads`), which the CLI surfaces as a clear error.
+Once a Sulvo account is approved, the CLI can create and delete ad units directly against the `/api/v2/*` API (`PUT /api/v2/inventory/unit`, `DELETE /api/v2/inventory/unit/:adId`). Authorization is a **write-scoped API key** (`inventory:write`) — an account **owner** mints it in the Sulvo dashboard (**Account Settings → API key**); no password is involved. The Sulvo backend enforces scope + ownership and rejects accounts that are not approved (`Account must be upgraded in order to create ads`), which the CLI surfaces as a clear error.
 
 ```bash
-# Create a 300x250 display unit (password read from an env var, never argv)
-SULVO_PASSWORD="dashboard-password" \
-  publisher-revenue-audit ad-unit create example.com --type display --width 300 --height 250 \
-  --email publisher@example.com --password-env SULVO_PASSWORD --json
+# Create a 300x250 display unit (API key read from an env var, never argv)
+publisher-revenue-audit ad-unit create example.com --type display --width 300 --height 250 \
+  --api-key-env SULVO_API_KEY --json
 
-# Batch helpers
-publisher-revenue-audit ad-unit interstitial example.com --ad-type interstitial_desktop --ad-type interstitial_mobile --email publisher@example.com --password-env SULVO_PASSWORD
-publisher-revenue-audit ad-unit auto-sticky example.com --ad-type sticky_display --ad-type sticky_mobile --email publisher@example.com --password-env SULVO_PASSWORD
+# Batch helpers + delete
+publisher-revenue-audit ad-unit interstitial example.com --ad-type interstitial_desktop --ad-type interstitial_mobile --api-key-env SULVO_API_KEY
+publisher-revenue-audit ad-unit auto-sticky example.com --ad-type sticky_display --ad-type sticky_mobile --api-key-env SULVO_API_KEY
+publisher-revenue-audit ad-unit delete <adId> --api-key-env SULVO_API_KEY
 ```
 
-`SULVO_API_URL` overrides the API base (defaults to `https://surge.sulvo.com/api`; point at `https://staging.sulvo.com/api` to test). The create response includes the unit `_id` and container `root` used to build the on-page tag. CLI exit codes: `0` created, `2` account not yet approved, `3` auth/API error, `64` usage error.
+`SULVO_API_URL` overrides the API base (defaults to `https://surge.sulvo.com/api`; point at `https://staging.sulvo.com/api` to test). The create response includes the unit `_id` and container `root` used to build the on-page tag. CLI exit codes: `0` ok, `2` account not yet approved, `3` auth/API error, `64` usage error.
 
-The MCP equivalents — `create_sulvo_ad_unit`, `create_sulvo_interstitial_units`, `create_sulvo_auto_sticky_units` — read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server's environment rather than accepting a password as a tool argument, so credentials stay out of the model context and transcript.
+The MCP equivalents — `create_sulvo_ad_unit`, `create_sulvo_interstitial_units`, `create_sulvo_auto_sticky_units`, `delete_sulvo_ad_unit` — read `SULVO_API_KEY` from the MCP server's environment rather than accepting a credential as a tool argument, so the key stays out of the model context and transcript.
 
 ## Reports (authenticated)
 
-The reports service uses a **hybrid** auth model that matches what the Sulvo backend supports (it has no OAuth flow for programmatic clients):
+All report access — reads **and** the advanced-report builder — uses one self-service **API key** (`Authorization: Bearer`). Generate it in the Sulvo dashboard under **Account Settings → API key**, then set `SULVO_API_KEY` (or pass `--api-key-env ENV`). The Sulvo backend has no OAuth flow for programmatic clients; the key's scopes decide what it can do:
 
-- **Read reports** use a self-service, read-only **API key** (`Authorization: Bearer`) — generate one in the Sulvo dashboard under **Account Settings → API key**, then set `SULVO_API_KEY` (or pass `--api-key-env ENV`). These hit `/api/v1/*` and return rows inline.
-- **The advanced-report builder** (`adUnit` / `dimensions` / `customData`) is a *write* with no API-key path, so it uses the **password session** (`--email` + `--password-env`). Advanced reports are delivered by **email** (immediate or on a recurring schedule), not returned inline.
+- **Read reports** (hit `/api/v1/*` or `/api/v2/*`, return rows inline) need `reports:read` / `inventory:read` — present on every key by default.
+- **The advanced-report builder** (`adUnit` / `dimensions` / `customData`) writes via `/api/v2/*` and needs `reports:write`, which an account **owner** grants when minting the key. Advanced reports are delivered by **email** (immediate or on a recurring schedule), not returned inline; the saved-report **list** needs `reports:read`.
 
 ```bash
-# Read reports (API key)
+# Read reports
 SULVO_API_KEY=… publisher-revenue-audit report by-date --start 2026-06-01 --end 2026-06-07 --domain example.com --json
 publisher-revenue-audit report by-domain-and-ad-unit --start 2026-06-01 --end 2026-06-07 --api-key-env SULVO_API_KEY --csv
 publisher-revenue-audit report bot-scores --start 2026-06-01 --end 2026-06-07 --ad-root <root> --api-key-env SULVO_API_KEY
 publisher-revenue-audit report direct-bidder <bidder> --start 2026-06-01 --end 2026-06-01 --api-key-env SULVO_API_KEY
 publisher-revenue-audit report ad-units --api-key-env SULVO_API_KEY
 
-# Advanced report builder (password session, emailed/scheduled)
-SULVO_PASSWORD=… publisher-revenue-audit report advanced create --report-type dimensions --to-address you@example.com \
+# Advanced report builder (emailed/scheduled; needs a key with reports:write)
+publisher-revenue-audit report advanced create --report-type dimensions --to-address you@example.com \
   --immediate --start 2026-06-01 --end 2026-06-07 --domain example.com --dimension country \
-  --email publisher@example.com --password-env SULVO_PASSWORD
-SULVO_PASSWORD=… publisher-revenue-audit report advanced create --report-type customData --to-address you@example.com \
+  --api-key-env SULVO_API_KEY
+publisher-revenue-audit report advanced create --report-type customData --to-address you@example.com \
   --schedule --frequency weekly --domain example.com --utm campaign --timezone America/Los_Angeles --name "Weekly UTM" \
-  --email publisher@example.com --password-env SULVO_PASSWORD
-publisher-revenue-audit report advanced list --email publisher@example.com --password-env SULVO_PASSWORD
-publisher-revenue-audit report advanced delete <reportId> --email publisher@example.com --password-env SULVO_PASSWORD
+  --api-key-env SULVO_API_KEY
+publisher-revenue-audit report advanced list --api-key-env SULVO_API_KEY
+publisher-revenue-audit report advanced delete <reportId> --api-key-env SULVO_API_KEY
 ```
 
 Read report types: `by-date`, `by-date-and-ad-unit`, `by-domain-and-ad-unit`, `bot-filtering`, `bot-scores`, `invalid-activity`, `direct-bidder-analysis` (`direct-bidder`), `ad-units-by-domain` (`ad-units`). Tabular reads support `--format json|markdown|csv`; envelope shapes (e.g. bot reports) fall back to JSON for csv. Read exit codes: `0` ok, `3` auth/API error, `64` usage.
 
-The MCP equivalents read the same env credentials: `get_sulvo_report` (uses `SULVO_API_KEY`) and `list_sulvo_advanced_reports` / `save_sulvo_advanced_report` / `delete_sulvo_advanced_report` (use `SULVO_EMAIL` / `SULVO_PASSWORD`).
+The MCP equivalents all read `SULVO_API_KEY` from the server env: `get_sulvo_report`, `list_sulvo_advanced_reports`, `save_sulvo_advanced_report`, `delete_sulvo_advanced_report`.
 
 ## Tools
 
@@ -257,11 +257,12 @@ The signup tools can create a pending account and submit review material, but th
 
 ### Authenticated Ad-Unit Tools
 
-For approved accounts, these tools create real inventory against the authenticated dashboard API. They read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server environment (never as tool arguments), and the Sulvo backend rejects unapproved accounts:
+For approved accounts, these tools create real inventory against the `/api/v2/*` API. They read a write-scoped `SULVO_API_KEY` (`inventory:write`) from the MCP server environment (never as tool arguments), and the Sulvo backend enforces scope, ownership, and the approval gate:
 
 - `create_sulvo_ad_unit`: create one ad unit (`domain`, `type`, optional `size`/`placement`/`custom`/`focusedAd`). Returns the unit id and container root.
 - `create_sulvo_interstitial_units`: create interstitial units for one or more `adTypes`.
 - `create_sulvo_auto_sticky_units`: create auto-sticky units for one or more `adTypes`.
+- `delete_sulvo_ad_unit`: delete an ad unit by `adId` (the key's account must own it).
 
 ## Optional Diagnostics
 

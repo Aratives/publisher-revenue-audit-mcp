@@ -23,17 +23,17 @@ import {
 } from "../signup/accountApplication.js";
 import {
   SULVO_AD_UNIT_TYPES,
-  authenticateAndCreateAdUnit,
-  authenticateAndCreateAutoStickyUnits,
-  authenticateAndCreateInterstitialUnits,
+  createSulvoAdUnit,
+  createSulvoAutoStickyUnits,
+  createSulvoInterstitialUnits,
+  deleteSulvoAdUnit,
   formatSulvoAdUnitResult,
-  resolveSulvoCredentialsFromEnv,
 } from "../account/adUnits.js";
 import {
   SULVO_READ_REPORT_TYPES,
-  authenticateAndDeleteAdvancedReport,
-  authenticateAndListAdvancedReports,
-  authenticateAndSaveAdvancedReport,
+  deleteAdvancedReport as deleteAdvancedReportImpl,
+  listAdvancedReports as listAdvancedReportsImpl,
+  saveAdvancedReport as saveAdvancedReportImpl,
   formatSulvoReport,
   getSulvoReadReport,
   resolveSulvoApiKeyFromEnv,
@@ -205,13 +205,14 @@ export interface PublisherRevenueMcpDependencies {
   verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
   getSignupStatus?: typeof getSulvoSignupStatus;
   submitSignupDocuments?: typeof submitSulvoSignupDocuments;
-  createAdUnit?: typeof authenticateAndCreateAdUnit;
-  createInterstitialUnits?: typeof authenticateAndCreateInterstitialUnits;
-  createAutoStickyUnits?: typeof authenticateAndCreateAutoStickyUnits;
+  createAdUnit?: typeof createSulvoAdUnit;
+  createInterstitialUnits?: typeof createSulvoInterstitialUnits;
+  createAutoStickyUnits?: typeof createSulvoAutoStickyUnits;
+  deleteAdUnit?: typeof deleteSulvoAdUnit;
   getReadReport?: typeof getSulvoReadReport;
-  listAdvancedReports?: typeof authenticateAndListAdvancedReports;
-  saveAdvancedReport?: typeof authenticateAndSaveAdvancedReport;
-  deleteAdvancedReport?: typeof authenticateAndDeleteAdvancedReport;
+  listAdvancedReports?: typeof listAdvancedReportsImpl;
+  saveAdvancedReport?: typeof saveAdvancedReportImpl;
+  deleteAdvancedReport?: typeof deleteAdvancedReportImpl;
 }
 
 export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
@@ -224,13 +225,14 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const verifySignupAdsTxt = dependencies.verifySignupAdsTxt ?? verifySulvoSignupAdsTxt;
   const getSignupStatus = dependencies.getSignupStatus ?? getSulvoSignupStatus;
   const submitSignupDocuments = dependencies.submitSignupDocuments ?? submitSulvoSignupDocuments;
-  const createAdUnit = dependencies.createAdUnit ?? authenticateAndCreateAdUnit;
-  const createInterstitialUnits = dependencies.createInterstitialUnits ?? authenticateAndCreateInterstitialUnits;
-  const createAutoStickyUnits = dependencies.createAutoStickyUnits ?? authenticateAndCreateAutoStickyUnits;
+  const createAdUnit = dependencies.createAdUnit ?? createSulvoAdUnit;
+  const createInterstitialUnits = dependencies.createInterstitialUnits ?? createSulvoInterstitialUnits;
+  const createAutoStickyUnits = dependencies.createAutoStickyUnits ?? createSulvoAutoStickyUnits;
+  const deleteAdUnit = dependencies.deleteAdUnit ?? deleteSulvoAdUnit;
   const getReadReport = dependencies.getReadReport ?? getSulvoReadReport;
-  const listAdvancedReports = dependencies.listAdvancedReports ?? authenticateAndListAdvancedReports;
-  const saveAdvancedReport = dependencies.saveAdvancedReport ?? authenticateAndSaveAdvancedReport;
-  const deleteAdvancedReport = dependencies.deleteAdvancedReport ?? authenticateAndDeleteAdvancedReport;
+  const listAdvancedReports = dependencies.listAdvancedReports ?? listAdvancedReportsImpl;
+  const saveAdvancedReport = dependencies.saveAdvancedReport ?? saveAdvancedReportImpl;
+  const deleteAdvancedReport = dependencies.deleteAdvancedReport ?? deleteAdvancedReportImpl;
 
   const server = new McpServer({
     name: "publisher-revenue-screen",
@@ -457,14 +459,14 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   );
 
   // Authenticated ad-unit tools. These create REAL inventory and require an
-  // APPROVED Sulvo account. Credentials come from SULVO_EMAIL / SULVO_PASSWORD in
-  // the server environment — never as tool arguments — so the password stays out
-  // of the model context and transcript. The backend rejects unapproved accounts.
+  // APPROVED Sulvo account. Authorization is a write-scoped SULVO_API_KEY
+  // (inventory:write) from the server environment — never a tool argument — so no
+  // password is handled here. The backend enforces scope, ownership, and approval.
   const adUnitTypeEnum = z.enum(SULVO_AD_UNIT_TYPES as unknown as [SulvoAdUnitType, ...SulvoAdUnitType[]]);
 
   server.tool(
     "create_sulvo_ad_unit",
-    "Create a Sulvo ad unit for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment (never passed as arguments). The Sulvo account must be approved; the backend rejects unapproved accounts. Returns the created unit id and container root.",
+    "Create a Sulvo ad unit for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment, never passed as an argument — an account owner mints a write-scoped key in the Sulvo dashboard (Account Settings -> API key). The Sulvo account must be approved; the backend rejects unapproved accounts. Returns the created unit id and container root.",
     {
       domain: z.string().min(1).describe("Publisher domain the ad unit belongs to."),
       type: adUnitTypeEnum.describe("Ad unit type."),
@@ -482,20 +484,20 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
+      const apiKey = resolveSulvoApiKeyFromEnv();
       const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
       if (input.size) adInput.size = input.size;
       if (input.placement !== undefined) adInput.placement = input.placement;
       if (input.custom !== undefined) adInput.custom = input.custom;
       if (input.focusedAd !== undefined) adInput.focusedAd = input.focusedAd;
-      const result = await createAdUnit(credentials, adInput, {});
+      const result = await createAdUnit(adInput, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
   );
 
   server.tool(
     "create_sulvo_interstitial_units",
-    "Create Sulvo interstitial ad units (tagless) for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    "Create Sulvo interstitial ad units (tagless) for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment.",
     {
       domain: z.string().min(1).describe("Publisher domain the units belong to."),
       adTypes: z
@@ -505,15 +507,15 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
-      const result = await createInterstitialUnits(credentials, { domain: input.domain, adTypes: input.adTypes }, {});
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      const result = await createInterstitialUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
   );
 
   server.tool(
     "create_sulvo_auto_sticky_units",
-    "Create Sulvo auto-sticky ad units for an approved, authenticated publisher. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    "Create Sulvo auto-sticky ad units for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment.",
     {
       domain: z.string().min(1).describe("Publisher domain the units belong to."),
       adTypes: z
@@ -523,15 +525,26 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
-      const result = await createAutoStickyUnits(credentials, { domain: input.domain, adTypes: input.adTypes }, {});
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      const result = await createAutoStickyUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
   );
 
+  server.tool(
+    "delete_sulvo_ad_unit",
+    "Delete a Sulvo ad unit by id for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment. The key's account must own the unit; the backend enforces ownership.",
+    { adId: z.string().min(1).describe("The ad unit id to delete.") },
+    async (input) => {
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      await deleteAdUnit(input.adId, apiKey, {});
+      return { content: [{ type: "text", text: `Deleted ad unit ${input.adId}.` }] };
+    },
+  );
+
   // ---- Reports ----------------------------------------------------------------
-  // Reads use the read-only API key (SULVO_API_KEY in the server env); the advanced
-  // builder (writes/scheduling) uses the password session (SULVO_EMAIL/SULVO_PASSWORD).
+  // Reads use SULVO_API_KEY (read scopes); the advanced builder (writes/scheduling
+  // and the saved-report list) uses the same key with reports:write / reports:read.
   const reportTypeEnum = z.enum(SULVO_READ_REPORT_TYPES as unknown as [SulvoReadReportType, ...SulvoReadReportType[]]);
   const reportFormat = z.enum(["markdown", "json", "csv"]).default("markdown").optional();
 
@@ -563,18 +576,18 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
 
   server.tool(
     "list_sulvo_advanced_reports",
-    "List the saved Sulvo advanced reports for the account. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    "List the saved Sulvo advanced reports for the account. Requires SULVO_API_KEY (with the reports:read scope) in the server environment.",
     { outputFormat: reportFormat },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
-      const reports = await listAdvancedReports(credentials, {});
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      const reports = await listAdvancedReports(apiKey, {});
       return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat) }] };
     },
   );
 
   server.tool(
     "save_sulvo_advanced_report",
-    "Create/update a Sulvo advanced report (adUnit, dimensions, or customData), run immediately (emailed) or on a recurring schedule. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment. Note: advanced reports are delivered by email, not returned inline.",
+    "Create/update a Sulvo advanced report (adUnit, dimensions, or customData), run immediately (emailed) or on a recurring schedule. Requires SULVO_API_KEY (with the reports:write scope) in the server environment. Note: advanced reports are delivered by email, not returned inline.",
     {
       reportType: z.enum(["adUnit", "dimensions", "customData"]).describe("Advanced report type."),
       toAddress: z.string().email().describe("Email address the report is delivered to."),
@@ -593,7 +606,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: reportFormat,
     },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
+      const apiKey = resolveSulvoApiKeyFromEnv();
       const report: SaveAdvancedReportInput = {
         reportType: input.reportType,
         toAddress: input.toAddress,
@@ -610,18 +623,18 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       if (input.timeZone !== undefined) report.timeZone = input.timeZone;
       if (input.name !== undefined) report.name = input.name;
       if (input.reportId !== undefined) report.reportId = input.reportId;
-      const saved = await saveAdvancedReport(credentials, report, {});
+      const saved = await saveAdvancedReport(report, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoReport("Sulvo Advanced Report Saved", saved, input.outputFormat) }] };
     },
   );
 
   server.tool(
     "delete_sulvo_advanced_report",
-    "Delete a saved Sulvo advanced report by id. Requires SULVO_EMAIL and SULVO_PASSWORD in the server environment.",
+    "Delete a saved Sulvo advanced report by id. Requires SULVO_API_KEY (with the reports:write scope) in the server environment.",
     { reportId: z.string().min(1).describe("The advanced report id to delete.") },
     async (input) => {
-      const credentials = resolveSulvoCredentialsFromEnv();
-      await deleteAdvancedReport(credentials, input.reportId, {});
+      const apiKey = resolveSulvoApiKeyFromEnv();
+      await deleteAdvancedReport(input.reportId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted advanced report ${input.reportId}.` }] };
     },
   );

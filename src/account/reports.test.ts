@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 
 import {
   SulvoApiError,
+  deleteAdvancedReport,
   formatSulvoReport,
   getDirectBidderAnalysisReport,
   getReportByDate,
+  listAdvancedReports,
   saveAdvancedReport,
-  type SulvoSession,
 } from "./reports.js";
 
 const API = "https://surge.sulvo.test/api";
-const SESSION: SulvoSession = { cookies: "ac_tk=access-1; rf_tk=refresh-1", user: {} };
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -85,11 +85,13 @@ test("getDirectBidderAnalysisReport passes the bidder and returns the keyed enve
   );
 });
 
-test("saveAdvancedReport posts via the session cookie and validates input", async () => {
+test("saveAdvancedReport posts to /api/v2 with the Bearer key and validates input", async () => {
+  let receivedAuth: unknown;
   let receivedCookie: unknown;
   let receivedBody: Record<string, unknown> | undefined;
   const fetchImpl: typeof fetch = async (url, init) => {
-    assert.equal(String(url), "https://surge.sulvo.test/api/reports/save-advanced-report");
+    assert.equal(String(url), "https://surge.sulvo.test/api/v2/reports/save-advanced-report");
+    receivedAuth = (init?.headers as Record<string, string>).authorization;
     receivedCookie = (init?.headers as Record<string, string>).cookie;
     receivedBody = JSON.parse(String(init?.body));
     return jsonResponse({ data: { _id: "rep-1", reportType: "dimensions" } });
@@ -97,17 +99,48 @@ test("saveAdvancedReport posts via the session cookie and validates input", asyn
 
   const saved = await saveAdvancedReport(
     { reportType: "dimensions", toAddress: "Me@Example.com", immediateRun: true, domains: ["https://www.example.com/"], dimensions: ["country"] },
-    SESSION,
+    "key-123",
     { apiUrl: API, fetchImpl },
   );
 
-  assert.equal(receivedCookie, "ac_tk=access-1; rf_tk=refresh-1");
+  assert.equal(receivedAuth, "Bearer key-123");
+  assert.equal(receivedCookie, undefined); // writes use the key, not a session cookie
   assert.equal(receivedBody?.reportType, "dimensions");
   assert.equal(receivedBody?.toAddress, "me@example.com");
   assert.equal(receivedBody?.immediateRun, true);
   assert.deepEqual(receivedBody?.domains, ["example.com"]);
   assert.deepEqual(receivedBody?.dimensions, ["country"]);
   assert.equal((saved as { _id?: string })._id, "rep-1");
+});
+
+test("listAdvancedReports GETs /api/v2 with the Bearer key", async () => {
+  let receivedMethod: unknown;
+  let receivedAuth: unknown;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    receivedMethod = init?.method;
+    receivedAuth = (init?.headers as Record<string, string>).authorization;
+    assert.equal(String(url), "https://surge.sulvo.test/api/v2/reports/advanced-reports");
+    return jsonResponse({ data: [{ _id: "rep-1" }, { _id: "rep-2" }] });
+  };
+  const reports = await listAdvancedReports("key-123", { apiUrl: API, fetchImpl });
+  assert.equal(receivedMethod, "GET");
+  assert.equal(receivedAuth, "Bearer key-123");
+  assert.equal(reports.length, 2);
+});
+
+test("deleteAdvancedReport sends DELETE with the Bearer key and requires an id", async () => {
+  let receivedUrl = "";
+  let receivedMethod: unknown;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    receivedUrl = String(url);
+    receivedMethod = init?.method;
+    return jsonResponse({ data: { deleted: true } });
+  };
+  await deleteAdvancedReport("rep 9", "key-123", { apiUrl: API, fetchImpl });
+  assert.equal(receivedMethod, "DELETE");
+  assert.equal(new URL(receivedUrl).pathname, "/api/v2/reports/delete-advanced-report/rep%209");
+
+  await assert.rejects(() => deleteAdvancedReport("  ", "key-123", { apiUrl: API, fetchImpl }), SulvoApiError);
 });
 
 test("saveAdvancedReport rejects invalid input before calling the API", async () => {
@@ -118,17 +151,17 @@ test("saveAdvancedReport rejects invalid input before calling the API", async ()
   };
   // bad report type
   await assert.rejects(
-    () => saveAdvancedReport({ reportType: "bogus" as never, toAddress: "me@x.com", immediateRun: true, domains: ["example.com"] }, SESSION, { apiUrl: API, fetchImpl }),
+    () => saveAdvancedReport({ reportType: "bogus" as never, toAddress: "me@x.com", immediateRun: true, domains: ["example.com"] }, "key", { apiUrl: API, fetchImpl }),
     SulvoApiError,
   );
   // scheduled without frequency
   await assert.rejects(
-    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: false, domains: ["example.com"] }, SESSION, { apiUrl: API, fetchImpl }),
+    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: false, domains: ["example.com"] }, "key", { apiUrl: API, fetchImpl }),
     SulvoApiError,
   );
   // no target
   await assert.rejects(
-    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: true }, SESSION, { apiUrl: API, fetchImpl }),
+    () => saveAdvancedReport({ reportType: "adUnit", toAddress: "me@x.com", immediateRun: true }, "key", { apiUrl: API, fetchImpl }),
     SulvoApiError,
   );
   assert.equal(called, false);

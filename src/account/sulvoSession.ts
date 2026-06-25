@@ -5,20 +5,6 @@ const DEFAULT_SULVO_API_URL = "https://surge.sulvo.com/api";
 const DEFAULT_SULVO_TIMEOUT_MS = 30_000;
 const DEFAULT_SULVO_MAX_RESPONSE_BYTES = 2_000_000;
 
-// Authenticated session cookies set by POST /api/sessions (the password-login path,
-// used for write operations the read-only API key cannot perform).
-const SESSION_COOKIE_NAMES = new Set(["ac_tk", "rf_tk"]);
-
-export interface SulvoCredentials {
-  email: string;
-  password: string;
-}
-
-export interface SulvoSession {
-  cookies: string;
-  user: Record<string, unknown>;
-}
-
 export interface SulvoClientOptions {
   apiUrl?: string;
   timeoutMs?: number;
@@ -58,21 +44,11 @@ export function resolveSulvoApiBaseUrl(value?: string): URL {
   return parsed;
 }
 
-/** Read password-login credentials from the environment (used by MCP tools, which never take a password argument). */
-export function resolveSulvoCredentialsFromEnv(): SulvoCredentials {
-  const email = (process.env.SULVO_EMAIL ?? "").trim();
-  const password = process.env.SULVO_PASSWORD ?? "";
-  if (!email || !password) {
-    throw new SulvoApiError(
-      "This action requires SULVO_EMAIL and SULVO_PASSWORD to be set in the server environment.",
-    );
-  }
-  return { email, password };
-}
-
 /**
- * Resolve the read-only programmatic API key (Authorization: Bearer) for the /api/v1/* report reads.
- * Self-service: publishers generate it in the Sulvo dashboard (Account Settings -> API key).
+ * Resolve the programmatic API key (Authorization: Bearer). One self-service key
+ * (Sulvo dashboard -> Account Settings -> API key) now authorizes both report reads
+ * (/api/v1/* and /api/v2/*) and, when minted with write scopes by an account owner,
+ * publisher writes on /api/v2/* — so no password session is needed.
  */
 export function resolveSulvoApiKey(value?: string): string {
   return firstNonEmpty(value, process.env.SULVO_API_KEY);
@@ -88,37 +64,11 @@ export function resolveSulvoApiKeyFromEnv(): string {
   return key;
 }
 
-export async function loginToSulvo(input: SulvoCredentials, options: SulvoClientOptions = {}): Promise<SulvoSession> {
-  const email = normalizeEmail(input.email);
-  if (!input.password) throw new SulvoApiError("A Sulvo account password is required.");
-  const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
-
-  const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "sessions"), {
-    method: "POST",
-    body: { email, password: input.password },
-    options,
-  });
-
-  if (!response.ok) {
-    throw new SulvoApiError(
-      response.status === 401 ? "Sulvo login failed: invalid email or password." : formatApiError(body, response.status),
-      response.status,
-    );
-  }
-
-  const cookies = extractSessionCookies(response);
-  if (!cookies) throw new SulvoApiError("Sulvo login did not return a session cookie.");
-  const data = extractData(body);
-  const user = isRecord(data.user) ? data.user : isRecord(data) ? data : {};
-  return { cookies, user };
-}
-
 export async function sulvoRequest(
   url: URL,
   config: {
     method: "GET" | "POST" | "PUT" | "DELETE";
     body?: Record<string, unknown>;
-    cookies?: string;
     apiKey?: string;
     options: SulvoClientOptions;
   },
@@ -131,7 +81,6 @@ export async function sulvoRequest(
   };
   if (config.body !== undefined) headers["content-type"] = "application/json";
   if (config.apiKey) headers["authorization"] = `Bearer ${config.apiKey}`;
-  if (config.cookies) headers["cookie"] = config.cookies;
 
   return fetchJsonWithLimits({
     url,
@@ -162,19 +111,6 @@ export function buildEndpoint(baseUrl: URL, path: string): URL {
   return url;
 }
 
-function extractSessionCookies(response: Response): string {
-  const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-  const setCookies = typeof getSetCookie === "function" ? getSetCookie.call(response.headers) : [];
-  const pairs: string[] = [];
-  for (const raw of setCookies) {
-    const pair = raw.split(";", 1)[0]?.trim();
-    if (!pair) continue;
-    const name = pair.split("=", 1)[0];
-    if (SESSION_COOKIE_NAMES.has(name)) pairs.push(pair);
-  }
-  return pairs.join("; ");
-}
-
 function resolveTimeoutMs(value?: number): number {
   if (value === undefined) return DEFAULT_SULVO_TIMEOUT_MS;
   return validateTimeoutMs(value, {
@@ -183,14 +119,6 @@ function resolveTimeoutMs(value?: number): number {
     label: "Sulvo API timeout",
     makeError: (message) => new SulvoApiError(message),
   });
-}
-
-export function normalizeEmail(value: string): string {
-  const email = value.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new SulvoApiError("A valid email address is required.");
-  }
-  return email;
 }
 
 export function normalizeDomain(value: string): string {
