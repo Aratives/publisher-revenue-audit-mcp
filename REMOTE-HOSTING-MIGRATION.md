@@ -169,8 +169,9 @@ restarts and scale to >1 instance. Flag as a prod prerequisite.
   at `/mcp` behind `requireBearerAuth`, per‑session transports, `/healthz`.
 - ✅ **Stage 3** — `SulvoOAuthProvider` + `InMemoryOAuthStore` (AES‑256‑GCM‑encrypted keys) +
   the `/sulvo-login` key‑exchange + 9 security tests. Adversarially verified.
-- ⏳ **Stage 4** — drop `submit_sulvo_signup_documents` from the MCP (it needs local files; replace
-  with a dashboard pointer) and update the smoke/server tests. Deferred — touches the tool list.
+- ✅ **Stage 4** — `submit_sulvo_signup_documents` is now a dashboard pointer (no local-file params);
+  the MCP upload machinery (`resolveMcpUploadPath`, `SULVO_SIGNUP_UPLOAD_ROOT`) is removed. The
+  library upload path stays for the CLI. Audit → internal backend URL is a deploy-time env (`SULVO_AUDIT_API_URL`).
 - ⏳ **Stage 5** — thin public CLI over the hosted API. Deferred: needs its own small design (the CLI
   talks to the hosted brain via MCP‑over‑HTTP or a small REST surface).
 

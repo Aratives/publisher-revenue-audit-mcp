@@ -223,8 +223,9 @@ export function makeSulvoApiKeyValidator(options: SulvoClientOptions = {}): Sulv
   };
 }
 
-/** Default validator (production: live Sulvo API). */
-export const validateSulvoApiKey: SulvoApiKeyValidator = makeSulvoApiKeyValidator();
+/** Default validator (production: live Sulvo API). A short timeout keeps a login POST
+ *  from hanging on the upstream's full 30s budget while a key is verified. */
+export const validateSulvoApiKey: SulvoApiKeyValidator = makeSulvoApiKeyValidator({ timeoutMs: 10_000 });
 
 /** Build the production provider + app from the environment and start listening. */
 export function startMcpHttpServer(): void {
