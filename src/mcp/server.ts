@@ -667,7 +667,7 @@ function cappedReportText(text: string): string {
 // verifyAccessToken() puts it in authInfo.extra.sulvoApiKey, and the SDK delivers
 // authInfo to every handler via `extra`. Over stdio there is no auth layer, so fall
 // back to SULVO_API_KEY from the environment (today's single-tenant behavior).
-function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
+export function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
   const fromAuth = extra.authInfo?.extra?.sulvoApiKey;
   if (typeof fromAuth === "string" && fromAuth.trim()) return fromAuth.trim();
   return resolveSulvoApiKeyFromEnv();

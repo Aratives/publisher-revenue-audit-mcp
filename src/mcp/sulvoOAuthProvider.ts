@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import type { Response } from "express";
 import type {
@@ -70,7 +70,8 @@ function escapeHtml(value: string): string {
 export class SulvoOAuthProvider implements OAuthServerProvider {
   private readonly store: OAuthStore;
   private readonly validateSulvoApiKey: SulvoApiKeyValidator;
-  private readonly loginPath: string;
+  /** Public so the HTTP app mounts the login route at the same path the form posts to. */
+  readonly loginPath: string;
   private readonly accessTtl: number;
   private readonly refreshTtl: number;
   private readonly codeTtl: number;
@@ -300,9 +301,4 @@ ${errorBlock}
       scope: scopes.join(" ") || undefined,
     };
   }
-}
-
-/** A random opaque identifier (used for tickets/ids where needed). */
-export function opaqueId(): string {
-  return randomUUID();
 }

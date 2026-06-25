@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import express, { type Express, type Request, type RequestHandler } from "express";
+import express, { type Express, type Request, type Response, type RequestHandler } from "express";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -9,18 +9,30 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 
+import { listAdvancedReports } from "../account/reports.js";
+import { SulvoApiError, type SulvoClientOptions } from "../account/sulvoSession.js";
+import { createServer } from "./server.js";
+import { InMemoryOAuthStore } from "./oauthStore.js";
+import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvider.js";
+
 /** A stable per-user subject (client + Sulvo key) used to bind a session to its owner. */
-function ownerSubject(auth: AuthInfo | undefined): string {
+export function ownerSubject(auth: AuthInfo | undefined): string {
   const clientId = auth?.clientId ?? "";
   const key = typeof auth?.extra?.sulvoApiKey === "string" ? auth.extra.sulvoApiKey : "";
+  // Length-prefix clientId so no choice of clientId/key boundary collides two distinct
+  // principals onto one subject (e.g. ("a b","c") vs ("a","b c")).
   return createHash("sha256").update(String(clientId.length)).update(".").update(clientId).update(key).digest("base64url");
 }
 
 /** Minimal fixed-window per-IP limiter (no extra dependency) for the unauthenticated login route. */
-function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestHandler {
+export function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestHandler {
   const hits = new Map<string, { count: number; resetAt: number }>();
   return (req, res, next) => {
     const now = Date.now();
+    // Opportunistic sweep so a scan across many distinct IPs can't grow the map without bound.
+    if (hits.size > 10_000) {
+      for (const [ip, entry] of hits) if (entry.resetAt < now) hits.delete(ip);
+    }
     const ip = req.ip ?? "unknown";
     const entry = hits.get(ip);
     if (!entry || entry.resetAt < now) {
@@ -37,12 +49,6 @@ function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestHandler 
   };
 }
 
-import { listAdvancedReports } from "../account/reports.js";
-import { SulvoApiError } from "../account/sulvoSession.js";
-import { createServer } from "./server.js";
-import { InMemoryOAuthStore } from "./oauthStore.js";
-import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvider.js";
-
 export interface McpHttpAppConfig {
   provider: SulvoOAuthProvider;
   /** Public issuer/base URL of this server (e.g. https://mcp.sulvo.com). */
@@ -50,11 +56,18 @@ export interface McpHttpAppConfig {
   /** Factory for a fresh MCP server per session. */
   makeServer: () => McpServer;
   mcpPath?: string;
-  loginPath?: string;
   scopesSupported?: string[];
   resourceName?: string;
   /** Cap on concurrent MCP sessions (bounds authenticated memory growth). */
   maxSessions?: number;
+  /** Sessions idle longer than this are reaped (default 30 min). */
+  sessionIdleMs?: number;
+}
+
+interface Session {
+  transport: StreamableHTTPServerTransport;
+  owner: string;
+  lastSeen: number;
 }
 
 /**
@@ -64,7 +77,11 @@ export interface McpHttpAppConfig {
  */
 export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   const mcpPath = config.mcpPath ?? "/mcp";
-  const loginPath = config.loginPath ?? "/sulvo-login";
+  // Single source of truth: the login route mounts at the same path the form posts to.
+  const loginPath = config.provider.loginPath;
+  const maxSessions = config.maxSessions ?? 5000;
+  const sessionIdleMs = config.sessionIdleMs ?? 30 * 60_000;
+
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1); // real client IP behind the platform proxy (per-IP limiter)
@@ -108,18 +125,29 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
 
   // One transport per MCP session; the per-request Sulvo identity flows via req.auth →
   // authInfo → the tool handlers' sulvoApiKeyForRequest(extra).
-  const maxSessions = config.maxSessions ?? 5000;
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; owner: string }>();
+  const sessions = new Map<string, Session>();
+
+  /** Close + drop sessions that have gone idle, so abandoned ones don't hold slots/memory. */
+  const reapIdleSessions = (): void => {
+    const cutoff = Date.now() - sessionIdleMs;
+    for (const [id, session] of sessions) {
+      if (session.lastSeen < cutoff) {
+        sessions.delete(id);
+        void Promise.resolve(session.transport.close()).catch(() => undefined);
+      }
+    }
+  };
 
   /** Look up a session and reject (404) if it isn't owned by the requesting principal. */
-  const ownedSession = (req: Request, res: express.Response): StreamableHTTPServerTransport | undefined => {
+  const ownedSession = (req: Request, res: Response): StreamableHTTPServerTransport | undefined => {
     const sessionId = req.headers["mcp-session-id"];
-    const entry = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-    if (!entry || entry.owner !== ownerSubject(req.auth)) {
+    const session = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
+    if (!session || session.owner !== ownerSubject(req.auth)) {
       res.status(404).send("Invalid or missing mcp-session-id.");
       return undefined;
     }
-    return entry.transport;
+    session.lastSeen = Date.now();
+    return session.transport;
   };
 
   app.post(mcpPath, auth, express.json(), async (req, res) => {
@@ -138,6 +166,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       });
       return;
     }
+    reapIdleSessions(); // reclaim idle slots before enforcing the cap
     if (sessions.size >= maxSessions) {
       res.status(503).json({ jsonrpc: "2.0", error: { code: -32000, message: "Server busy; retry shortly." }, id: null });
       return;
@@ -146,17 +175,25 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
-        sessions.set(sid, { transport, owner });
+        sessions.set(sid, { transport, owner, lastSeen: Date.now() });
       },
     });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
-    await config.makeServer().connect(transport);
-    await transport.handleRequest(req, res, req.body);
+    try {
+      await config.makeServer().connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch {
+      // Don't leak a half-open session if init fails; evict it and report cleanly.
+      void Promise.resolve(transport.close()).catch(() => undefined);
+      if (!res.headersSent) {
+        res.status(500).json({ jsonrpc: "2.0", error: { code: -32000, message: "Failed to start MCP session." }, id: null });
+      }
+    }
   });
 
-  const handleSessionStream = async (req: Request, res: express.Response): Promise<void> => {
+  const handleSessionStream = async (req: Request, res: Response): Promise<void> => {
     const transport = ownedSession(req, res);
     if (!transport) return;
     await transport.handleRequest(req, res);
@@ -167,19 +204,27 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   return app;
 }
 
-/** Validate that a Sulvo API key authenticates (resolves to a real account). */
-export const validateSulvoApiKey: SulvoApiKeyValidator = async (apiKey) => {
-  try {
-    await listAdvancedReports(apiKey, {});
-    return true; // authenticated (and has reports:read)
-  } catch (error) {
-    // Fail-closed: accept only an authenticated-but-unscoped 403. Reject 401 (bad key),
-    // 5xx / timeouts / network (undefined status — can't confirm), and anything else, so
-    // a transient upstream error never mints a token for an unverified key.
-    if (error instanceof SulvoApiError) return error.status === 403;
-    return false;
-  }
-};
+/**
+ * Build a Sulvo-API-key validator: accept only a key that authenticates against the Sulvo
+ * API. `options` (apiUrl/fetchImpl) are exposed so the fail-closed matrix is unit-testable.
+ */
+export function makeSulvoApiKeyValidator(options: SulvoClientOptions = {}): SulvoApiKeyValidator {
+  return async (apiKey) => {
+    try {
+      await listAdvancedReports(apiKey, options);
+      return true; // authenticated (and has reports:read)
+    } catch (error) {
+      // Fail-closed: accept only an authenticated-but-unscoped 403. Reject 401 (bad key),
+      // 5xx / timeouts / network (undefined status — can't confirm), and anything else, so
+      // a transient upstream error never mints a token for an unverified key.
+      if (error instanceof SulvoApiError) return error.status === 403;
+      return false;
+    }
+  };
+}
+
+/** Default validator (production: live Sulvo API). */
+export const validateSulvoApiKey: SulvoApiKeyValidator = makeSulvoApiKeyValidator();
 
 /** Build the production provider + app from the environment and start listening. */
 export function startMcpHttpServer(): void {
