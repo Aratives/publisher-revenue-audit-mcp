@@ -88,6 +88,8 @@
     "SECURITY.md"
   ],
   "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prebuild": "npm run clean",
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/mcp/stdio.ts",
     "start": "node dist/mcp/stdio.js",

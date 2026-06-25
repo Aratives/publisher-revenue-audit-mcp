@@ -81,6 +81,8 @@ node dist/http.js
 
 The backend listens on `PORT`, serves `GET /healthz`, and accepts unauthenticated `POST /v1/publisher-revenue-audits` requests from the public CLI/MCP adapter. `railway.json` points Railway at this HTTP entrypoint.
 
+> **Security:** the backend has no built-in authentication and performs outbound, SSRF-guarded fetches against the audited domain. Deploy it behind your own access controls (private network, gateway auth, IP allow-list, or rate limiting) — do not expose it directly to the public internet as an open audit endpoint. Use `SULVO_AUDIT_MAX_CONCURRENT` / `SULVO_AUDIT_TIMEOUT_MS` to bound load.
+
 Set `SULVO_AUDIT_MAX_CONCURRENT` to cap active hosted audits and `SULVO_AUDIT_TIMEOUT_MS` to bound each hosted audit. Saturated backends return `503` with `Retry-After`; timed-out audits return `504`.
 
 ## CLI

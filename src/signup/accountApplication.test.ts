@@ -217,7 +217,7 @@ test("submitSulvoSignupDocuments sends multipart files", async () => {
   assert.equal(receivedContentType, undefined);
 });
 
-test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs before reading files", async () => {
+test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs before any network call", async () => {
   await assert.rejects(
     () =>
       submitSulvoSignupDocuments(
@@ -247,7 +247,7 @@ test("submitSulvoSignupDocuments rejects duplicate and excessive upload inputs b
   );
 });
 
-test("submitSulvoSignupDocuments rejects aggregate upload size before reading files", async () => {
+test("submitSulvoSignupDocuments rejects aggregate upload size before reading the whole batch", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "sulvo-signup-upload-"));
   try {
     const first = path.join(dir, "first.bin");

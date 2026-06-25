@@ -53,15 +53,17 @@ const auditInputSchema = {
     .describe("Optional publisher vertical used for interpretation."),
   metrics: z
     .object({
-      impressionsPerPageview: z.number().positive().optional(),
-      impressionsPerSession: z.number().positive().optional(),
-      pageviewsPerSession: z.number().positive().optional(),
+      // Upper bounds keep an extreme caller value (e.g. 1e308) from producing absurd
+      // formatted strings in the report; the ceilings are far above any real publisher.
+      impressionsPerPageview: z.number().positive().max(100).optional(),
+      impressionsPerSession: z.number().positive().max(1000).optional(),
+      pageviewsPerSession: z.number().positive().max(100_000).optional(),
       dashboardViewabilityRate: z.number().min(0).max(100).optional(),
       fillRate: z.number().min(0).max(100).optional(),
-      averageCpm: z.number().nonnegative().optional(),
-      revenuePerSession: z.number().nonnegative().optional(),
-      monthlyPageviews: z.number().positive().optional().describe("Actual monthly pageview volume. When provided, the yield simulator uses this scale instead of the standard 100k baseline."),
-      monthlySessions: z.number().positive().optional().describe("Actual monthly session count. Used with pageviewsPerSession to derive scale when monthlyPageviews is not supplied directly."),
+      averageCpm: z.number().nonnegative().max(100_000).optional(),
+      revenuePerSession: z.number().nonnegative().max(100_000).optional(),
+      monthlyPageviews: z.number().positive().max(1e12).optional().describe("Actual monthly pageview volume. When provided, the yield simulator uses this scale instead of the standard 100k baseline."),
+      monthlySessions: z.number().positive().max(1e12).optional().describe("Actual monthly session count. Used with pageviewsPerSession to derive scale when monthlyPageviews is not supplied directly."),
     })
     .optional()
     .describe("Optional publisher-supplied metrics used for directional revenue interpretation."),

@@ -304,7 +304,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } catch (error) {
         if (error instanceof SulvoApiError) {
           await writeToStderr(`Error: ${error.message}\n`);
-          // Approval gate -> partial (account not yet upgraded); other auth/API errors -> failed.
+          // Client-side usage problems (missing key, invalid input) -> usage (64);
+          // approval gate -> partial; other auth/API errors -> failed.
+          if (error.code === "usage") return CLI_EXIT.usage;
           return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
         }
         throw error;
@@ -317,6 +319,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } catch (error) {
         if (error instanceof SulvoApiError) {
           await writeToStderr(`Error: ${error.message}\n`);
+          // Missing key / invalid pre-network input -> usage (64), not a fetch failure (3).
+          if (error.code === "usage") return CLI_EXIT.usage;
           return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
         }
         throw error;
@@ -1021,7 +1025,7 @@ function parseAdUnitCreateCommand(args: string[]): CliCommand {
         size.responsive = readValue(args, ++index, arg);
         break;
       case "--placement":
-        placement = parseNonNegativeNumber(readValue(args, ++index, arg), arg);
+        placement = parseUnitInterval(readValue(args, ++index, arg), arg);
         break;
       case "--custom":
         custom = readValue(args, ++index, arg);
@@ -1094,10 +1098,25 @@ function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-st
   };
 }
 
+// Resolve an id that may be supplied as a single positional OR a flag. Rejects an
+// over-specified pair (positional + differing flag) and the multi-positional case
+// consistently, so the ad-unit and advanced-report delete commands behave identically.
+function resolveIdOrFlag(positionals: string[], flagValue: string | undefined, label: string, flagName: string): string {
+  if (positionals.length > 1) throw new CliUsageError(`Only one ${label} is supported.`);
+  const positional = positionals[0];
+  if (positional !== undefined && flagValue !== undefined && positional !== flagValue) {
+    throw new CliUsageError(`Conflicting ${label}: "${positional}" (positional) vs "${flagValue}" (${flagName}).`);
+  }
+  const id = flagValue ?? positional;
+  if (id === undefined) throw new CliUsageError(`Missing ${label} (pass it positionally or with ${flagName}).`);
+  return id;
+}
+
 function parseAdUnitDeleteCommand(args: string[]): CliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
   const state = createAdUnitParseState();
   const positionals: string[] = [];
+  let adIdFlag: string | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -1111,24 +1130,20 @@ function parseAdUnitDeleteCommand(args: string[]): CliCommand {
       continue;
     }
     if (arg === "--ad-id") {
-      positionals.push(readValue(args, ++index, arg));
+      adIdFlag = readValue(args, ++index, arg);
       continue;
     }
     throw new CliUsageError(`Unknown option: ${arg}`);
   }
 
-  if (positionals.length !== 1) {
-    throw new CliUsageError(
-      positionals.length === 0 ? "ad-unit delete requires an ad unit id." : "Only one ad unit id is supported.",
-    );
-  }
+  const adId = resolveIdOrFlag(positionals, adIdFlag, "ad unit id", "--ad-id");
   const apiKey = finalizeAdUnitApiKey(state);
 
   return {
     kind: "ad-unit-delete",
     apiKey,
     clientOptions: state.clientOptions,
-    adId: positionals[0]!,
+    adId,
     format: state.format,
     outputPath: state.outputPath,
   };
@@ -1462,7 +1477,7 @@ function parseAdvancedDeleteCommand(args: string[]): CliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
   const state = createReportCredState();
   const positionals: string[] = [];
-  let reportId: string | undefined;
+  let reportIdFlag: string | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -1475,12 +1490,11 @@ function parseAdvancedDeleteCommand(args: string[]): CliCommand {
       positionals.push(arg);
       continue;
     }
-    if (arg === "--report-id") reportId = readValue(args, ++index, arg);
+    if (arg === "--report-id") reportIdFlag = readValue(args, ++index, arg);
     else throw new CliUsageError(`Unknown option: ${arg}`);
   }
 
-  reportId = reportId ?? positionals[0];
-  if (!reportId) throw new CliUsageError("report advanced delete requires a report id (positional or --report-id).");
+  const reportId = resolveIdOrFlag(positionals, reportIdFlag, "report id", "--report-id");
   return {
     kind: "report-advanced-delete",
     apiKey: finalizeReportApiKey(state),
@@ -1738,6 +1752,14 @@ function parseNonNegativeNumber(value: string, flag: string): number {
 function parsePercentage(value: string, flag: string): number {
   const parsed = parseNonNegativeNumber(value, flag);
   if (parsed > 100) throw new CliUsageError(`${flag} must be between 0 and 100.`);
+  return parsed;
+}
+
+// 0–1 weight. Matches the backend's create-ad schema (Joi.number().min(0).max(1))
+// and the MCP placement bound, so the CLI no longer forwards out-of-range values.
+function parseUnitInterval(value: string, flag: string): number {
+  const parsed = parseNonNegativeNumber(value, flag);
+  if (parsed > 1) throw new CliUsageError(`${flag} must be between 0 and 1.`);
   return parsed;
 }
 

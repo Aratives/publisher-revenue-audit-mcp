@@ -79,6 +79,15 @@ export async function runBrowserDiagnostics(
     const failingAdResponses: BrowserAdSignal[] = [];
     const consoleErrors: BrowserAdSignal[] = [];
     const dnsCache = new Map<string, PublicDnsRecord[]>();
+    // Aggregate proxy budget. The per-resource cap (maxBytes below) bounds any single
+    // fetch, but nothing bounded the TOTAL number of proxied requests or cumulative
+    // bytes, so a hostile/chatty page could drive many ~1.5MB fetches within the
+    // navigation window. Cap both and abort further requests once either is hit.
+    const MAX_PROXIED_REQUESTS = 400;
+    const MAX_PROXIED_BYTES = 100_000_000;
+    let proxiedRequestCount = 0;
+    let proxiedByteTotal = 0;
+    let proxyBudgetExceeded = false;
 
     await context.routeWebSocket(/.*/, async (webSocket) => {
       recordHost(disabledWebSocketHosts, webSocket.url());
@@ -104,6 +113,12 @@ export async function runBrowserDiagnostics(
       }
       try {
         throwIfAborted(options.signal);
+        if (proxiedRequestCount >= MAX_PROXIED_REQUESTS || proxiedByteTotal >= MAX_PROXIED_BYTES) {
+          proxyBudgetExceeded = true;
+          await route.abort();
+          return;
+        }
+        proxiedRequestCount += 1;
         const resource = await fetchPublicResource(requestUrl, {
           timeoutMs,
           maxBytes: 1_500_000,
@@ -112,10 +127,12 @@ export async function runBrowserDiagnostics(
           dnsCache,
           signal: options.signal,
         });
+        const body = Buffer.from(resource.body);
+        proxiedByteTotal += body.byteLength;
         await route.fulfill({
           status: resource.status,
           headers: resource.headers,
-          body: Buffer.from(resource.body),
+          body,
         });
       } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
@@ -299,6 +316,13 @@ export async function runBrowserDiagnostics(
         name: "browser guarded resource fetch failures",
         status: "manual_review",
         evidence: `Resource host(s) could not be fetched through the guarded browser proxy: ${Array.from(resourceFetchFailures).slice(0, 8).join(", ")}.`,
+      });
+    }
+    if (proxyBudgetExceeded) {
+      checks.push({
+        name: "browser guarded resource budget",
+        status: "info",
+        evidence: `Stopped proxying further subresources after reaching the guard budget (${MAX_PROXIED_REQUESTS} requests or ${MAX_PROXIED_BYTES} bytes); the page is unusually resource-heavy.`,
       });
     }
 

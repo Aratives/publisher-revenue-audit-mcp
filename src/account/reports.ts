@@ -136,8 +136,12 @@ async function getReadReport(
 function requireApiKey(explicit?: string): string {
   const key = resolveSulvoApiKey(explicit);
   if (!key) {
+    // code "usage": a missing key is a configuration/usage error, so the CLI maps it
+    // to exit 64 (usage) rather than 3 (a real fetch/target failure).
     throw new SulvoApiError(
       "Read-only Sulvo report access requires SULVO_API_KEY (or --api-key). Generate one in the Sulvo dashboard: Account Settings -> API key.",
+      undefined,
+      "usage",
     );
   }
   return key;
@@ -206,7 +210,17 @@ export async function saveAdvancedReport(
   apiKey: string,
   options: SulvoClientOptions = {},
 ): Promise<Record<string, unknown>> {
-  const requestBody = validateAndBuildAdvancedReportBody(input);
+  let requestBody: Record<string, unknown>;
+  try {
+    requestBody = validateAndBuildAdvancedReportBody(input);
+  } catch (error) {
+    // Every throw from validateAndBuildAdvancedReportBody is a client-side input
+    // problem, so mark it as a usage error (CLI exit 64) rather than a fetch failure (3).
+    if (error instanceof SulvoApiError && error.code === undefined) {
+      throw new SulvoApiError(error.message, undefined, "usage");
+    }
+    throw error;
+  }
   const baseUrl = resolveSulvoApiBaseUrl(options.apiUrl);
   const { response, body } = await sulvoRequest(buildEndpoint(baseUrl, "v2/reports/save-advanced-report"), {
     method: "POST",

@@ -155,6 +155,41 @@ test("parseCliArgs parses an authenticated ad-unit create command", () => {
   }
 });
 
+test("parseCliArgs bounds ad-unit placement to 0-1 (matches the backend schema)", () => {
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "write-key-1";
+  try {
+    const base = ["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250", "--api-key-env", "SULVO_TEST_KEY"];
+    const ok = parseCliArgs([...base, "--placement", "0.5"]);
+    assert.equal(ok.kind, "ad-unit-create");
+    if (ok.kind === "ad-unit-create") assert.equal(ok.input.placement, 0.5);
+    assert.throws(() => parseCliArgs([...base, "--placement", "5"]), CliUsageError);
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
+  }
+});
+
+test("parseCliArgs delete commands reject a conflicting positional + id flag, accept a matching pair", () => {
+  const original = process.env.SULVO_TEST_KEY;
+  process.env.SULVO_TEST_KEY = "write-key-1";
+  try {
+    // The conflict is detected before the key check, so no key is needed to trigger it.
+    assert.throws(() => parseCliArgs(["ad-unit", "delete", "A", "--ad-id", "B"]), CliUsageError);
+    assert.throws(() => parseCliArgs(["report", "advanced", "delete", "A", "--report-id", "B"]), CliUsageError);
+    // A matching positional + flag is accepted (both delete commands behave the same).
+    const adDelete = parseCliArgs(["ad-unit", "delete", "A", "--ad-id", "A", "--api-key-env", "SULVO_TEST_KEY"]);
+    assert.equal(adDelete.kind, "ad-unit-delete");
+    if (adDelete.kind === "ad-unit-delete") assert.equal(adDelete.adId, "A");
+    const reportDelete = parseCliArgs(["report", "advanced", "delete", "A", "--report-id", "A", "--api-key-env", "SULVO_TEST_KEY"]);
+    assert.equal(reportDelete.kind, "report-advanced-delete");
+    if (reportDelete.kind === "report-advanced-delete") assert.equal(reportDelete.reportId, "A");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_TEST_KEY;
+    else process.env.SULVO_TEST_KEY = original;
+  }
+});
+
 test("parseCliArgs parses ad-unit batch commands and validates input", () => {
   const originalKey = process.env.SULVO_API_KEY;
   delete process.env.SULVO_API_KEY;

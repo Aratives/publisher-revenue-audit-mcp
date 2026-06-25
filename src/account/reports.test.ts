@@ -149,10 +149,14 @@ test("saveAdvancedReport rejects invalid input before calling the API", async ()
     called = true;
     return jsonResponse({ data: {} });
   };
-  // bad report type
+  // bad report type — client-side validation is tagged code "usage" (CLI exit 64).
   await assert.rejects(
     () => saveAdvancedReport({ reportType: "bogus" as never, toAddress: "me@x.com", immediateRun: true, domains: ["example.com"] }, "key", { apiUrl: API, fetchImpl }),
-    SulvoApiError,
+    (error: unknown) => {
+      assert.ok(error instanceof SulvoApiError);
+      assert.equal(error.code, "usage");
+      return true;
+    },
   );
   // scheduled without frequency
   await assert.rejects(
@@ -165,6 +169,23 @@ test("saveAdvancedReport rejects invalid input before calling the API", async ()
     SulvoApiError,
   );
   assert.equal(called, false);
+});
+
+test("getReportByDate flags a missing API key as a usage error (CLI exit 64)", async () => {
+  const original = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    await assert.rejects(
+      () => getReportByDate({ start: "2026-06-01", end: "2026-06-07" }, { apiUrl: API }),
+      (error: unknown) => {
+        assert.ok(error instanceof SulvoApiError);
+        assert.equal(error.code, "usage");
+        return true;
+      },
+    );
+  } finally {
+    restore("SULVO_API_KEY", original);
+  }
 });
 
 test("formatSulvoReport renders json, csv, and a markdown table", () => {
