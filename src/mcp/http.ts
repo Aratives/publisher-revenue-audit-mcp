@@ -4,10 +4,11 @@ import express, { type Express, type Request, type Response, type RequestHandler
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { AccessDeniedError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { AccessDeniedError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 
 import { listAdvancedReports } from "../account/reports.js";
 import { SulvoApiError, type SulvoClientOptions } from "../account/sulvoSession.js";
@@ -46,6 +47,28 @@ export function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestH
     }
     entry.count += 1;
     next();
+  };
+}
+
+/**
+ * Token verifier that accepts EITHER an OAuth access token (Claude custom connectors)
+ * OR a raw Sulvo API key as the bearer (CLI / programmatic clients that can't do the
+ * OAuth UI flow). An unknown bearer is treated as a Sulvo key — its authority is enforced
+ * by the Sulvo API on each tool call, so a bogus key yields a session but reads nothing.
+ */
+export function dualModeVerifier(provider: OAuthTokenVerifier): OAuthTokenVerifier {
+  return {
+    async verifyAccessToken(token: string): Promise<AuthInfo> {
+      try {
+        return await provider.verifyAccessToken(token);
+      } catch (error) {
+        if (error instanceof InvalidTokenError) {
+          const key = token.trim();
+          if (key) return { token, clientId: "sulvo-api-key", scopes: [], extra: { sulvoApiKey: key } };
+        }
+        throw error;
+      }
+    },
   };
 }
 
@@ -121,7 +144,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     res.json({ status: "ok" });
   });
 
-  const auth = requireBearerAuth({ verifier: config.provider, resourceMetadataUrl });
+  const auth = requireBearerAuth({ verifier: dualModeVerifier(config.provider), resourceMetadataUrl });
 
   // One transport per MCP session; the per-request Sulvo identity flows via req.auth →
   // authInfo → the tool handlers' sulvoApiKeyForRequest(extra).

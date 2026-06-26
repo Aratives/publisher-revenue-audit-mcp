@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
-import { makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
+import { dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
 import { sulvoApiKeyForRequest } from "./server.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
@@ -53,6 +54,26 @@ test("perIpRateLimit allows N per window, then 429s, with an independent bucket 
   // A different IP gets its own allowance.
   assert.equal(hit("5.6.7.8"), 0);
   assert.equal(allowed, 4);
+});
+
+test("dualModeVerifier accepts an OAuth token OR a raw Sulvo key bearer", async () => {
+  // OAuth path: delegate to the provider's verifier.
+  const oauth = dualModeVerifier({
+    verifyAccessToken: async (t) => ({ token: t, clientId: "oauth-client", scopes: ["x"], extra: { sulvoApiKey: "from-oauth" } }),
+  });
+  assert.equal((await oauth.verifyAccessToken("oauth-tok")).clientId, "oauth-client");
+
+  // Raw-key path: provider rejects with InvalidTokenError → treat the bearer as a Sulvo key.
+  const rawKey = dualModeVerifier({
+    verifyAccessToken: async () => {
+      throw new InvalidTokenError("not a known token");
+    },
+  });
+  const info = await rawKey.verifyAccessToken("raw-sulvo-key");
+  assert.equal(info.clientId, "sulvo-api-key");
+  assert.equal(info.extra?.sulvoApiKey, "raw-sulvo-key");
+  // An empty bearer is still rejected.
+  await assert.rejects(() => rawKey.verifyAccessToken("   "), InvalidTokenError);
 });
 
 test("sulvoApiKeyForRequest prefers the per-request auth key, else the env", () => {
