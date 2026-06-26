@@ -83,10 +83,11 @@ export interface SulvoAccountApplicationOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   /**
-   * Optional containment root for upload paths. When set, every resolved upload
-   * file must live inside this directory (symlinks resolved). The MCP layer always
-   * passes SULVO_SIGNUP_UPLOAD_ROOT here so library callers get the same sandbox the
-   * MCP enforces; CLI callers omit it (the operator chooses their own local files).
+   * Optional containment root for upload paths. When set, every resolved upload file
+   * must live inside this directory (symlinks resolved) — defense in depth for any
+   * caller that wants to sandbox local-file access. CLI callers omit it (the operator
+   * chooses their own files). The hosted MCP server no longer uploads documents (that
+   * moved to the Sulvo dashboard), so it does not set this.
    */
   uploadRoot?: string;
 }

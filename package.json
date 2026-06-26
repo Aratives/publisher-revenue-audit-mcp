@@ -93,7 +93,9 @@
     "prebuild": "npm run clean",
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/mcp/stdio.ts",
+    "dev:mcp": "tsx src/mcp/http.ts",
     "start": "node dist/mcp/stdio.js",
+    "start:mcp": "node dist/mcp/http.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node dist/test-runner.test.js",
     "check:public-package": "node scripts/check-public-package.mjs",
@@ -127,12 +129,14 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
+    "express": "^5.2.1",
     "zod": "^3.25.0"
   },
   "optionalDependencies": {
     "playwright": "^1.60.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.0",
     "@types/node": "^20.0.0",
     "tsx": "^4.22.4",
     "typescript": "^5.0.0"

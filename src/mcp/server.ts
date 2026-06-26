@@ -1,7 +1,5 @@
-import path from "node:path";
-import { realpath } from "node:fs/promises";
-
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { z } from "zod";
 
 import { getPublisherMonetizationBenchmarks } from "../audit/benchmarks.js";
@@ -9,7 +7,6 @@ import { getAuditChecklist } from "../audit/checklist.js";
 import { formatRevenueAuditReport } from "../audit/output.js";
 import { executePublisherRevenueAudit } from "../client/auditExecutor.js";
 import {
-  MAX_SIGNUP_UPLOAD_FILES_PER_FIELD,
   applyForSulvoAccount,
   createSulvoSignupAccount,
   formatSulvoAccountApplicationResult,
@@ -17,7 +14,6 @@ import {
   getSulvoSignupAdsTxt,
   getSulvoSignupStatus,
   startSulvoSignup,
-  submitSulvoSignupDocuments,
   updateSulvoSignupCompany,
   verifySulvoSignupAdsTxt,
 } from "../signup/accountApplication.js";
@@ -43,7 +39,6 @@ import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } fr
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
 import type { SaveAdvancedReportInput, SulvoReadReportType, SulvoReportQuery } from "../account/reports.js";
 
-const MCP_UPLOAD_ALLOWED_EXTENSIONS = new Set([".jpeg", ".jpg", ".pdf", ".png", ".webp"]);
 
 const auditInputSchema = {
   domain: z.string().min(1).describe("Publisher domain to screen, for example example.com. Private/local targets, raw IPs, internal hosts, and non-standard ports are rejected."),
@@ -178,25 +173,6 @@ const sulvoSignupUserIdSchema = {
   outputFormat: outputFormatSchema,
 };
 
-const sulvoSignupDocumentsSchema = {
-  userId: z.string().min(1),
-  adsenseFiles: z
-    .array(z.string().min(1))
-    .min(1)
-    .max(MAX_SIGNUP_UPLOAD_FILES_PER_FIELD)
-    .describe("Relative file paths under SULVO_SIGNUP_UPLOAD_ROOT for AdSense policy-center screenshots."),
-  earningsFiles: z
-    .array(z.string().min(1))
-    .min(1)
-    .max(MAX_SIGNUP_UPLOAD_FILES_PER_FIELD)
-    .describe("Relative file paths under SULVO_SIGNUP_UPLOAD_ROOT for monthly earnings proof screenshots/documents."),
-  createTaglessUnit: z.boolean().describe("Whether Sulvo should start tagless ads automatically on approval."),
-  confirmUpload: z
-    .boolean()
-    .describe("Must be true. Confirms the caller intentionally wants the MCP server to read the supplied local file paths and upload them to Sulvo."),
-  outputFormat: outputFormatSchema,
-};
-
 export interface PublisherRevenueMcpDependencies {
   runAudit?: typeof executePublisherRevenueAudit;
   applyForAccount?: typeof applyForSulvoAccount;
@@ -206,7 +182,6 @@ export interface PublisherRevenueMcpDependencies {
   getSignupAdsTxt?: typeof getSulvoSignupAdsTxt;
   verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
   getSignupStatus?: typeof getSulvoSignupStatus;
-  submitSignupDocuments?: typeof submitSulvoSignupDocuments;
   createAdUnit?: typeof createSulvoAdUnit;
   createInterstitialUnits?: typeof createSulvoInterstitialUnits;
   createAutoStickyUnits?: typeof createSulvoAutoStickyUnits;
@@ -226,7 +201,6 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const getSignupAdsTxt = dependencies.getSignupAdsTxt ?? getSulvoSignupAdsTxt;
   const verifySignupAdsTxt = dependencies.verifySignupAdsTxt ?? verifySulvoSignupAdsTxt;
   const getSignupStatus = dependencies.getSignupStatus ?? getSulvoSignupStatus;
-  const submitSignupDocuments = dependencies.submitSignupDocuments ?? submitSulvoSignupDocuments;
   const createAdUnit = dependencies.createAdUnit ?? createSulvoAdUnit;
   const createInterstitialUnits = dependencies.createInterstitialUnits ?? createSulvoInterstitialUnits;
   const createAutoStickyUnits = dependencies.createAutoStickyUnits ?? createSulvoAutoStickyUnits;
@@ -344,19 +318,20 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
 
   server.tool(
     "submit_sulvo_signup_documents",
-    "Run normal Sulvo signup step 5: upload explicitly supplied local document paths for Sulvo application review after ads.txt verification. Requires confirmUpload=true.",
-    sulvoSignupDocumentsSchema,
-    async (input) => {
-      if (input.confirmUpload !== true) {
-        throw new Error("submit_sulvo_signup_documents requires confirmUpload=true because it reads and uploads local files.");
-      }
-      const result = await submitSignupDocuments({
-        userId: input.userId,
-        adsenseFiles: await resolveMcpUploadPaths(input.adsenseFiles, "adsenseFiles"),
-        earningsFiles: await resolveMcpUploadPaths(input.earningsFiles, "earningsFiles"),
-        createTaglessUnit: input.createTaglessUnit,
-      }, signupOptionsFrom());
-      return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
+    "Explains how to complete Sulvo signup document review. Document submission is done in the Sulvo dashboard — upload monthly earnings proof or connect an AdSense account — not through this connector, which has no access to the user's local files.",
+    {},
+    async () => {
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              "Document review is completed in the Sulvo dashboard, not through this connector. " +
+              "After verifying ads.txt, sign in to Sulvo and either upload your monthly earnings proof or connect your AdSense account to finish onboarding. " +
+              "This connector cannot read local files.",
+          },
+        ],
+      };
     },
   );
 
@@ -485,8 +460,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       focusedAd: z.boolean().optional().describe("Only valid for the display type."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
       if (input.size) adInput.size = input.size;
       if (input.placement !== undefined) adInput.placement = input.placement;
@@ -508,8 +483,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more interstitial ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const result = await createInterstitialUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -526,8 +501,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more sticky ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const result = await createAutoStickyUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -537,8 +512,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_ad_unit",
     "Delete a Sulvo ad unit by id for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment. The key's account must own the unit; the backend enforces ownership.",
     { adId: z.string().min(1).describe("The ad unit id to delete.") },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       await deleteAdUnit(input.adId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted ad unit ${input.adId}.` }] };
     },
@@ -563,8 +538,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       directBidder: z.string().optional().describe("Required for direct-bidder-analysis: the bidder name."),
       outputFormat: reportFormat,
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const query: SulvoReportQuery = {};
       if (input.start !== undefined) query.start = input.start;
       if (input.end !== undefined) query.end = input.end;
@@ -580,8 +555,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "list_sulvo_advanced_reports",
     "List the saved Sulvo advanced reports for the account. Requires SULVO_API_KEY (with the reports:read scope) in the server environment.",
     { outputFormat: reportFormat },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const reports = await listAdvancedReports(apiKey, {});
       return { content: [{ type: "text", text: cappedReportText(formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat)) }] };
     },
@@ -607,8 +582,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       reportId: z.string().optional().describe("Provide to update an existing saved report."),
       outputFormat: reportFormat,
     },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       const report: SaveAdvancedReportInput = {
         reportType: input.reportType,
         toAddress: input.toAddress,
@@ -634,8 +609,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_advanced_report",
     "Delete a saved Sulvo advanced report by id. Requires SULVO_API_KEY (with the reports:write scope) in the server environment.",
     { reportId: z.string().min(1).describe("The advanced report id to delete.") },
-    async (input) => {
-      const apiKey = resolveSulvoApiKeyFromEnv();
+    async (input, extra) => {
+      const apiKey = sulvoApiKeyForRequest(extra);
       await deleteAdvancedReport(input.reportId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted advanced report ${input.reportId}.` }] };
     },
@@ -661,48 +636,20 @@ function cappedReportText(text: string): string {
   );
 }
 
+// Resolve the Sulvo API key for a single tool call. In a remote/HTTP deployment the
+// per-user key arrives on the validated auth context — the OAuth provider's
+// verifyAccessToken() puts it in authInfo.extra.sulvoApiKey, and the SDK delivers
+// authInfo to every handler via `extra`. Over stdio there is no auth layer, so fall
+// back to SULVO_API_KEY from the environment (today's single-tenant behavior).
+export function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
+  const fromAuth = extra.authInfo?.extra?.sulvoApiKey;
+  if (typeof fromAuth === "string" && fromAuth.trim()) return fromAuth.trim();
+  return resolveSulvoApiKeyFromEnv();
+}
+
 function signupOptionsFrom(): SulvoAccountApplicationOptions {
-  // Thread the upload sandbox root into the library so its upload helper enforces
-  // the same containment the MCP layer does (defense in depth). Only set for
-  // document uploads; harmless for the other signup calls.
-  const uploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
-  return uploadRoot ? { uploadRoot } : {};
-}
-
-// Trust assumption: SULVO_SIGNUP_UPLOAD_ROOT must not be writable by untrusted
-// parties. The realpath-based containment + extension checks below confine
-// uploads to the root, but a residual time-of-check/time-of-use gap remains if an
-// attacker can swap a path component between validation and read, so the root is
-// expected to be operator-controlled.
-async function resolveMcpUploadPaths(filePaths: string[], fieldName: string): Promise<string[]> {
-  const uploadRoot = process.env.SULVO_SIGNUP_UPLOAD_ROOT;
-  if (!uploadRoot) {
-    throw new Error(`${fieldName} uploads require SULVO_SIGNUP_UPLOAD_ROOT to scope MCP local-file access.`);
-  }
-  const realRoot = await realpath(uploadRoot);
-  return Promise.all(filePaths.map((filePath) => resolveMcpUploadPath(filePath, realRoot, fieldName)));
-}
-
-async function resolveMcpUploadPath(filePath: string, realRoot: string, fieldName: string): Promise<string> {
-  if (path.isAbsolute(filePath)) {
-    throw new Error(`${fieldName} uploads must use paths relative to SULVO_SIGNUP_UPLOAD_ROOT.`);
-  }
-  const extension = path.extname(filePath).toLowerCase();
-  if (!MCP_UPLOAD_ALLOWED_EXTENSIONS.has(extension)) {
-    throw new Error(`${fieldName} uploads must be image or PDF files.`);
-  }
-  const candidatePath = path.resolve(realRoot, filePath);
-  const resolvedPath = await realpath(candidatePath);
-  const relative = path.relative(realRoot, resolvedPath);
-  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error(`${fieldName} uploads must stay inside SULVO_SIGNUP_UPLOAD_ROOT.`);
-  }
-  // Re-validate the extension against the symlink-resolved target, not just the
-  // caller-supplied name: a same-directory symlink "evidence.png" could otherwise
-  // point at an in-root non-image/PDF file (e.g. a dropped .env or .pem).
-  const resolvedExtension = path.extname(resolvedPath).toLowerCase();
-  if (!MCP_UPLOAD_ALLOWED_EXTENSIONS.has(resolvedExtension)) {
-    throw new Error(`${fieldName} uploads must be image or PDF files.`);
-  }
-  return resolvedPath;
+  // No per-call options today; the library resolves the signup API URL from its own
+  // defaults/env. Document uploads are not handled here — they are completed in the
+  // Sulvo dashboard, so the MCP server never reads local files.
+  return {};
 }

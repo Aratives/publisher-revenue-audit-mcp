@@ -44,7 +44,10 @@ const requiredFiles = [
 // (the private local audit engine, loaded only in private builds).
 const allowedMissingImports = new Set(["dist/audit/runAudit.js"]);
 
-const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "clean", "dev", "inspect", "prebuild", "prepare", "prepack", "smoke:cli", "smoke:mcp", "test", "typecheck"]);
+// The remote/hosted MCP server (dev:mcp / start:mcp → src|dist/mcp/http.js) is the
+// private "brain"; it is intentionally NOT shipped in the public package, so these
+// server-run scripts are dev-only and exempt from the consumer-reference check.
+const DEV_ONLY_SCRIPT_NAMES = new Set(["build", "check:public-package", "clean", "dev", "dev:mcp", "inspect", "prebuild", "prepare", "prepack", "smoke:cli", "smoke:mcp", "start:mcp", "test", "typecheck"]);
 
 if (process.argv.includes("--self-test")) {
   runSelfTest();

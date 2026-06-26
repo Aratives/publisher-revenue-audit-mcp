@@ -19,4 +19,6 @@ import "./audit/limit.test.js";
 import "./audit/report.test.js";
 import "./audit/runAudit.test.js";
 import "./mcp/server.test.js";
+import "./mcp/http.test.js";
+import "./mcp/sulvoOAuthProvider.test.js";
 import "./publicPackageCheck.test.js";

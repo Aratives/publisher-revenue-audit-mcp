@@ -112,8 +112,91 @@ A CLI is local code by definition. Choose:
    the `files` allowlist, the publish/release docs under `docs/`) once the npm path is
    formally retired.
 
-## Open questions for you
-- **Auth:** paste‑key bearer (recommended) or full OAuth 2.1?
-- **Signup uploads:** presigned/web flow, or drop document upload from MCP?
-- **CLI:** keep a thin authenticated client, or MCP‑only?
-- **Hosting:** extend the current Railway backend, or stand up a separate MCP service?
+## Decisions (locked 2026-06-25)
+- **Auth → OAuth 2.1.** Required: Claude custom connectors only accept OAuth (PKCE S256);
+  static bearer / user‑pasted keys are not supported in the connector UI. The CLI + API +
+  `mcp-remote` may still use a plain bearer (Sulvo key) since they bypass that UI, so the
+  server supports **both** modes over the same per‑request‑key seam.
+- **Signup uploads → dropped from MCP.** Direct users to the Sulvo dashboard to upload
+  earnings or connect their AdSense account (both already in Surge). No presigned plumbing.
+- **CLI → thin public client.** Publicly available, but only arg‑parsing + authenticated
+  HTTP calls to the hosted server; all real logic stays in the private hosted brain.
+- **Hosting → Railway, one service** (extend the existing backend; split later if needed).
+
+## OAuth 2.1 implementation (SDK‑grounded)
+
+The MCP SDK (`@modelcontextprotocol/sdk` v1.29.0) ships the OAuth machinery, so we implement
+a provider, not the protocol:
+- `server/auth/router.js` `mcpAuthRouter({ provider, issuerUrl, ... })` installs `/authorize`,
+  `/token`, `/register` (DCR), `/revoke`, and the AS + protected‑resource metadata endpoints,
+  with PKCE S256 and rate limiting handled for us.
+- `server/streamableHttp.js` `StreamableHTTPServerTransport` is the HTTP transport.
+- We implement `OAuthServerProvider`: `authorize()`, `challengeForAuthorizationCode()`,
+  `exchangeAuthorizationCode()`, `exchangeRefreshToken()`, `verifyAccessToken()`, `clientsStore`.
+
+**Identity model (v1 = self‑contained AS, no Surge changes).** Surge's `oauth.js` is Surge
+acting as an OAuth *client* to external providers (the AdSense connect flow) — it is NOT a
+Sulvo authorization server we can proxy to. So for v1 the MCP server is its own AS and the
+`authorize()` step authenticates the user by a **one‑time Sulvo API‑key exchange**: our hosted
+authorize page takes the user's Sulvo key, validates it against the Sulvo API, and issues OAuth
+tokens bound to it. The user pastes the key **once** at connector setup; thereafter Claude uses
+OAuth access/refresh tokens. **v2 upgrade:** swap that page for a real Surge SSO login redirect
+(needs a small Surge "authenticate + return identity" endpoint) without touching the rest.
+
+**Per‑request key flow.** `verifyAccessToken(token)` returns `AuthInfo` with
+`extra: { sulvoApiKey }`; the SDK delivers `authInfo` to every tool handler via the request
+`extra`. A new `resolveSulvoApiKeyForRequest(extra)` reads `extra.authInfo.extra.sulvoApiKey`
+and falls back to `SULVO_API_KEY` (so stdio/dev still works). This replaces the global
+`resolveSulvoApiKeyFromEnv()` reads in the tool handlers — the seam every auth mode shares.
+
+**Token store.** Authorization codes (short‑lived), access + refresh tokens, and the
+token→Sulvo‑key map. The Sulvo key is sensitive → encrypt at rest. In‑memory is fine for a
+single dev instance; production on Railway needs a shared store (Redis/DB) so tokens survive
+restarts and scale to >1 instance. Flag as a prod prerequisite.
+
+### Staged build
+1. **Per‑request key seam** — `resolveSulvoApiKeyForRequest(extra)` + thread `extra` through the
+   tool handlers (env fallback). Decision‑independent foundation; unit‑testable.
+2. **HTTP transport** — `src/mcp/http.ts` mounting `StreamableHTTPServerTransport` (keep stdio dev).
+3. **OAuth provider** — `SulvoOAuthProvider` (Option‑C key exchange) + `mcpAuthRouter`, token store.
+4. **Drop signup upload tool**, point to the dashboard; **audit** → internal backend URL.
+5. **Thin CLI** over the hosted API; **deploy** on Railway behind TLS; smoke‑test with a real key.
+6. Retire the public‑package machinery + stale publish docs.
+
+### Implementation status (2026-06-25)
+- ✅ **Stage 1** — per‑request key seam (`sulvoApiKeyForRequest`).
+- ✅ **Stage 2** — `src/mcp/http.ts`: Express app, `mcpAuthRouter` + `StreamableHTTPServerTransport`
+  at `/mcp` behind `requireBearerAuth`, per‑session transports, `/healthz`.
+- ✅ **Stage 3** — `SulvoOAuthProvider` + `InMemoryOAuthStore` (AES‑256‑GCM‑encrypted keys) +
+  the `/sulvo-login` key‑exchange + 9 security tests. Adversarially verified.
+- ✅ **Stage 4** — `submit_sulvo_signup_documents` is now a dashboard pointer (no local-file params);
+  the MCP upload machinery (`resolveMcpUploadPath`, `SULVO_SIGNUP_UPLOAD_ROOT`) is removed. The
+  library upload path stays for the CLI. Audit → internal backend URL is a deploy-time env (`SULVO_AUDIT_API_URL`).
+- ⏳ **Stage 5** — thin public CLI over the hosted API. Deferred: needs its own small design (the CLI
+  talks to the hosted brain via MCP‑over‑HTTP or a small REST surface).
+
+### Deploy (Railway)
+- Start command: `npm run start:mcp` (`node dist/mcp/http.js`).
+- Required env: `MCP_PUBLIC_URL` (the server's public https URL, e.g. `https://mcp.sulvo.com`),
+  `SULVO_OAUTH_ENC_KEY` (base64 32‑byte key — **stable** so tokens survive restarts),
+  `SULVO_API_URL` (internal Sulvo API base), `PORT` (Railway provides it).
+- **Before real load:** swap `InMemoryOAuthStore` for a shared Redis/DB store (multi‑instance +
+  restart durability) and front it with TLS (Railway terminates TLS).
+
+### Security verification (Stage 3)
+Two adversarial passes (6‑agent + a focused re‑review) found **0 flaws** (no auth‑bypass,
+token forgery, PKCE downgrade, or cross‑tenant key leak). All flagged hardening was applied:
+refresh‑token expiry (30d) + atomic single‑use consume (codes + refresh), session‑identity
+binding (owner = length‑prefixed hash of client + key), GCM auth‑tag pinning + AAD, per‑IP +
+per‑ticket login throttling, fail‑closed key validation, client‑bound revoke, strict
+redirect_uri, PKCE‑challenge length guard, prod encryption‑key requirement, `trust proxy`.
+
+**Residual hardening (tracked, accepted for v1 — none exploitable as configured):**
+- **Redis migration is not a drop‑in:** single‑use relies on the store's *atomic* `consume*`
+  (the interface documents this — a naive get‑then‑delete on Redis would allow double‑redeem).
+- **Login‑CSRF / ticket binding:** the login form isn't bound to the browser session; bounded
+  (needs the victim to submit a valid key into an attacker page ≈ phishing). Add a `SameSite`
+  cookie binding when convenient.
+- **Refresh‑token family revocation** (RFC 9700) and **RFC 8707 audience enforcement** are not
+  implemented (single self‑contained AS+RS makes them low‑value today); scopes are decorative
+  (authorization is the Sulvo key). Revisit if a second resource server is added.
