@@ -221,6 +221,42 @@ test("get_sulvo_report uses the env API key and the injected read client", async
   }
 });
 
+test("report output is capped for agent connectors but uncapped for the CLI client", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "key-xyz";
+  // Large enough that the JSON serialization exceeds MAX_MCP_REPORT_CHARS (50000).
+  const bigData = Array.from({ length: 1500 }, (_, i) => ({ date: "2026-06-01", domain: "example.com", adUnit: `unit-${i}`, earnings: i }));
+
+  async function callAs(clientName: string): Promise<string> {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createServer({ getReadReport: async () => bigData });
+    const client = new Client({ name: clientName, version: "0.1.0" }, { capabilities: {} });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({ name: "get_sulvo_report", arguments: { reportType: "by-date", outputFormat: "json" } });
+      return getText(result);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  try {
+    const cliText = await callAs("publisher-revenue-audit-cli");
+    const agentText = await callAs("some-agent-connector");
+    // Agent connector: capped with a truncation notice, shorter than the full export.
+    assert.ok(agentText.includes("truncated"), "agent connector output should be capped");
+    assert.ok(agentText.length < cliText.length, "agent output should be shorter than the full export");
+    // CLI: the full, parseable export with every row.
+    assert.ok(!cliText.includes("truncated"), "CLI output must not be truncated");
+    assert.equal(JSON.parse(cliText).length, bigData.length);
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+  }
+});
+
 test("get_sulvo_report errors clearly when SULVO_API_KEY is missing", async () => {
   const originalKey = process.env.SULVO_API_KEY;
   delete process.env.SULVO_API_KEY;
