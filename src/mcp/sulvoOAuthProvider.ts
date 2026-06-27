@@ -20,6 +20,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import {
+  ACCESS_TOKEN_PREFIX,
   decryptSecret,
   encryptSecret,
   nowSeconds,
@@ -107,7 +108,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
       throw new InvalidRequestError("A valid S256 code_challenge is required.");
     }
     const ticket = token();
-    this.store.savePending(ticket, {
+    await this.store.savePending(ticket, {
       clientId: client.client_id,
       redirectUri: params.redirectUri,
       codeChallenge: params.codeChallenge,
@@ -149,24 +150,25 @@ ${errorBlock}
    * key does not authenticate (the route re-renders the form so the user can retry).
    */
   async completeInteractiveLogin(ticket: string, sulvoApiKey: string): Promise<{ redirectTo: string }> {
-    const pending = this.store.peekPending(ticket);
+    const pending = await this.store.peekPending(ticket);
     if (!pending) throw new AccessDeniedError("This login link has expired. Start the connection again.");
 
     const key = (sulvoApiKey ?? "").trim();
     if (!key || !(await this.validateSulvoApiKey(key))) {
       // Cap wrong-key attempts per ticket so one ticket can't back an unlimited
       // key-guessing / upstream-amplification loop; burn the ticket once exceeded.
-      pending.failedAttempts += 1;
-      if (pending.failedAttempts >= MAX_LOGIN_ATTEMPTS) {
-        this.store.deletePending(ticket);
+      // The increment is atomic in the store so a shared backend can't lose updates
+      // (a read-modify-write here would let concurrent guesses race past the cap).
+      const failedAttempts = await this.store.incrementPendingFailedAttempts(ticket);
+      if (failedAttempts === undefined || failedAttempts >= MAX_LOGIN_ATTEMPTS) {
+        await this.store.deletePending(ticket);
         throw new AccessDeniedError("Too many attempts. Start the connection again.");
       }
-      this.store.savePending(ticket, pending);
       throw new AccessDeniedError("That Sulvo API key was not accepted. Check the key and try again.");
     }
 
     const code = token();
-    this.store.saveCode(code, {
+    await this.store.saveCode(code, {
       clientId: pending.clientId,
       redirectUri: pending.redirectUri,
       codeChallenge: pending.codeChallenge,
@@ -175,7 +177,7 @@ ${errorBlock}
       encryptedSulvoKey: encryptSecret(key),
       expiresAt: nowSeconds() + this.codeTtl,
     });
-    this.store.deletePending(ticket);
+    await this.store.deletePending(ticket);
 
     const redirect = new URL(pending.redirectUri);
     redirect.searchParams.set("code", code);
@@ -187,7 +189,7 @@ ${errorBlock}
     client: OAuthClientInformationFull,
     authorizationCode: string,
   ): Promise<string> {
-    return this.requireCode(client, authorizationCode).codeChallenge;
+    return (await this.requireCode(client, authorizationCode)).codeChallenge;
   }
 
   async exchangeAuthorizationCode(
@@ -200,7 +202,7 @@ ${errorBlock}
     // PKCE is verified by the SDK (via challengeForAuthorizationCode) before this runs.
     // Pre-check client (so a wrong client can't burn a victim's code), then redeem via
     // the atomic consume so single-use holds even on a future async/shared store.
-    const record = this.requireCode(client, authorizationCode);
+    const record = await this.requireCode(client, authorizationCode);
     // redirect_uri is bound at authorize time, so the token request must present a
     // matching one (an omitted redirect_uri is rejected, not silently accepted).
     if (redirectUri !== record.redirectUri) {
@@ -209,7 +211,7 @@ ${errorBlock}
     if (resource && record.resource && resource.href !== record.resource) {
       throw new InvalidGrantError("resource does not match the authorization request.");
     }
-    if (!this.store.consumeCode(authorizationCode)) {
+    if (!(await this.store.consumeCode(authorizationCode))) {
       throw new InvalidGrantError("Authorization code has already been used.");
     }
     return this.issueTokens(record.clientId, record.scopes, record.encryptedSulvoKey, record.resource);
@@ -221,7 +223,7 @@ ${errorBlock}
     scopes?: string[],
     resource?: URL,
   ): Promise<OAuthTokens> {
-    const record = this.store.getRefreshToken(refreshToken);
+    const record = await this.store.getRefreshToken(refreshToken);
     if (!record || record.clientId !== client.client_id || record.expiresAt < nowSeconds()) {
       throw new InvalidGrantError("Invalid or expired refresh token.");
     }
@@ -229,8 +231,8 @@ ${errorBlock}
       throw new InvalidGrantError("resource does not match the original grant.");
     }
     // Rotate: a refresh token is single-use. The atomic consume is the single-use
-    // guarantee (holds on a future async store); narrowing scopes is allowed, widening is not.
-    if (!this.store.consumeRefreshToken(refreshToken)) {
+    // guarantee (holds on the shared/async store); narrowing scopes is allowed, widening is not.
+    if (!(await this.store.consumeRefreshToken(refreshToken))) {
       throw new InvalidGrantError("Refresh token has already been used.");
     }
     const granted = scopes && scopes.length ? scopes.filter((s) => record.scopes.includes(s)) : record.scopes;
@@ -238,7 +240,7 @@ ${errorBlock}
   }
 
   async verifyAccessToken(accessToken: string): Promise<AuthInfo> {
-    const record = this.store.getAccessToken(accessToken);
+    const record = await this.store.getAccessToken(accessToken);
     if (!record) throw new InvalidTokenError("Access token is invalid or expired.");
     return {
       token: accessToken,
@@ -254,39 +256,41 @@ ${errorBlock}
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
     // RFC 7009: only the client a token was issued to may revoke it (don't let one
     // client revoke another's token). Unknown tokens are a silent no-op.
-    const access = this.store.getAccessToken(request.token);
+    const access = await this.store.getAccessToken(request.token);
     if (access) {
-      if (access.clientId === client.client_id) this.store.deleteAccessToken(request.token);
+      if (access.clientId === client.client_id) await this.store.deleteAccessToken(request.token);
       return;
     }
-    const refresh = this.store.getRefreshToken(request.token);
-    if (refresh && refresh.clientId === client.client_id) this.store.deleteRefreshToken(request.token);
+    const refresh = await this.store.getRefreshToken(request.token);
+    if (refresh && refresh.clientId === client.client_id) await this.store.deleteRefreshToken(request.token);
   }
 
-  private requireCode(client: OAuthClientInformationFull, code: string): AuthorizationCodeRecord {
-    const record = this.store.peekCode(code);
+  private async requireCode(client: OAuthClientInformationFull, code: string): Promise<AuthorizationCodeRecord> {
+    const record = await this.store.peekCode(code);
     if (!record || record.clientId !== client.client_id) {
       throw new InvalidGrantError("Authorization code is invalid or expired.");
     }
     return record;
   }
 
-  private issueTokens(
+  private async issueTokens(
     clientId: string,
     scopes: string[],
     encryptedSulvoKey: string,
     resource: string | undefined,
-  ): OAuthTokens {
-    const accessToken = token();
+  ): Promise<OAuthTokens> {
+    // Prefix the access token so the dual-mode bearer verifier routes it to the store
+    // (and a miss/expiry yields a clean 401) rather than mistaking it for a raw Sulvo key.
+    const accessToken = ACCESS_TOKEN_PREFIX + token();
     const refreshToken = token();
-    this.store.saveAccessToken(accessToken, {
+    await this.store.saveAccessToken(accessToken, {
       clientId,
       scopes,
       resource,
       encryptedSulvoKey,
       expiresAt: nowSeconds() + this.accessTtl,
     });
-    this.store.saveRefreshToken(refreshToken, {
+    await this.store.saveRefreshToken(refreshToken, {
       clientId,
       scopes,
       resource,

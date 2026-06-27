@@ -5,6 +5,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import { dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
+import { ACCESS_TOKEN_PREFIX } from "./oauthStore.js";
 import { sulvoApiKeyForRequest } from "./server.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
@@ -56,24 +57,42 @@ test("perIpRateLimit allows N per window, then 429s, with an independent bucket 
   assert.equal(allowed, 4);
 });
 
-test("dualModeVerifier accepts an OAuth token OR a raw Sulvo key bearer", async () => {
-  // OAuth path: delegate to the provider's verifier.
+test("dualModeVerifier routes a prefixed OAuth bearer to the provider, any other bearer to a raw key", async () => {
+  // OAuth path: a bearer carrying ACCESS_TOKEN_PREFIX is delegated to the provider's verifier.
   const oauth = dualModeVerifier({
-    verifyAccessToken: async (t) => ({ token: t, clientId: "oauth-client", scopes: ["x"], extra: { sulvoApiKey: "from-oauth" } }),
+    verifyAccessToken: async (t) => ({ token: t, clientId: "oauth-client", scopes: ["x"], expiresAt: 1, extra: { sulvoApiKey: "from-oauth" } }),
   });
-  assert.equal((await oauth.verifyAccessToken("oauth-tok")).clientId, "oauth-client");
+  assert.equal((await oauth.verifyAccessToken(ACCESS_TOKEN_PREFIX + "abc")).clientId, "oauth-client");
 
-  // Raw-key path: provider rejects with InvalidTokenError → treat the bearer as a Sulvo key.
+  // Raw-key path: a non-prefixed bearer is a Sulvo key, minted WITHOUT touching the provider/store
+  // (so the CLI/programmatic path stays up during a store outage).
+  let providerCalled = false;
   const rawKey = dualModeVerifier({
     verifyAccessToken: async () => {
-      throw new InvalidTokenError("not a known token");
+      providerCalled = true;
+      throw new InvalidTokenError("should not be called for a raw key");
     },
   });
   const info = await rawKey.verifyAccessToken("raw-sulvo-key");
   assert.equal(info.clientId, "sulvo-api-key");
   assert.equal(info.extra?.sulvoApiKey, "raw-sulvo-key");
+  assert.equal(providerCalled, false, "raw-key path must not depend on the store");
+  // The SDK's bearer middleware rejects an AuthInfo without a numeric, future expiry.
+  assert.equal(typeof info.expiresAt, "number");
+  assert.ok((info.expiresAt ?? 0) > Math.floor(Date.now() / 1000));
   // An empty bearer is still rejected.
   await assert.rejects(() => rawKey.verifyAccessToken("   "), InvalidTokenError);
+});
+
+test("dualModeVerifier surfaces a clean 401 for an expired/unknown OAuth token (no raw-key fallback)", async () => {
+  // A prefixed bearer the provider rejects must propagate InvalidTokenError so the connector
+  // re-auths — it must NOT be silently downgraded into a raw-key session.
+  const verifier = dualModeVerifier({
+    verifyAccessToken: async () => {
+      throw new InvalidTokenError("Access token is invalid or expired.");
+    },
+  });
+  await assert.rejects(() => verifier.verifyAccessToken(ACCESS_TOKEN_PREFIX + "expired"), InvalidTokenError);
 });
 
 test("sulvoApiKeyForRequest prefers the per-request auth key, else the env", () => {

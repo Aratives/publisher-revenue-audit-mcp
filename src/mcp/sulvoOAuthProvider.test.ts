@@ -91,7 +91,7 @@ test("the Sulvo key is encrypted at rest, never stored in plaintext", async () =
   const code = await codeFrom(provider, ticket);
   const tokens = await provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]);
   // Reach into the store record and confirm the stored blob is not the raw key.
-  const record = store.getAccessToken(tokens.access_token);
+  const record = await store.getAccessToken(tokens.access_token);
   assert.ok(record);
   assert.notEqual(record!.encryptedSulvoKey, "good-key");
   assert.doesNotMatch(record!.encryptedSulvoKey, /good-key/);
