@@ -26,10 +26,13 @@ test("HTTP backend exposes health and unauthenticated audit endpoint", async () 
         input: { domain: "localhost", options: { format: "json", maxPages: 1 } },
       }),
     });
-    const parsed = (await audit.json()) as { report?: { status?: string; domain?: string } };
+    const parsed = (await audit.json()) as { report?: RevenueAuditReport };
     assert.equal(audit.status, 200);
     assert.equal(parsed.report?.status, "failed");
     assert.equal(parsed.report?.domain, "localhost");
+    assert.equal(Object.prototype.hasOwnProperty.call(parsed.report ?? {}, "whiteLabel"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsed.report ?? {}, "partnerId"), false);
+    assert.equal(parsed.report?.checksRun.length, 0);
   } finally {
     await close(server);
     if (originalApiKey === undefined) delete process.env.SULVO_AUDIT_API_KEY;
@@ -77,6 +80,60 @@ test("HTTP backend returns stable error envelopes", async () => {
         message: "Request body is too large.",
       },
     });
+  } finally {
+    await close(server);
+  }
+});
+
+test("HTTP backend forces public adapter mode even when callers omit it", async () => {
+  let receivedOptions: Record<string, unknown> | undefined;
+  const server = createAuditHttpServer({
+    runAudit: async (input) => {
+      receivedOptions = input.options as Record<string, unknown> | undefined;
+      return { ...sampleReport, domain: input.domain };
+    },
+  });
+  await listen(server);
+
+  try {
+    const response = await fetch(`${getBaseUrl(server)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com" } }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as { report: RevenueAuditReport }).report.domain, "example.com");
+    assert.equal(receivedOptions?.publicAdapter, true);
+  } finally {
+    await close(server);
+  }
+});
+
+test("HTTP backend rejects private adapter options on the public endpoint", async () => {
+  const server = createAuditHttpServer({ runAudit: async () => sampleReport });
+  await listen(server);
+  const post = (options: unknown) =>
+    fetch(`${getBaseUrl(server)}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com", options } }),
+    });
+
+  try {
+    for (const options of [{ whiteLabel: true }, { partnerId: "private-partner" }]) {
+      const response = await post(options);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), {
+        error: {
+          code: "invalid_audit_input",
+          message: "input.options.whiteLabel and input.options.partnerId are not supported on this endpoint.",
+        },
+      });
+    }
+
+    const invalidPublicAdapter = await post({ publicAdapter: "false" });
+    assert.equal(invalidPublicAdapter.status, 400);
+    assert.equal((await invalidPublicAdapter.json()).error.message, "input.options.publicAdapter must be a boolean.");
   } finally {
     await close(server);
   }

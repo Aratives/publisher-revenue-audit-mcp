@@ -1,6 +1,7 @@
 import {
   runRemotePublisherRevenueAudit,
   RemoteAuditConfigurationError,
+  RemoteAuditRequestError,
   hasConfiguredAuditApiUrl,
   hasExplicitAuditApiUrl,
 } from "./remote.js";
@@ -40,7 +41,7 @@ export async function executePublisherRevenueAudit(
   // count here: a private build with the local engine should still run locally and
   // only fall back to the hosted default when the engine is absent.
   if (mode === "remote" || (mode === "auto" && hasExplicitAuditApiUrl(options.apiUrl))) {
-    return runRemote(input, { apiUrl: options.apiUrl, timeoutMs: options.timeoutMs });
+    return runRemoteWithDefaultRouteFallback(input, options, runRemote);
   }
 
   // mode === "local", or auto with no explicit URL: prefer the local engine.
@@ -63,11 +64,26 @@ export async function executePublisherRevenueAudit(
     // guidance instead of failing — so installing the package never requires
     // obtaining a Sulvo backend URL or key first.
     if (hasConfiguredAuditApiUrl(options.apiUrl)) {
-      return runRemote(input, { apiUrl: options.apiUrl, timeoutMs: options.timeoutMs });
+      return runRemoteWithDefaultRouteFallback(input, options, runRemote);
     }
     return buildNoBackendGuidanceReport(input);
   }
   return engine.runPublisherRevenueAudit(input);
+}
+
+async function runRemoteWithDefaultRouteFallback(
+  input: RevenueAuditInput,
+  options: AuditExecutionOptions,
+  runRemote: typeof runRemotePublisherRevenueAudit,
+): Promise<RevenueAuditReport> {
+  try {
+    return await runRemote(input, { apiUrl: options.apiUrl, timeoutMs: options.timeoutMs });
+  } catch (remoteError) {
+    if (!hasExplicitAuditApiUrl(options.apiUrl) && isMissingDefaultHostedRoute(remoteError)) {
+      return buildNoBackendGuidanceReport(input);
+    }
+    throw remoteError;
+  }
 }
 
 export function resolveAuditExecutionMode(value?: string): AuditExecutionMode {
@@ -88,6 +104,10 @@ function isLocalEngineMissing(error: unknown): boolean {
   // Fallback for loaders/bundlers that surface a missing module without a stable code.
   if (!(error instanceof Error)) return false;
   return error.message.includes("audit/runAudit") || error.message.includes("runAudit.js");
+}
+
+function isMissingDefaultHostedRoute(error: unknown): boolean {
+  return error instanceof RemoteAuditRequestError && error.status === 404;
 }
 
 /**

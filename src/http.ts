@@ -44,11 +44,14 @@ export interface AuditHttpServerOptions {
   retryAfterSeconds?: number;
   /** Allow attacker-forced Playwright/PageSpeed diagnostics on the public backend. Defaults to false. */
   allowExpensiveDiagnostics?: boolean;
+  /** Force public adapter output on the unauthenticated HTTP endpoint. Defaults to true. */
+  forcePublicAdapter?: boolean;
   runAudit?: AuditHttpRunner;
 }
 
 interface AuditInputConfig {
   allowExpensiveDiagnostics: boolean;
+  forcePublicAdapter: boolean;
 }
 
 class HttpError extends Error {
@@ -97,6 +100,7 @@ export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = 
   const maxInflightRequests = options.maxInflightRequests ?? parseMaxInflightRequests();
   const retryAfterSeconds = options.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS;
   const allowExpensiveDiagnostics = options.allowExpensiveDiagnostics ?? parseAllowExpensiveDiagnostics();
+  const forcePublicAdapter = options.forcePublicAdapter ?? true;
   const allowedCorsOrigins = resolveCorsOrigins();
   const runAudit = options.runAudit ?? runPublisherRevenueAudit;
   let activeAudits = 0;
@@ -145,7 +149,7 @@ export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = 
           signal: clientLifecycle.signal,
           timeoutMs: bodyReadTimeoutMs,
         });
-        const input = extractAuditInput(body, { allowExpensiveDiagnostics });
+        const input = extractAuditInput(body, { allowExpensiveDiagnostics, forcePublicAdapter });
         const report = await runAuditWithLimits(input, request, response, {
           auditTimeoutMs,
           maxConcurrentAudits,
@@ -342,10 +346,14 @@ function parseMetrics(value: unknown): PublisherRevenueMetrics | undefined {
 }
 
 function parseAuditOptions(value: unknown, config: AuditInputConfig): RevenueAuditOptions | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) {
+    return config.forcePublicAdapter
+      ? ({ publicAdapter: true } as RevenueAuditOptions & { publicAdapter: true })
+      : undefined;
+  }
   if (!isRecord(value)) throw new HttpError(400, "invalid_audit_input", "input.options must be an object.");
 
-  const options: RevenueAuditOptions = {};
+  const options: RevenueAuditOptions & { publicAdapter?: boolean } = {};
   if (value.format !== undefined) {
     if (value.format !== "markdown" && value.format !== "json" && value.format !== "markdown_and_json") {
       throw new HttpError(400, "invalid_audit_input", "input.options.format is invalid.");
@@ -366,9 +374,23 @@ function parseAuditOptions(value: unknown, config: AuditInputConfig): RevenueAud
     options.pageSpeedStrategy = value.pageSpeedStrategy;
   }
   readInteger(value, options, "concurrency", { min: 1, max: 5 });
-  readBoolean(value, options, "whiteLabel");
-  readString(value, options, "partnerId");
-  readBoolean(value, options as RevenueAuditOptions & { publicAdapter?: boolean }, "publicAdapter");
+  if (config.forcePublicAdapter) {
+    if (value.whiteLabel !== undefined || value.partnerId !== undefined) {
+      throw new HttpError(
+        400,
+        "invalid_audit_input",
+        "input.options.whiteLabel and input.options.partnerId are not supported on this endpoint.",
+      );
+    }
+    if (value.publicAdapter !== undefined && typeof value.publicAdapter !== "boolean") {
+      throw new HttpError(400, "invalid_audit_input", "input.options.publicAdapter must be a boolean.");
+    }
+    options.publicAdapter = true;
+  } else {
+    readBoolean(value, options, "whiteLabel");
+    readString(value, options, "partnerId");
+    readBoolean(value, options, "publicAdapter");
+  }
 
   // The public backend rejects attacker-forced heavyweight diagnostics (each
   // browser-enabled audit launches a full headless Chromium). Operators can

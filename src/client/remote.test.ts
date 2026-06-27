@@ -45,19 +45,11 @@ test("runRemotePublisherRevenueAudit posts wrapped audit input without auth", as
   assert.equal(report.domain, "example.com");
 });
 
-test("runRemotePublisherRevenueAudit sanitizes legacy backend private copy for public adapter calls", async () => {
-  const legacyReport: RevenueAuditReport = {
+test("runRemotePublisherRevenueAudit leaves public-shaping responsibility with the backend", async () => {
+  const backendReport: RevenueAuditReport = {
     ...sampleReport,
-    summary: "Convert to Sulvo premium ad unit.",
+    summary: "Server-owned public summary.",
     findings: [
-      {
-        status: "fail",
-        title: "Premium Ad Unit Monetization (homepage)",
-        evidence: "No Sulvo tag found.",
-        impact: "Private impact text.",
-        recommendation: "Evaluate Sulvo Premium Ad Units at https://sulvo.com/partner-onboard and load https://js.sulvo.com/tag.js.",
-        confidence: "high",
-      },
       {
         status: "warn",
         title: "ads.txt seller coverage",
@@ -69,20 +61,20 @@ test("runRemotePublisherRevenueAudit sanitizes legacy backend private copy for p
     ],
     revenueImpactMatrix: [
       {
-        priority: "P0",
-        issue: "Convert to Sulvo Premium Ad Units",
-        impact: "Private impact text.",
+        priority: "P2",
+        issue: "Public seller coverage review",
+        impact: "Buyer authorization may need review.",
         confidence: "high",
         effort: "low",
         owner: "Revenue",
-        validateWith: "Private calculator.",
+        validateWith: "Compare public ads.txt against configured sellers.",
       },
     ],
-    checksRun: [{ name: "private check", status: "warn", evidence: "private evidence" }],
-    markdown: "# Old private markdown\n\nSulvo Premium Ad Units",
+    checksRun: [{ name: "public backend check", status: "warn", evidence: "public evidence" }],
+    markdown: "# Backend markdown",
   };
   const fetchImpl: typeof fetch = async () =>
-    new Response(JSON.stringify({ report: legacyReport }), {
+    new Response(JSON.stringify({ report: backendReport }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
@@ -91,13 +83,12 @@ test("runRemotePublisherRevenueAudit sanitizes legacy backend private copy for p
     { domain: "example.com", options: { format: "json", publicAdapter: true } as InternalRevenueAuditOptions },
     { apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits", fetchImpl },
   );
-  const serialized = JSON.stringify(report);
 
   assert.equal(report.findings.length, 1);
   assert.equal(report.findings[0]?.title, "ads.txt seller coverage");
-  assert.equal(report.revenueImpactMatrix.length, 0);
-  assert.equal(report.checksRun.length, 0);
-  assert.doesNotMatch(serialized, /Sulvo Premium|Premium Ad Unit|partner-onboard|js\.sulvo\.com/i);
+  assert.equal(report.revenueImpactMatrix.length, 1);
+  assert.equal(report.checksRun.length, 1);
+  assert.equal(report.summary, "Server-owned public summary.");
 });
 
 test("extractRevenueAuditReport accepts direct or wrapped report responses", () => {

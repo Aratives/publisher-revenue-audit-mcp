@@ -10,7 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,6 +26,7 @@ jobs:
       - run: npm audit --audit-level=moderate
       - run: npm run check:public-package
       - run: npm pack --dry-run --json
-      - run: npm publish --access public --provenance
+      - run: node scripts/check-live-audit-endpoint.mjs
+      - run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

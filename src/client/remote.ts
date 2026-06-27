@@ -7,7 +7,7 @@ import {
   isRecord,
   validateTimeoutMs,
 } from "./httpShared.js";
-import type { RevenueAuditFinding, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "../publicTypes.js";
+import type { RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
 const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
@@ -111,8 +111,7 @@ export async function runRemotePublisherRevenueAudit(
     );
   }
 
-  const report = extractRevenueAuditReport(body);
-  return publicAdapterOutput(input.options) ? sanitizePublicAdapterReport(report) : report;
+  return extractRevenueAuditReport(body);
 }
 
 /**
@@ -202,90 +201,4 @@ function isRevenueAuditReport(value: unknown): value is RevenueAuditReport {
     Array.isArray(value.limitations) &&
     typeof value.markdown === "string"
   );
-}
-
-interface InternalRevenueAuditOptions extends RevenueAuditOptions {
-  publicAdapter?: boolean;
-}
-
-function publicAdapterOutput(options: RevenueAuditOptions | undefined): boolean {
-  return (options as InternalRevenueAuditOptions | undefined)?.publicAdapter === true;
-}
-
-function sanitizePublicAdapterReport(report: RevenueAuditReport): RevenueAuditReport {
-  const findings = report.findings.filter((finding) => !isPrivateRecommendationFinding(finding));
-  const sanitized: RevenueAuditReport = {
-    domain: report.domain,
-    generatedAt: report.generatedAt,
-    status: report.status,
-    summary: summarizePublicAdapter(report.domain, findings, report.status),
-    findings,
-    revenueImpactMatrix: [],
-    checksRun: [],
-    artifacts: [],
-    limitations: [
-      report.limitations[0] ?? "This public screen samples a limited number of public pages.",
-      "Public adapter output omits private methodology details and commercial recommendation logic.",
-      "This report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
-    ],
-    markdown: "",
-    includeEvidence: report.includeEvidence,
-  };
-  sanitized.markdown = buildPublicAdapterMarkdown(sanitized);
-  return sanitized;
-}
-
-function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
-  const text = [finding.title, finding.evidence, finding.impact, finding.recommendation].join("\n");
-  return /\bsulvo\b|premium\s+ad\s+unit|unblocked\s+revenue|adsense\s+conversion|wrapper\s+yield\s+leak|partner.onboard|js[.]sulvo[.]com/i.test(text);
-}
-
-function summarizePublicAdapter(
-  domain: string,
-  findings: RevenueAuditFinding[],
-  status: RevenueAuditReport["status"],
-): string {
-  if (status === "failed") {
-    return `The hosted public screen could not safely run for ${domain}. Review the target validation finding before retrying.`;
-  }
-  const failCount = findings.filter((finding) => finding.status === "fail").length;
-  const warnCount = findings.filter((finding) => finding.status === "warn").length;
-  const manualCount = findings.filter((finding) => finding.status === "manual_review").length;
-  const passCount = findings.filter((finding) => finding.status === "pass").length;
-  return [
-    `Hosted public screen completed for ${domain}.`,
-    `${failCount} fail, ${warnCount} warn, ${manualCount} manual-review, and ${passCount} pass finding(s) were returned.`,
-    "Validate any flagged public signals against publisher-side systems before taking action.",
-  ].join(" ");
-}
-
-function buildPublicAdapterMarkdown(report: RevenueAuditReport): string {
-  const lines = [
-    `# Publisher Public Revenue Screen: ${report.domain}`,
-    "",
-    `Status: ${titleCase(report.status)}`,
-    "",
-    report.summary,
-  ];
-  if (report.findings.length > 0) {
-    lines.push("", "## Findings");
-    for (const finding of report.findings.slice(0, 12)) {
-      lines.push(
-        "",
-        `### [${finding.status.toUpperCase()}] ${finding.title}`,
-        `- Impact: ${finding.impact}`,
-        `- Recommendation: ${finding.recommendation}`,
-        `- Confidence: ${finding.confidence}`,
-      );
-    }
-  }
-  if (report.limitations.length > 0) {
-    lines.push("", "## Limitations");
-    for (const limitation of report.limitations) lines.push(`- ${limitation}`);
-  }
-  return lines.join("\n");
-}
-
-function titleCase(value: string): string {
-  return value.slice(0, 1).toUpperCase() + value.slice(1);
 }

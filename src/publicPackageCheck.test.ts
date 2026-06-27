@@ -9,6 +9,13 @@ test("public package check catches omitted runtime script targets", async () => 
   assert.match(result.stdout, /self-test passed/);
 });
 
+test("live audit endpoint check self-test covers bounded response reads", async () => {
+  const result = await runNode(["scripts/check-live-audit-endpoint.mjs", "--self-test"]);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /self-test passed/);
+});
+
 function runNode(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });

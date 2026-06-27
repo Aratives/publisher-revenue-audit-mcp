@@ -130,8 +130,11 @@ async function assertNoSensitivePublicStrings(packedFiles) {
   const sensitivePatterns = [
     /Sulvo Premium/i,
     /Premium Ad Unit/i,
+    /premium\\s\+ad\\s\+unit/i,
     /partner-onboard/i,
+    /partner[.]onboard/i,
     /js\.sulvo\.com/i,
+    /js\[.\]sulvo\[.\]com/i,
     /create_sulvo_ad_unit/i,
     /create_sulvo_interstitial_units/i,
     /create_sulvo_auto_sticky_units/i,
@@ -145,6 +148,9 @@ async function assertNoSensitivePublicStrings(packedFiles) {
     /yield simulator/i,
     /conversion benchmark/i,
     /wrapper conversion/i,
+    /adsense\\s\+conversion/i,
+    /wrapper\\s\+yield\\s\+leak/i,
+    /unblocked\\s\+revenue/i,
     /ad-unit generation/i,
     /whiteLabel/i,
     /partnerId/i,
@@ -158,6 +164,8 @@ async function assertNoSensitivePublicStrings(packedFiles) {
     /surge\.sulvo\.com\/api/i,
     /SULVO_API_KEY/i,
     /SULVO_API_URL/i,
+    /github\.com\/Aratives\/publisher-revenue-audit-mcp/i,
+    /arative\.ghe\.com\/Aratives\/publisher-revenue-audit-mcp/i,
   ];
   const textFiles = packedFiles.filter((file) => /\.(?:js|d\.ts|json|md|txt)$/i.test(file));
   const problems = [];
