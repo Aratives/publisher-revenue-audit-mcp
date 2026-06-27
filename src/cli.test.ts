@@ -1,9 +1,140 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
 
-import { CliUsageError, exitCodeForReport, parseCliArgs, renderCommandOutput } from "./cli.js";
+import {
+  CliUsageError,
+  exitCodeForReport,
+  mapCommandToTool,
+  parseCliArgs,
+  renderCommandOutput,
+  runHostedCommand,
+  type CliCommand,
+} from "./cli.js";
 import { PACKAGE_VERSION } from "./version.js";
 import type { RevenueAuditReport } from "./audit/types.js";
+
+/** Narrow a parsed command to the authenticated (hosted) subset for the tool-mapping tests. */
+function asHosted(command: CliCommand): Extract<CliCommand, { kind: `ad-unit-${string}` | `report-${string}` }> {
+  if (!command.kind.startsWith("ad-unit-") && !command.kind.startsWith("report-")) {
+    throw new Error(`not an authenticated command: ${command.kind}`);
+  }
+  return command as Extract<CliCommand, { kind: `ad-unit-${string}` | `report-${string}` }>;
+}
+
+test("mapCommandToTool maps ad-unit create to create_sulvo_ad_unit with key + args", () => {
+  const mapped = mapCommandToTool(
+    asHosted(
+      parseCliArgs(["ad-unit", "create", "example.com", "--type", "display", "--width", "300", "--height", "250", "--placement", "0.5", "--api-key", "write-key"]),
+    ),
+  );
+  assert.equal(mapped.toolName, "create_sulvo_ad_unit");
+  assert.equal(mapped.apiKey, "write-key");
+  assert.equal(mapped.args.domain, "example.com");
+  assert.equal(mapped.args.type, "display");
+  assert.equal(mapped.args.outputFormat, "markdown");
+  assert.deepEqual(mapped.args.size, { width: 300, height: 250 });
+  assert.equal(mapped.args.placement, 0.5);
+  assert.ok(!Object.values(mapped.args).includes(undefined), "no undefined args leak through");
+});
+
+test("mapCommandToTool maps delete, batch, and advanced-list tools", () => {
+  const del = mapCommandToTool(asHosted(parseCliArgs(["ad-unit", "delete", "unit-9", "--api-key", "k"])));
+  assert.equal(del.toolName, "delete_sulvo_ad_unit");
+  assert.deepEqual(del.args, { adId: "unit-9" });
+
+  const inter = mapCommandToTool(
+    asHosted(parseCliArgs(["ad-unit", "interstitial", "example.com", "--ad-type", "interstitial_mobile", "--api-key", "k"])),
+  );
+  assert.equal(inter.toolName, "create_sulvo_interstitial_units");
+  assert.equal(inter.args.domain, "example.com");
+  assert.deepEqual(inter.args.adTypes, ["interstitial_mobile"]);
+
+  const advList = mapCommandToTool(asHosted(parseCliArgs(["report", "advanced", "list", "--csv", "--api-key", "k"])));
+  assert.equal(advList.toolName, "list_sulvo_advanced_reports");
+  assert.deepEqual(advList.args, { outputFormat: "csv" });
+});
+
+test("mapCommandToTool maps a report read alias + directBidder + key from env", () => {
+  const original = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "read-key";
+  try {
+    const mapped = mapCommandToTool(asHosted(parseCliArgs(["report", "direct-bidder", "openx", "--start", "2026-01-01"])));
+    assert.equal(mapped.toolName, "get_sulvo_report");
+    assert.equal(mapped.apiKey, "read-key"); // resolved from env on the read path
+    assert.equal(mapped.args.reportType, "direct-bidder-analysis"); // friendly alias expanded
+    assert.equal(mapped.args.directBidder, "openx");
+    assert.equal(typeof mapped.args.start, "string");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = original;
+  }
+});
+
+test("runHostedCommand maps tool outcomes to the right exit codes", async () => {
+  const cmd = asHosted(parseCliArgs(["ad-unit", "delete", "u1", "--api-key", "k"]));
+  const tmp = path.join(os.tmpdir(), `prma-cli-test-${process.pid}.out`);
+
+  // success -> 0 (write to a temp file so stdout/TAP stays clean)
+  assert.equal(await runHostedCommand({ ...cmd, outputPath: tmp }, async () => ({ text: "Deleted ad unit u1.", isError: false })), 0);
+  // tool error mentioning approval -> partial (2)
+  assert.equal(await runHostedCommand(cmd, async () => ({ text: "Account not yet approved; please upgrade.", isError: true })), 2);
+  // any other tool error -> failed (3)
+  assert.equal(await runHostedCommand(cmd, async () => ({ text: "backend exploded", isError: true })), 3);
+  // transport/protocol throw (e.g. 401 from a bad key) -> failed (3)
+  assert.equal(
+    await runHostedCommand(cmd, async () => {
+      throw new Error("HTTP 401");
+    }),
+    3,
+  );
+});
+
+test("runHostedCommand returns usage(64) and never connects when the read path has no key", async () => {
+  const original = process.env.SULVO_API_KEY;
+  delete process.env.SULVO_API_KEY;
+  try {
+    const cmd = asHosted(parseCliArgs(["report", "by-date", "--start", "2026-01-01", "--end", "2026-01-31"]));
+    let called = false;
+    const code = await runHostedCommand(cmd, async () => {
+      called = true;
+      return { text: "", isError: false };
+    });
+    assert.equal(code, 64);
+    assert.equal(called, false, "must not reach the hosted server without a key");
+  } finally {
+    if (original === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = original;
+  }
+});
+
+test("runHostedCommand rejects a non-https SULVO_MCP_URL as usage(64) before sending the key", async () => {
+  const original = process.env.SULVO_MCP_URL;
+  process.env.SULVO_MCP_URL = "http://evil.example/mcp";
+  try {
+    // Uses the real caller, but hostedMcpUrl() throws before any network egress.
+    const cmd = asHosted(parseCliArgs(["ad-unit", "delete", "u1", "--api-key", "k"]));
+    assert.equal(await runHostedCommand(cmd), 64);
+  } finally {
+    if (original === undefined) delete process.env.SULVO_MCP_URL;
+    else process.env.SULVO_MCP_URL = original;
+  }
+});
+
+test("authenticated commands reject the now-ignored --api-url / --api-timeout-ms flags", () => {
+  assert.throws(() => parseCliArgs(["ad-unit", "delete", "u1", "--api-key", "k", "--api-url", "https://x.test"]), CliUsageError);
+  assert.throws(() => parseCliArgs(["report", "by-date", "--api-timeout-ms", "5000"]), CliUsageError);
+  assert.throws(() => parseCliArgs(["report", "advanced", "list", "--api-key", "k", "--api-url", "https://x.test"]), CliUsageError);
+});
+
+test("batch ad-unit commands validate --ad-type against the kind-specific subset", () => {
+  const ok = parseCliArgs(["ad-unit", "auto-sticky", "example.com", "--ad-type", "sticky_display", "--api-key", "k"]);
+  assert.equal(ok.kind, "ad-unit-auto-sticky");
+  // Valid SULVO_AD_UNIT_TYPES values that are out of the batch tool's narrower enum are rejected at parse.
+  assert.throws(() => parseCliArgs(["ad-unit", "auto-sticky", "example.com", "--ad-type", "sticky_video", "--api-key", "k"]), CliUsageError);
+  assert.throws(() => parseCliArgs(["ad-unit", "interstitial", "example.com", "--ad-type", "display", "--api-key", "k"]), CliUsageError);
+});
 
 test("parseCliArgs accepts one direct-bidder name but rejects extra positionals", () => {
   // The read path resolves the API key at runtime, so parse needs no key flag here.
@@ -135,8 +266,6 @@ test("parseCliArgs parses an authenticated ad-unit create command", () => {
       "leaderboard",
       "--api-key-env",
       "SULVO_TEST_KEY",
-      "--api-url",
-      "https://surge.sulvo.test/api",
       "--json",
     ]);
     assert.equal(command.kind, "ad-unit-create");
@@ -147,7 +276,6 @@ test("parseCliArgs parses an authenticated ad-unit create command", () => {
     assert.equal(command.input.placement, 1);
     assert.equal(command.input.custom, "leaderboard");
     assert.equal(command.apiKey, "write-key-1");
-    assert.equal(command.clientOptions.apiUrl, "https://surge.sulvo.test/api");
     assert.equal(command.format, "json");
   } finally {
     if (original === undefined) delete process.env.SULVO_TEST_KEY;

@@ -2,6 +2,11 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
+/** Prefix stamped on issued OAuth access tokens so the dual-mode bearer verifier can tell
+ *  an OAuth token (verify against the store) from a raw Sulvo API key (no store dependency;
+ *  authority enforced downstream by the Sulvo API). A raw key never carries this prefix. */
+export const ACCESS_TOKEN_PREFIX = "prma_at_";
+
 // ---- Encryption (Sulvo keys at rest) ----------------------------------------
 //
 // The user's Sulvo API key is the bearer-of-real-power, so it is encrypted before
@@ -115,38 +120,47 @@ export interface RefreshTokenRecord {
 // ---- Store ------------------------------------------------------------------
 
 /**
- * Storage seam for the OAuth provider. The in-memory implementation below is for a
- * single dev instance; production on Railway must back this with a shared store
- * (Redis/DB) so tokens survive restarts and scale beyond one instance.
+ * Storage seam for the OAuth provider. Methods are async so a single interface backs
+ * both the in-memory dev store (below) and the Redis store used in production
+ * (src/mcp/redisStore.ts), where tokens must survive restarts and scale past one instance.
  *
- * IMPORTANT for that migration: single-use of codes and refresh tokens relies on the
- * ATOMIC consume* methods (get-and-delete in one step). A Redis/DB implementation MUST
- * make consumeCode / consumeRefreshToken atomic (e.g. GETDEL / a Lua script); a naive
- * get-then-delete would let two concurrent token requests both redeem one code. The
- * peek* reads are deliberately non-consuming and must not be used for single-use checks.
+ * IMPORTANT for any shared (Redis/DB) implementation:
+ *  - Single-use of codes and refresh tokens relies on the ATOMIC consume* methods
+ *    (get-and-delete in one step, e.g. GETDEL / a Lua script). A naive get-then-delete
+ *    lets two concurrent token requests both redeem one code. The peek* reads are
+ *    deliberately non-consuming and must not be used as the single-use check.
+ *  - The per-ticket wrong-key cap relies on the ATOMIC incrementPendingFailedAttempts;
+ *    a read-modify-write of the record would lose updates under concurrency and weaken
+ *    the cap (an amplification guard, so the weakening matters).
  */
 export interface OAuthStore {
-  getClient(clientId: string): OAuthClientInformationFull | undefined;
-  registerClient(client: OAuthClientInformationFull): OAuthClientInformationFull;
+  getClient(clientId: string): Promise<OAuthClientInformationFull | undefined>;
+  registerClient(client: OAuthClientInformationFull): Promise<OAuthClientInformationFull>;
 
-  savePending(ticket: string, record: PendingAuthorization): void;
-  peekPending(ticket: string): PendingAuthorization | undefined;
-  deletePending(ticket: string): void;
+  savePending(ticket: string, record: PendingAuthorization): Promise<void>;
+  peekPending(ticket: string): Promise<PendingAuthorization | undefined>;
+  deletePending(ticket: string): Promise<void>;
+  /** Atomically increment the ticket's failed-attempt counter (preserving its TTL) and
+   *  return the new count; undefined if the ticket no longer exists / has expired. */
+  incrementPendingFailedAttempts(ticket: string): Promise<number | undefined>;
 
-  saveCode(code: string, record: AuthorizationCodeRecord): void;
-  peekCode(code: string): AuthorizationCodeRecord | undefined;
+  saveCode(code: string, record: AuthorizationCodeRecord): Promise<void>;
+  peekCode(code: string): Promise<AuthorizationCodeRecord | undefined>;
   /** Atomic single-use redemption: returns the (unexpired) record and deletes it. */
-  consumeCode(code: string): AuthorizationCodeRecord | undefined;
+  consumeCode(code: string): Promise<AuthorizationCodeRecord | undefined>;
 
-  saveAccessToken(token: string, record: AccessTokenRecord): void;
-  getAccessToken(token: string): AccessTokenRecord | undefined;
-  deleteAccessToken(token: string): void;
+  saveAccessToken(token: string, record: AccessTokenRecord): Promise<void>;
+  getAccessToken(token: string): Promise<AccessTokenRecord | undefined>;
+  deleteAccessToken(token: string): Promise<void>;
 
-  saveRefreshToken(token: string, record: RefreshTokenRecord): void;
-  getRefreshToken(token: string): RefreshTokenRecord | undefined;
-  deleteRefreshToken(token: string): void;
+  saveRefreshToken(token: string, record: RefreshTokenRecord): Promise<void>;
+  getRefreshToken(token: string): Promise<RefreshTokenRecord | undefined>;
+  deleteRefreshToken(token: string): Promise<void>;
   /** Atomic single-use rotation: returns the (unexpired) record and deletes it. */
-  consumeRefreshToken(token: string): RefreshTokenRecord | undefined;
+  consumeRefreshToken(token: string): Promise<RefreshTokenRecord | undefined>;
+
+  /** Release any underlying resources (e.g. a Redis connection) on shutdown. */
+  close(): Promise<void>;
 }
 
 export class InMemoryOAuthStore implements OAuthStore {
@@ -156,59 +170,71 @@ export class InMemoryOAuthStore implements OAuthStore {
   private readonly accessTokens = new Map<string, AccessTokenRecord>();
   private readonly refreshTokens = new Map<string, RefreshTokenRecord>();
 
-  getClient(clientId: string): OAuthClientInformationFull | undefined {
+  async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     return this.clients.get(clientId);
   }
-  registerClient(client: OAuthClientInformationFull): OAuthClientInformationFull {
+  async registerClient(client: OAuthClientInformationFull): Promise<OAuthClientInformationFull> {
     this.clients.set(client.client_id, client);
     return client;
   }
 
-  savePending(ticket: string, record: PendingAuthorization): void {
+  async savePending(ticket: string, record: PendingAuthorization): Promise<void> {
     this.pending.set(ticket, record);
   }
-  peekPending(ticket: string): PendingAuthorization | undefined {
+  async peekPending(ticket: string): Promise<PendingAuthorization | undefined> {
     return notExpired(this.pending, ticket);
   }
-  deletePending(ticket: string): void {
+  async deletePending(ticket: string): Promise<void> {
     this.pending.delete(ticket);
   }
+  async incrementPendingFailedAttempts(ticket: string): Promise<number | undefined> {
+    const record = notExpired(this.pending, ticket);
+    if (!record) return undefined;
+    record.failedAttempts += 1;
+    return record.failedAttempts;
+  }
 
-  saveCode(code: string, record: AuthorizationCodeRecord): void {
+  async saveCode(code: string, record: AuthorizationCodeRecord): Promise<void> {
     this.codes.set(code, record);
   }
-  peekCode(code: string): AuthorizationCodeRecord | undefined {
+  async peekCode(code: string): Promise<AuthorizationCodeRecord | undefined> {
     return notExpired(this.codes, code);
   }
-  consumeCode(code: string): AuthorizationCodeRecord | undefined {
+  async consumeCode(code: string): Promise<AuthorizationCodeRecord | undefined> {
     const record = notExpired(this.codes, code);
     this.codes.delete(code);
     return record;
   }
 
-  saveAccessToken(token: string, record: AccessTokenRecord): void {
+  async saveAccessToken(token: string, record: AccessTokenRecord): Promise<void> {
     this.accessTokens.set(token, record);
   }
-  getAccessToken(token: string): AccessTokenRecord | undefined {
+  async getAccessToken(token: string): Promise<AccessTokenRecord | undefined> {
     return notExpired(this.accessTokens, token);
   }
-  deleteAccessToken(token: string): void {
+  async deleteAccessToken(token: string): Promise<void> {
     this.accessTokens.delete(token);
   }
 
-  saveRefreshToken(token: string, record: RefreshTokenRecord): void {
+  async saveRefreshToken(token: string, record: RefreshTokenRecord): Promise<void> {
     this.refreshTokens.set(token, record);
   }
-  getRefreshToken(token: string): RefreshTokenRecord | undefined {
-    return this.refreshTokens.get(token);
+  async getRefreshToken(token: string): Promise<RefreshTokenRecord | undefined> {
+    // Expiry-filtered like every sibling getter (and the Redis impl); the provider also
+    // re-checks expiry on the rotation path, but a non-filtering read here was a latent trap.
+    return notExpired(this.refreshTokens, token);
   }
-  deleteRefreshToken(token: string): void {
+  async deleteRefreshToken(token: string): Promise<void> {
     this.refreshTokens.delete(token);
   }
-  consumeRefreshToken(token: string): RefreshTokenRecord | undefined {
+  async consumeRefreshToken(token: string): Promise<RefreshTokenRecord | undefined> {
     const record = notExpired(this.refreshTokens, token);
     this.refreshTokens.delete(token);
     return record;
+  }
+
+  async close(): Promise<void> {
+    // Nothing to release for the in-memory store.
   }
 }
 

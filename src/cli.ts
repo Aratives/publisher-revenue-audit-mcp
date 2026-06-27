@@ -20,29 +20,18 @@ import {
   updateSulvoSignupCompany,
   verifySulvoSignupAdsTxt,
 } from "./signup/accountApplication.js";
-import {
-  SULVO_AD_UNIT_TYPES,
-  SulvoApiError,
-  createSulvoAdUnit,
-  createSulvoAutoStickyUnits,
-  createSulvoInterstitialUnits,
-  deleteSulvoAdUnit,
-  formatSulvoAdUnitResult,
-  isAccountNotApprovedError,
-} from "./account/adUnits.js";
+import { SULVO_AD_UNIT_TYPES } from "./account/adUnits.js";
 import {
   SULVO_ADVANCED_REPORT_TYPES,
   SULVO_READ_REPORT_TYPES,
   SULVO_REPORT_DIMENSIONS,
   SULVO_REPORT_FREQUENCIES,
-  deleteAdvancedReport,
-  listAdvancedReports,
   resolveSulvoApiKey,
-  saveAdvancedReport,
-  formatSulvoReport,
-  getSulvoReadReport,
 } from "./account/reports.js";
 import { PACKAGE_VERSION } from "./version.js";
+import { isLoopbackHttp } from "./client/httpShared.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AuditExecutionOptions } from "./client/auditExecutor.js";
 import type {
   CreateSulvoAdUnitInput,
@@ -87,7 +76,7 @@ export const CLI_EXIT = {
   usage: 64,
 } as const;
 
-type CliCommand =
+export type CliCommand =
   | { kind: "help" }
   | { kind: "version" }
   | { kind: "checklist"; outputPath?: string }
@@ -291,40 +280,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       await writeOutput(formatSulvoSignupResult(result, command.format), command.outputPath);
       return signupExitCode(result.status);
     }
-    if (isAdUnitCliCommand(command)) {
-      try {
-        if (command.kind === "ad-unit-delete") {
-          await deleteSulvoAdUnit(command.adId, command.apiKey, command.clientOptions);
-          await writeOutput(`Deleted ad unit ${command.adId}.`, command.outputPath);
-          return CLI_EXIT.success;
-        }
-        const result = await runAdUnitCliCommand(command);
-        await writeOutput(formatSulvoAdUnitResult(result, command.format), command.outputPath);
-        return CLI_EXIT.success;
-      } catch (error) {
-        if (error instanceof SulvoApiError) {
-          await writeToStderr(`Error: ${error.message}\n`);
-          // Client-side usage problems (missing key, invalid input) -> usage (64);
-          // approval gate -> partial; other auth/API errors -> failed.
-          if (error.code === "usage") return CLI_EXIT.usage;
-          return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
-        }
-        throw error;
-      }
-    }
-    if (isReportCliCommand(command)) {
-      try {
-        await runReportCliCommand(command);
-        return CLI_EXIT.success;
-      } catch (error) {
-        if (error instanceof SulvoApiError) {
-          await writeToStderr(`Error: ${error.message}\n`);
-          // Missing key / invalid pre-network input -> usage (64), not a fetch failure (3).
-          if (error.code === "usage") return CLI_EXIT.usage;
-          return isAccountNotApprovedError(error) ? CLI_EXIT.partial : CLI_EXIT.failed;
-        }
-        throw error;
-      }
+    if (isAdUnitCliCommand(command) || isReportCliCommand(command)) {
+      // Authenticated commands run server-side in the hosted brain: the Sulvo key is sent
+      // as the bearer to /mcp and the matching tool does the work. (audit + signup stay
+      // client-side and keyless against their public backends.)
+      return await runHostedCommand(command);
     }
 
     const report = await executePublisherRevenueAudit(command.input, command.execution);
@@ -1053,6 +1013,23 @@ function parseAdUnitCreateCommand(args: string[]): CliCommand {
   return { kind: "ad-unit-create", apiKey, clientOptions: state.clientOptions, input, format: state.format, outputPath: state.outputPath };
 }
 
+const BATCH_AD_UNIT_TYPES: Record<"ad-unit-interstitial" | "ad-unit-auto-sticky", readonly SulvoAdUnitType[]> = {
+  "ad-unit-interstitial": ["interstitial_desktop", "interstitial_mobile"],
+  "ad-unit-auto-sticky": ["sticky_display", "sticky_mobile"],
+};
+
+/** Validate --ad-type against the narrower set the batch tool accepts (the hosted tool's zod
+ *  enum is stricter than the full ad-unit type list), so an out-of-set type is a clear usage
+ *  error here rather than an opaque server-side validation failure. */
+function parseBatchAdUnitType(kind: "ad-unit-interstitial" | "ad-unit-auto-sticky", value: string): SulvoAdUnitType {
+  const allowed = BATCH_AD_UNIT_TYPES[kind];
+  if (!(allowed as readonly string[]).includes(value)) {
+    const label = kind === "ad-unit-interstitial" ? "interstitial" : "auto-sticky";
+    throw new CliUsageError(`Invalid --ad-type for ${label}: ${value}. Expected one of: ${allowed.join(", ")}.`);
+  }
+  return value as SulvoAdUnitType;
+}
+
 function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-sticky", args: string[]): CliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
   const state = createAdUnitParseState();
@@ -1075,7 +1052,7 @@ function parseAdUnitBatchCommand(kind: "ad-unit-interstitial" | "ad-unit-auto-st
         positionals.push(readValue(args, ++index, arg));
         break;
       case "--ad-type":
-        adTypes.push(parseAdUnitType(readValue(args, ++index, arg)));
+        adTypes.push(parseBatchAdUnitType(kind, readValue(args, ++index, arg)));
         break;
       default:
         throw new CliUsageError(`Unknown option: ${arg}`);
@@ -1149,6 +1126,14 @@ function parseAdUnitDeleteCommand(args: string[]): CliCommand {
   };
 }
 
+/** --api-url / --api-timeout-ms configured the direct Sulvo API call; authenticated commands
+ *  now run server-side via the hosted MCP, so these flags are rejected with guidance. */
+function rejectHostedApiOverride(flag: string): never {
+  throw new CliUsageError(
+    `${flag} is not supported for authenticated commands (they run server-side via the hosted MCP); set SULVO_MCP_URL to target a non-production endpoint.`,
+  );
+}
+
 function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitParseState): number | undefined {
   const arg = args[index]!;
   switch (arg) {
@@ -1164,10 +1149,8 @@ function parseAdUnitSharedOption(args: string[], index: number, state: AdUnitPar
       return index + 1;
     }
     case "--api-url":
-      state.clientOptions.apiUrl = readValue(args, index + 1, arg);
-      return index + 1;
     case "--api-timeout-ms":
-      state.clientOptions.timeoutMs = parseInteger(readValue(args, index + 1, arg), arg, 1_000, 120_000);
+      rejectHostedApiOverride(arg);
       return index + 1;
     case "--json":
       state.format = "json";
@@ -1212,17 +1195,142 @@ function isAdUnitCliCommand(command: CliCommand): command is Extract<CliCommand,
   return command.kind.startsWith("ad-unit-");
 }
 
-function runAdUnitCliCommand(
-  command: Extract<CliCommand, { kind: "ad-unit-create" | "ad-unit-interstitial" | "ad-unit-auto-sticky" }>,
-): Promise<SulvoAdUnitResult | SulvoAdUnitResult[]> {
+// ---- Hosted brain (authenticated commands) ----------------------------------
+//
+// ad-unit* and report* commands run server-side: the CLI maps the parsed command to the
+// matching MCP tool, sends the Sulvo key as a bearer to the hosted endpoint, and prints
+// the tool's formatted output. (audit + signup stay client-side / keyless.)
+
+const DEFAULT_MCP_URL = "https://publisher-revenue-audit.sulvo.com/mcp";
+
+function hostedMcpUrl(): string {
+  const raw = process.env.SULVO_MCP_URL?.trim() || DEFAULT_MCP_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new CliUsageError(`Invalid SULVO_MCP_URL: ${raw}`);
+  }
+  // Never transmit the Sulvo key as a bearer over cleartext to an arbitrary host (mirrors
+  // the Sulvo API base-URL guard): require https outside loopback.
+  if (parsed.protocol !== "https:" && !isLoopbackHttp(parsed)) {
+    throw new CliUsageError("SULVO_MCP_URL must use https:// (except http://localhost).");
+  }
+  return parsed.toString();
+}
+
+/** Drop undefined fields so optional args are omitted rather than sent as null/undefined. */
+function compactArgs(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+interface MappedTool {
+  toolName: string;
+  apiKey: string;
+  args: Record<string, unknown>;
+}
+
+/** Map a parsed authenticated command to its hosted MCP tool name + arguments + bearer key. */
+export function mapCommandToTool(command: Extract<CliCommand, { kind: `ad-unit-${string}` | `report-${string}` }>): MappedTool {
   switch (command.kind) {
     case "ad-unit-create":
-      return createSulvoAdUnit(command.input, command.apiKey, command.clientOptions);
+      return { toolName: "create_sulvo_ad_unit", apiKey: command.apiKey, args: compactArgs({ ...command.input, outputFormat: command.format }) };
     case "ad-unit-interstitial":
-      return createSulvoInterstitialUnits(command.input, command.apiKey, command.clientOptions);
+      return { toolName: "create_sulvo_interstitial_units", apiKey: command.apiKey, args: compactArgs({ ...command.input, outputFormat: command.format }) };
     case "ad-unit-auto-sticky":
-      return createSulvoAutoStickyUnits(command.input, command.apiKey, command.clientOptions);
+      return { toolName: "create_sulvo_auto_sticky_units", apiKey: command.apiKey, args: compactArgs({ ...command.input, outputFormat: command.format }) };
+    case "ad-unit-delete":
+      return { toolName: "delete_sulvo_ad_unit", apiKey: command.apiKey, args: { adId: command.adId } };
+    case "report-read":
+      return {
+        toolName: "get_sulvo_report",
+        apiKey: resolveSulvoApiKey(command.readOptions.apiKey),
+        args: compactArgs({
+          reportType: command.reportType,
+          ...command.query,
+          directBidder: command.directBidder,
+          outputFormat: command.format,
+        }),
+      };
+    case "report-advanced-list":
+      return { toolName: "list_sulvo_advanced_reports", apiKey: command.apiKey, args: { outputFormat: command.format } };
+    case "report-advanced-create":
+      return { toolName: "save_sulvo_advanced_report", apiKey: command.apiKey, args: compactArgs({ ...command.input, outputFormat: command.format }) };
+    case "report-advanced-delete":
+      return { toolName: "delete_sulvo_advanced_report", apiKey: command.apiKey, args: { reportId: command.reportId } };
   }
+}
+
+/** Connect to the hosted MCP brain with the Sulvo key as a bearer, call one tool, return its text. */
+async function callHostedTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  apiKey: string,
+): Promise<{ text: string; isError: boolean }> {
+  const transport = new StreamableHTTPClientTransport(new URL(hostedMcpUrl()), {
+    requestInit: { headers: { Authorization: `Bearer ${apiKey}` } },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-cli", version: PACKAGE_VERSION }, { capabilities: {} });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({ name: toolName, arguments: args });
+    const content = Array.isArray(result.content) ? (result.content as Array<{ type: string; text?: string }>) : [];
+    const text = content
+      .filter((part) => part.type === "text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .join("\n");
+    return { text, isError: result.isError === true };
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+export type HostedToolCaller = (
+  toolName: string,
+  args: Record<string, unknown>,
+  apiKey: string,
+) => Promise<{ text: string; isError: boolean }>;
+
+export async function runHostedCommand(
+  command: Extract<CliCommand, { kind: `ad-unit-${string}` | `report-${string}` }>,
+  call: HostedToolCaller = callHostedTool,
+): Promise<number> {
+  const mapped = mapCommandToTool(command);
+  if (!mapped.apiKey) {
+    await writeToStderr(
+      "Error: this command requires an API key: pass --api-key-env ENV (preferred) or --api-key, or set SULVO_API_KEY.\n",
+    );
+    return CLI_EXIT.usage;
+  }
+  let result: { text: string; isError: boolean };
+  try {
+    result = await call(mapped.toolName, mapped.args, mapped.apiKey);
+  } catch (error) {
+    // A bad SULVO_MCP_URL is a usage error (64); a transport/protocol failure (e.g. 401 from
+    // a bad/expired key, or the network) is a fetch failure (3).
+    const message = error instanceof Error ? error.message : String(error);
+    await writeToStderr(`Error: ${message}\n`);
+    return error instanceof CliUsageError ? CLI_EXIT.usage : CLI_EXIT.failed;
+  }
+  if (result.isError) {
+    await writeToStderr(`Error: ${result.text}\n`);
+    // Preserve the old exit mapping as closely as the hosted error text allows:
+    //  - the not-yet-approved gate -> partial (2)
+    //  - input/usage problems (the SDK's zod "Input validation error" or a server-side
+    //    usage validation) -> usage (64)
+    //  - anything else -> failed (3)
+    if (/upgrade|approv/i.test(result.text)) return CLI_EXIT.partial;
+    if (/^input validation error|requires? at least|requires? a valid|expected one of|must be a valid/i.test(result.text)) {
+      return CLI_EXIT.usage;
+    }
+    return CLI_EXIT.failed;
+  }
+  await writeOutput(result.text, command.outputPath);
+  return CLI_EXIT.success;
 }
 
 const READ_REPORT_ALIASES: Record<string, SulvoReadReportType> = {
@@ -1309,10 +1417,8 @@ function parseReportReadCommand(reportType: SulvoReadReportType, args: string[])
         break;
       }
       case "--api-url":
-        readOptions.apiUrl = readValue(args, ++index, arg);
-        break;
       case "--api-timeout-ms":
-        readOptions.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
+        rejectHostedApiOverride(arg);
         break;
       case "--json":
         format = "json";
@@ -1520,10 +1626,8 @@ function parseReportCredOption(args: string[], index: number, state: ReportCredS
       return index + 1;
     }
     case "--api-url":
-      state.clientOptions.apiUrl = readValue(args, index + 1, arg);
-      return index + 1;
     case "--api-timeout-ms":
-      state.clientOptions.timeoutMs = parseInteger(readValue(args, index + 1, arg), arg, 1_000, 120_000);
+      rejectHostedApiOverride(arg);
       return index + 1;
     case "--json":
       state.format = "json";
@@ -1569,31 +1673,6 @@ function parseReportFrequency(value: string): SulvoReportFrequency {
 
 function isReportCliCommand(command: CliCommand): command is Extract<CliCommand, { kind: `report-${string}` }> {
   return command.kind.startsWith("report-");
-}
-
-async function runReportCliCommand(command: Extract<CliCommand, { kind: `report-${string}` }>): Promise<void> {
-  switch (command.kind) {
-    case "report-read": {
-      const data = await getSulvoReadReport(command.reportType, command.query, command.readOptions, { directBidder: command.directBidder });
-      await writeOutput(formatSulvoReport(`Sulvo Report: ${command.reportType}`, data, command.format), command.outputPath);
-      return;
-    }
-    case "report-advanced-list": {
-      const reports = await listAdvancedReports(command.apiKey, command.clientOptions);
-      await writeOutput(formatSulvoReport("Sulvo Advanced Reports", reports, command.format), command.outputPath);
-      return;
-    }
-    case "report-advanced-create": {
-      const saved = await saveAdvancedReport(command.input, command.apiKey, command.clientOptions);
-      await writeOutput(formatSulvoReport("Sulvo Advanced Report Saved", saved, command.format), command.outputPath);
-      return;
-    }
-    case "report-advanced-delete": {
-      await deleteAdvancedReport(command.reportId, command.apiKey, command.clientOptions);
-      await writeOutput(`Deleted advanced report ${command.reportId}.`, command.outputPath);
-      return;
-    }
-  }
 }
 
 function parseBenchmarksCommand(args: string[]): CliCommand {
@@ -1854,8 +1933,7 @@ export function usageText(): string {
     "  ad-unit delete <adId>",
     "  --api-key-env ENV      Read a write-scoped API key (inventory:write) from this env var (preferred over --api-key)",
     "  --api-key value        Write-scoped API key (or set SULVO_API_KEY); owners mint it in the Sulvo dashboard",
-    "  --api-url url          Sulvo API base URL (or SULVO_API_URL; defaults to production)",
-    "  --api-timeout-ms value Request timeout from 1000 to 120000",
+    "  (authenticated commands run server-side via the hosted MCP; set SULVO_MCP_URL to target a non-production endpoint)",
     `  types: ${SULVO_AD_UNIT_TYPES.join(", ")}`,
     "",
     "Sulvo reports:",

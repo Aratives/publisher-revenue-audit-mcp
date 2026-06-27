@@ -13,7 +13,8 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import { listAdvancedReports } from "../account/reports.js";
 import { SulvoApiError, type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createServer } from "./server.js";
-import { InMemoryOAuthStore } from "./oauthStore.js";
+import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
+import { createRedisOAuthStore } from "./redisStore.js";
 import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvider.js";
 
 /** A stable per-user subject (client + Sulvo key) used to bind a session to its owner. */
@@ -56,18 +57,35 @@ export function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestH
  * OAuth UI flow). An unknown bearer is treated as a Sulvo key — its authority is enforced
  * by the Sulvo API on each tool call, so a bogus key yields a session but reads nothing.
  */
+/** Rolling validity window stamped on a raw-key session. The SDK's bearer middleware
+ *  rejects an AuthInfo without a future expiresAt; verifyAccessToken runs on every request,
+ *  so this is re-minted each call. The key's real authority is enforced by the Sulvo API
+ *  on each tool call (a bogus key yields a session but reads/writes nothing). */
+const RAW_KEY_SESSION_TTL_SECONDS = 3600;
+
 export function dualModeVerifier(provider: OAuthTokenVerifier): OAuthTokenVerifier {
   return {
     async verifyAccessToken(token: string): Promise<AuthInfo> {
-      try {
-        return await provider.verifyAccessToken(token);
-      } catch (error) {
-        if (error instanceof InvalidTokenError) {
-          const key = token.trim();
-          if (key) return { token, clientId: "sulvo-api-key", scopes: [], extra: { sulvoApiKey: key } };
-        }
-        throw error;
+      const key = token.trim();
+      // Issued OAuth access tokens carry ACCESS_TOKEN_PREFIX → verify against the store; a
+      // miss/expiry surfaces a clean InvalidTokenError (401) that drives the connector's
+      // re-auth, and a store outage propagates (fail closed). Any other non-empty bearer is
+      // a raw Sulvo key: mint a session WITHOUT touching the store, so the CLI/programmatic
+      // path stays available during a store (Redis) outage — the key's authority is enforced
+      // by the Sulvo API on every tool call (a bogus key reads/writes nothing).
+      if (key.startsWith(ACCESS_TOKEN_PREFIX)) {
+        return provider.verifyAccessToken(key);
       }
+      if (key) {
+        return {
+          token,
+          clientId: "sulvo-api-key",
+          scopes: [],
+          expiresAt: Math.floor(Date.now() / 1000) + RAW_KEY_SESSION_TTL_SECONDS,
+          extra: { sulvoApiKey: key },
+        };
+      }
+      throw new InvalidTokenError("Empty bearer token.");
     },
   };
 }
@@ -266,12 +284,40 @@ export function startMcpHttpServer(): void {
     throw new Error("SULVO_OAUTH_ENC_KEY (base64 32-byte key) is required outside localhost.");
   }
 
-  const provider = new SulvoOAuthProvider({ store: new InMemoryOAuthStore(), validateSulvoApiKey });
+  // Shared store in production so tokens survive restarts and span instances; in-memory
+  // is the single-instance dev default. Single-use codes/refresh tokens stay atomic in both.
+  const redisUrl = process.env.REDIS_URL;
+  const store: OAuthStore = redisUrl ? createRedisOAuthStore(redisUrl) : new InMemoryOAuthStore();
+  if (!redisUrl && !isLocal) {
+    process.stderr.write(
+      "warning: REDIS_URL is not set; using the in-memory OAuth store (tokens reset on restart, single instance only).\n",
+    );
+  }
+  const provider = new SulvoOAuthProvider({ store, validateSulvoApiKey });
   const app = createMcpHttpApp({ provider, issuerUrl, makeServer: () => createServer() });
   const port = Number(process.env.PORT ?? 8080);
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     process.stderr.write(`Sulvo MCP server listening on :${port} (issuer ${issuerUrl.href})\n`);
   });
+
+  // Clean shutdown on a PaaS SIGTERM (e.g. a Railway redeploy): stop accepting connections,
+  // then release the store (QUIT the Redis connection) before exiting.
+  let shuttingDown = false;
+  const shutdown = (signal: string): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.stderr.write(`Received ${signal}, shutting down...\n`);
+    server.close(() => {
+      void store
+        .close()
+        .catch(() => undefined)
+        .finally(() => process.exit(0));
+    });
+    // Backstop: don't hang forever if connections won't drain.
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 // Run directly: node dist/mcp/http.js
