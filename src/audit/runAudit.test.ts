@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { runPublisherRevenueAudit, summarize } from "./runAudit.js";
-import type { RevenueAuditFinding } from "./types.js";
+import type { RevenueAuditFinding, RevenueAuditOptions } from "./types.js";
+
+type InternalRevenueAuditOptions = RevenueAuditOptions & { publicAdapter: true };
 
 test("runPublisherRevenueAudit rejects localhost without fetching", async () => {
   const report = await runPublisherRevenueAudit({ domain: "localhost", options: { format: "json" } });
@@ -32,6 +34,22 @@ test("runPublisherRevenueAudit redacts public evidence when includeEvidence is f
   assert.equal(report.checksRun[0]?.evidence, "Evidence omitted because includeEvidence=false.");
   assert.doesNotMatch(report.markdown, /Evidence: Localhost targets are not allowed/i);
   assert.doesNotMatch(report.markdown, /\[FAIL\] target validation: Localhost targets are not allowed/i);
+});
+
+test("runPublisherRevenueAudit publicAdapter output omits private audit fields and methodology details", async () => {
+  const report = await runPublisherRevenueAudit({
+    domain: "localhost",
+    options: { format: "json", publicAdapter: true } as InternalRevenueAuditOptions,
+  });
+  const serialized = JSON.stringify(report);
+
+  assert.equal(report.status, "failed");
+  assert.equal(report.checksRun.length, 0);
+  assert.equal(report.revenueImpactMatrix.length, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(report, "whiteLabel"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(report, "partnerId"), false);
+  assert.doesNotMatch(serialized, /enableBrowser|enablePageSpeed|PageSpeed|browser diagnostics/i);
+  assert.doesNotMatch(serialized, /Sulvo Premium|Premium Ad Unit|partner-onboard|js\.sulvo\.com/i);
 });
 
 test("summarize uses generic branding when whiteLabel is true (adsense path)", () => {

@@ -8,7 +8,9 @@ import {
   resolveRemoteAuditUrl,
   runRemotePublisherRevenueAudit,
 } from "./remote.js";
-import type { RevenueAuditReport } from "../audit/types.js";
+import type { RevenueAuditOptions, RevenueAuditReport } from "../publicTypes.js";
+
+type InternalRevenueAuditOptions = RevenueAuditOptions & { publicAdapter: true };
 
 test("runRemotePublisherRevenueAudit posts wrapped audit input without auth", async () => {
   let receivedUrl = "";
@@ -41,6 +43,61 @@ test("runRemotePublisherRevenueAudit posts wrapped audit input without auth", as
   });
   assert.equal(receivedAuthorization, undefined);
   assert.equal(report.domain, "example.com");
+});
+
+test("runRemotePublisherRevenueAudit sanitizes legacy backend private copy for public adapter calls", async () => {
+  const legacyReport: RevenueAuditReport = {
+    ...sampleReport,
+    summary: "Convert to Sulvo premium ad unit.",
+    findings: [
+      {
+        status: "fail",
+        title: "Premium Ad Unit Monetization (homepage)",
+        evidence: "No Sulvo tag found.",
+        impact: "Private impact text.",
+        recommendation: "Evaluate Sulvo Premium Ad Units at https://sulvo.com/partner-onboard and load https://js.sulvo.com/tag.js.",
+        confidence: "high",
+      },
+      {
+        status: "warn",
+        title: "ads.txt seller coverage",
+        evidence: "seller lines sampled.",
+        impact: "Buyer authorization may need review.",
+        recommendation: "Compare public ads.txt against configured sellers.",
+        confidence: "medium",
+      },
+    ],
+    revenueImpactMatrix: [
+      {
+        priority: "P0",
+        issue: "Convert to Sulvo Premium Ad Units",
+        impact: "Private impact text.",
+        confidence: "high",
+        effort: "low",
+        owner: "Revenue",
+        validateWith: "Private calculator.",
+      },
+    ],
+    checksRun: [{ name: "private check", status: "warn", evidence: "private evidence" }],
+    markdown: "# Old private markdown\n\nSulvo Premium Ad Units",
+  };
+  const fetchImpl: typeof fetch = async () =>
+    new Response(JSON.stringify({ report: legacyReport }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  const report = await runRemotePublisherRevenueAudit(
+    { domain: "example.com", options: { format: "json", publicAdapter: true } as InternalRevenueAuditOptions },
+    { apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits", fetchImpl },
+  );
+  const serialized = JSON.stringify(report);
+
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0]?.title, "ads.txt seller coverage");
+  assert.equal(report.revenueImpactMatrix.length, 0);
+  assert.equal(report.checksRun.length, 0);
+  assert.doesNotMatch(serialized, /Sulvo Premium|Premium Ad Unit|partner-onboard|js\.sulvo\.com/i);
 });
 
 test("extractRevenueAuditReport accepts direct or wrapped report responses", () => {

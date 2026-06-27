@@ -4,8 +4,7 @@ import {
   hasConfiguredAuditApiUrl,
   hasExplicitAuditApiUrl,
 } from "./remote.js";
-import { getAuditChecklist } from "../audit/checklist.js";
-import type { CheckRun, RevenueAuditFinding, RevenueAuditInput, RevenueAuditReport } from "../audit/types.js";
+import type { CheckRun, RevenueAuditFinding, RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
 export type AuditExecutionMode = "auto" | "remote" | "local";
 
@@ -100,38 +99,24 @@ function isLocalEngineMissing(error: unknown): boolean {
  */
 export function buildNoBackendGuidanceReport(input: RevenueAuditInput): RevenueAuditReport {
   const domain = input.domain;
-  const whiteLabel = input.options?.whiteLabel === true;
   const includeEvidence = input.options?.includeEvidence !== false;
   const generatedAt = new Date().toISOString();
 
-  const enableStep = whiteLabel
-    ? "Configure a hosted audit endpoint to enable the automated screen, or use a private build with the local engine."
-    : "Set SULVO_AUDIT_API_URL to a hosted Sulvo audit endpoint (or use --local in a private build) to enable the automated screen.";
+  const enableStep =
+    "Configure a hosted audit endpoint to enable the automated screen, or use a private build with the local engine.";
 
-  const summary = whiteLabel
-    ? `No automated audit backend is configured, so ${domain} was not crawled. Returning the public manual-review checklist.`
-    : `No automated audit backend is configured, so ${domain} was not crawled. Returning the public manual-review checklist. Account creation already works without it; configure a backend to run the automated screen.`;
+  const summary = `No automated audit backend is configured, so ${domain} was not crawled. Returning setup guidance only.`;
 
   const findings: RevenueAuditFinding[] = [
     {
       status: "manual_review",
-      title: "Run the public revenue checklist manually",
+      title: "Automated audit backend is not configured",
       evidence: "No automated backend audit ran for this domain.",
-      impact: "Directional monetization-readiness signals were not collected automatically.",
+      impact: "Automated public-screen signals were not collected.",
       recommendation: enableStep,
       confidence: "low",
     },
   ];
-  if (!whiteLabel) {
-    findings.push({
-      status: "info",
-      title: "Account creation does not require an audit backend",
-      evidence: "Sulvo signup tools default to the public signup API with no key or URL configuration.",
-      impact: "Publishers can apply and create accounts now without configuring any backend.",
-      recommendation: "Use apply_for_sulvo_account or start_sulvo_signup to begin onboarding.",
-      confidence: "high",
-    });
-  }
 
   const checksRun: CheckRun[] = [
     {
@@ -141,20 +126,16 @@ export function buildNoBackendGuidanceReport(input: RevenueAuditInput): RevenueA
     },
   ];
 
-  const checklistBody = getAuditChecklist().replace(/^# /gm, "## ");
   const markdown = [
     `# Publisher Public Revenue Screen: ${domain}`,
     "",
-    "Status: Partial — manual-review guidance (no automated audit backend configured).",
+    "Status: Partial - automated audit backend not configured.",
     "",
     summary,
     "",
-    checklistBody,
-    "",
     "## Next Steps",
-    `- Review the public signals above manually for ${domain}.`,
     `- ${enableStep}`,
-    ...(whiteLabel ? [] : ["- Account creation/registration (apply, signup) is available now without a backend."]),
+    "- Account application and signup commands are available without an audit backend.",
   ].join("\n");
 
   return {
@@ -167,15 +148,11 @@ export function buildNoBackendGuidanceReport(input: RevenueAuditInput): RevenueA
     checksRun: includeEvidence ? checksRun : checksRun.map((check) => ({ ...check, evidence: REDACTED_EVIDENCE })),
     artifacts: [],
     limitations: [
-      "No automated audit backend is configured, so no public crawling or provider detection ran.",
+      "No automated audit backend is configured, so no public crawling ran.",
       "This output is manual-review guidance only and does not prove revenue loss, lift, fill, CPM/RPM, IAB viewability, Better Ads status, or policy/consent compliance.",
-      whiteLabel
-        ? "Configure a hosted audit endpoint or a private local build to run the automated screen."
-        : "Set SULVO_AUDIT_API_URL (hosted) or use a private local build to run the automated screen.",
+      "Configure a hosted audit endpoint or a private local build to run the automated screen.",
     ],
     markdown,
-    whiteLabel: whiteLabel ? true : undefined,
-    partnerId: input.options?.partnerId,
     includeEvidence,
   };
 }

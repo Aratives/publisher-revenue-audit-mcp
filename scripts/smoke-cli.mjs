@@ -3,39 +3,22 @@ import { spawn } from "node:child_process";
 
 const node = process.execPath;
 
-const checklist = await run(["dist/cli.js", "checklist"]);
-assert(checklist.stdout.includes("Publisher Public Revenue Screen Checklist"), "checklist output missing expected heading");
+const help = await run(["dist/publicCli.js", "--help"]);
+assert(help.stdout.includes("publisher-revenue-audit signup create-account"), "help output should include normal Sulvo signup commands");
+assert(help.stdout.includes("signup documents"), "help output should include Sulvo document command");
+assert(!help.stdout.includes("ad-unit create"), "public help must not expose ad-unit commands");
+assert(!help.stdout.includes("report advanced"), "public help must not expose report commands");
 
-const benchmarks = await run(["dist/cli.js", "benchmarks", "--vertical", "technology", "--json"]);
-const parsedBenchmarks = JSON.parse(benchmarks.stdout);
-assert(parsedBenchmarks.vertical === "technology", "benchmark vertical should be technology");
-assert(parsedBenchmarks.benchmark?.lift === "+216%", "technology benchmark lift should be +216%");
-
-const rejected = await run(["dist/cli.js", "localhost", "--json", "--max-pages", "1"], [3]);
-const rejectedReport = JSON.parse(rejected.stdout);
-assert(rejectedReport.status === "failed", "localhost audit should fail safely");
-assert(
-  rejectedReport.findings?.[0]?.title === "Audit target failed validation or fetch",
-  "localhost audit should return target validation finding",
-);
-
-const compact = await run(["dist/cli.js", "localhost", "--compact", "--max-pages", "1"], [3]);
-const compactReport = JSON.parse(compact.stdout);
-assert(compactReport.findingCounts?.fail === 1, "compact audit should include finding counts");
-assert(!("markdown" in compactReport), "compact audit should omit full markdown");
-
-const help = await run(["dist/cli.js", "--help"]);
-assert(help.stdout.includes("signup create-account"), "help output should include normal Sulvo signup commands");
-assert(help.stdout.includes("signup documents"), "help output should include Sulvo document upload command");
-assert(help.stdout.includes("signup status"), "help output should include Sulvo status command");
-
-const signupStartHelp = await run(["dist/cli.js", "signup", "start", "--help"]);
+const signupStartHelp = await run(["dist/publicCli.js", "signup", "start", "--help"]);
 assert(signupStartHelp.stdout.includes("signup start"), "signup start help should exit cleanly with usage text");
 
-const signupDocumentsHelp = await run(["dist/cli.js", "signup", "documents", "--help"]);
+const signupDocumentsHelp = await run(["dist/publicCli.js", "signup", "documents", "--help"]);
 assert(signupDocumentsHelp.stdout.includes("signup documents"), "signup documents help should exit cleanly with usage text");
 
-console.log("CLI smoke passed. Commands: checklist, benchmarks, audit json, audit compact, signup help.");
+const privateCommand = await run(["dist/publicCli.js", "ad-unit"], [64]);
+assert(privateCommand.stderr.includes("not part of the public package"), "private command should be rejected by the public CLI");
+
+console.log("CLI smoke passed. Public commands: audit help, signup help, private command rejection.");
 
 function run(args, allowedExitCodes = [0]) {
   return new Promise((resolve, reject) => {

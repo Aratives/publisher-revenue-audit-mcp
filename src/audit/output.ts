@@ -1,4 +1,4 @@
-import type { RevenueAuditFinding, RevenueAuditFormat, RevenueAuditReport } from "./types.js";
+import type { RevenueAuditFinding, RevenueAuditFormat, RevenueAuditReport } from "../publicTypes.js";
 
 export interface FormatRevenueAuditReportOptions {
   compact?: boolean;

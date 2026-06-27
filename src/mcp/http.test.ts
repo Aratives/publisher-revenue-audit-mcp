@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
-import { dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
-import { ACCESS_TOKEN_PREFIX } from "./oauthStore.js";
+import { createMcpHttpApp, dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
+import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore } from "./oauthStore.js";
 import { sulvoApiKeyForRequest } from "./server.js";
+import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
+import type { RevenueAuditReport } from "../audit/types.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
   return { token: "t", clientId, scopes: [], extra: sulvoApiKey ? { sulvoApiKey } : {} };
@@ -109,6 +112,41 @@ test("sulvoApiKeyForRequest prefers the per-request auth key, else the env", () 
   }
 });
 
+test("createMcpHttpApp mounts the unauthenticated audit POST route on the branded host app", async () => {
+  const provider = new SulvoOAuthProvider({
+    store: new InMemoryOAuthStore(),
+    validateSulvoApiKey: async () => true,
+  });
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => new McpServer({ name: "test", version: "0.1.0" }),
+    audit: {
+      runAudit: async (input) => ({
+        ...sampleAuditReport,
+        domain: input.domain,
+      }),
+    },
+  });
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const response = await fetch(`http://127.0.0.1:${address.port}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com", options: { format: "json" } } }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { report?: RevenueAuditReport };
+    assert.equal(body.report?.domain, "example.com");
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
 test("makeSulvoApiKeyValidator is fail-closed: only an authenticated key passes", async () => {
   const respond =
     (status: number, body: unknown = {}): typeof fetch =>
@@ -128,3 +166,16 @@ test("makeSulvoApiKeyValidator is fail-closed: only an authenticated key passes"
   });
   assert.equal(await netFail("key"), false);
 });
+
+const sampleAuditReport: RevenueAuditReport = {
+  domain: "example.com",
+  generatedAt: "2026-06-15T00:00:00.000Z",
+  status: "completed",
+  summary: "Sample.",
+  findings: [],
+  revenueImpactMatrix: [],
+  checksRun: [],
+  artifacts: [],
+  limitations: [],
+  markdown: "# Sample",
+};

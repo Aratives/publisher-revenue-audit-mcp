@@ -13,12 +13,18 @@ import type {
   RevenueAuditArtifact,
   RevenueAuditFinding,
   RevenueAuditInput,
+  RevenueAuditOptions,
   RevenueAuditReport,
   RevenueImpactMatrixItem,
 } from "./types.js";
 
 export interface RunPublisherRevenueAuditOptions {
   signal?: AbortSignal;
+}
+
+interface InternalRevenueAuditOptions extends RevenueAuditOptions {
+  /** Set by the public npm adapter; intentionally not part of the public type surface. */
+  publicAdapter?: boolean;
 }
 
 export async function runPublisherRevenueAudit(
@@ -29,6 +35,7 @@ export async function runPublisherRevenueAudit(
   const findings: RevenueAuditFinding[] = [];
   const checksRun: CheckRun[] = [];
   const artifacts: RevenueAuditArtifact[] = [];
+  const isPublicAdapter = publicAdapterOutput(input.options);
   const concurrency = normalizeConcurrency(input.options?.concurrency);
   const maxPages = normalizeMaxPages(input.options?.maxPages);
   const limit = createLimiter(concurrency);
@@ -268,11 +275,15 @@ export async function runPublisherRevenueAudit(
   }
 
   const includeEvidence = input.options?.includeEvidence !== false;
-  const finalFindings = sortFindingsByMateriality(dedupeFindings(findings));
-  const summary = summarize(domain, finalFindings, status, input.options?.whiteLabel);
+  const sortedFindings = sortFindingsByMateriality(dedupeFindings(findings));
+  const finalFindings = isPublicAdapter ? publicAdapterFindings(sortedFindings) : sortedFindings;
+  const summary = isPublicAdapter
+    ? summarizePublicAdapter(domain, finalFindings, status)
+    : summarize(domain, finalFindings, status, input.options?.whiteLabel);
   const reportFindings = includeEvidence ? finalFindings : redactFindingEvidence(finalFindings);
-  const reportChecksRun = includeEvidence ? checksRun : redactCheckEvidence(checksRun);
-  const revenueImpactMatrix = buildImpactMatrix(reportFindings, input.options?.whiteLabel);
+  const reportChecksRun = isPublicAdapter ? [] : includeEvidence ? checksRun : redactCheckEvidence(checksRun);
+  const revenueImpactMatrix = isPublicAdapter ? [] : buildImpactMatrix(reportFindings, input.options?.whiteLabel);
+  const reportLimitations = isPublicAdapter ? publicAdapterLimitations(limitations) : limitations;
   const reportWithoutMarkdown = {
     domain,
     generatedAt,
@@ -282,9 +293,13 @@ export async function runPublisherRevenueAudit(
     revenueImpactMatrix,
     checksRun: reportChecksRun,
     artifacts,
-    limitations,
-    whiteLabel: input.options?.whiteLabel,
-    partnerId: input.options?.partnerId,
+    limitations: reportLimitations,
+    ...(isPublicAdapter
+      ? {}
+      : {
+          whiteLabel: input.options?.whiteLabel,
+          partnerId: input.options?.partnerId,
+        }),
     includeEvidence,
   };
   const markdown = buildMarkdownReport(reportWithoutMarkdown);
@@ -293,6 +308,46 @@ export async function runPublisherRevenueAudit(
     ...reportWithoutMarkdown,
     markdown,
   };
+}
+
+function publicAdapterOutput(options: RevenueAuditOptions | undefined): boolean {
+  return (options as InternalRevenueAuditOptions | undefined)?.publicAdapter === true;
+}
+
+function publicAdapterFindings(findings: RevenueAuditFinding[]): RevenueAuditFinding[] {
+  return findings.filter((finding) => !isPrivateRecommendationFinding(finding));
+}
+
+function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
+  const text = [finding.title, finding.evidence, finding.impact, finding.recommendation].join("\n");
+  return /sulvo|premium ad unit|unblocked revenue|adsense conversion|wrapper yield leak|partner-onboard|js\.sulvo\.com/i.test(text);
+}
+
+function summarizePublicAdapter(
+  domain: string,
+  findings: RevenueAuditFinding[],
+  status: RevenueAuditReport["status"],
+): string {
+  if (status === "failed") {
+    return `The hosted public screen could not safely run for ${domain}. Review the target validation finding before retrying.`;
+  }
+  const failCount = findings.filter((finding) => finding.status === "fail").length;
+  const warnCount = findings.filter((finding) => finding.status === "warn").length;
+  const manualCount = findings.filter((finding) => finding.status === "manual_review").length;
+  const passCount = findings.filter((finding) => finding.status === "pass").length;
+  return [
+    `Hosted public screen completed for ${domain}.`,
+    `${failCount} fail, ${warnCount} warn, ${manualCount} manual-review, and ${passCount} pass finding(s) were returned.`,
+    "Validate any flagged public signals against publisher-side systems before taking action.",
+  ].join(" ");
+}
+
+function publicAdapterLimitations(limitations: string[]): string[] {
+  return [
+    limitations[0] ?? "This public screen samples a limited number of public pages.",
+    "Public adapter output omits private methodology details and commercial recommendation logic.",
+    "This report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
+  ];
 }
 
 function discoverLikelyArticleUrls(html: string, origin: string): string[] {

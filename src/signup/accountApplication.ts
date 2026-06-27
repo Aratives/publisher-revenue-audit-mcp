@@ -225,7 +225,7 @@ export async function startSulvoSignup(
     nextSteps: [
       "Continue with account creation by submitting first name, last name, password, and monthly pageviews.",
       "Current audit tools remain available without login, API key, or OAuth.",
-      "Ad-unit generation should stay disabled until the Sulvo account is approved.",
+      "Production inventory work should stay disabled until the Sulvo account is approved.",
     ],
   };
 }
@@ -408,7 +408,7 @@ export async function getSulvoSignupStatus(
     message: "The current Sulvo signup API does not expose a public application-status endpoint.",
     nextSteps: [
       "Watch the submitted inbox for Sulvo review and approval updates.",
-      "Keep ad-unit generation disabled until Sulvo account approval is confirmed.",
+      "Keep production inventory work disabled until Sulvo account approval is confirmed.",
     ],
   };
 }
@@ -471,7 +471,7 @@ export async function submitSulvoSignupDocuments(
     userId,
     completedAt: new Date().toISOString(),
     message: "Sulvo signup documents submitted for review.",
-    nextSteps: ["Watch for Sulvo approval email.", "Ad-unit generation should stay disabled until account approval."],
+    nextSteps: ["Watch for Sulvo approval email.", "Production inventory work should stay disabled until account approval."],
   };
 }
 

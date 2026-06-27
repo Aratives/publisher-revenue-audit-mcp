@@ -1,8 +1,17 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { delimiter, dirname } from "node:path";
 
 const forbiddenPatterns = [
+  /^docs\//,
+  /^dist\/cli\./,
+  /^dist\/account\//,
+  /^dist\/mcp\/server\./,
+  /^dist\/mcp\/http\./,
+  /^dist\/audit\/benchmarks\./,
+  /^dist\/audit\/checklist\./,
+  /^dist\/audit\/types\./,
   /^dist\/audit\/runAudit\./,
   /^dist\/audit\/artifacts\./,
   /^dist\/audit\/domain\./,
@@ -19,7 +28,8 @@ const forbiddenCommandPatterns = forbiddenPatterns.filter(
 );
 
 const requiredFiles = [
-  "dist/cli.js",
+  "dist/publicCli.js",
+  "dist/publicTypes.js",
   "dist/index.js",
   "dist/version.js",
   "dist/client/auditExecutor.js",
@@ -27,13 +37,8 @@ const requiredFiles = [
   "dist/client/responseBody.js",
   "dist/client/httpShared.js",
   "dist/signup/accountApplication.js",
-  "dist/account/sulvoSession.js",
-  "dist/account/adUnits.js",
-  "dist/account/reports.js",
-  "dist/mcp/server.js",
+  "dist/mcp/publicServer.js",
   "dist/mcp/stdio.js",
-  "dist/audit/benchmarks.js",
-  "dist/audit/checklist.js",
   "dist/audit/output.js",
   "README.md",
   "package.json",
@@ -55,7 +60,8 @@ if (process.argv.includes("--self-test")) {
 }
 
 const pack = await runNpm(["pack", "--dry-run", "--json"]);
-const entries = JSON.parse(pack.stdout);
+const parsedPack = JSON.parse(pack.stdout);
+const entries = Array.isArray(parsedPack) ? parsedPack : [parsedPack];
 const files = entries[0]?.files?.map((file) => file.path) ?? [];
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
@@ -74,9 +80,9 @@ if (missingExports.length > 0) {
   throw new Error(`Public package is missing exported files:\n${missingExports.join("\n")}`);
 }
 
-const forbiddenReferences = publicCommandReferences(packageJson).filter((entry) =>
-  forbiddenCommandPatterns.some((pattern) => pattern.test(entry.target)),
-);
+const forbiddenReferences = publicCommandReferences(packageJson)
+  .filter((entry) => entry.requiredInPackage)
+  .filter((entry) => forbiddenCommandPatterns.some((pattern) => pattern.test(entry.target)));
 if (forbiddenReferences.length > 0) {
   throw new Error(
     `Public package scripts or bins reference private or omitted files:\n${forbiddenReferences
@@ -97,6 +103,7 @@ if (missingRuntimeReferences.length > 0) {
 }
 
 await assertImportGraphClosed(files);
+await assertNoSensitivePublicStrings(files);
 
 console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
 
@@ -116,6 +123,52 @@ async function assertImportGraphClosed(packedFiles) {
     throw new Error(
       `Public package has runtime imports to files omitted from the package:\n${problems.join("\n")}`,
     );
+  }
+}
+
+async function assertNoSensitivePublicStrings(packedFiles) {
+  const sensitivePatterns = [
+    /Sulvo Premium/i,
+    /Premium Ad Unit/i,
+    /partner-onboard/i,
+    /js\.sulvo\.com/i,
+    /create_sulvo_ad_unit/i,
+    /create_sulvo_interstitial_units/i,
+    /create_sulvo_auto_sticky_units/i,
+    /delete_sulvo_ad_unit/i,
+    /get_sulvo_report/i,
+    /save_sulvo_advanced_report/i,
+    /list_sulvo_advanced_reports/i,
+    /delete_sulvo_advanced_report/i,
+    /get_publisher_monetization_benchmarks/i,
+    /get_publisher_revenue_audit_checklist/i,
+    /yield simulator/i,
+    /conversion benchmark/i,
+    /wrapper conversion/i,
+    /ad-unit generation/i,
+    /whiteLabel/i,
+    /partnerId/i,
+    /enableBrowser/i,
+    /enablePageSpeed/i,
+    /includeScreenshots/i,
+    /artifactsDir/i,
+    /railway/i,
+    /up\.railway\.app/i,
+    /publisher-revenue-audit-mcp-production/i,
+    /surge\.sulvo\.com\/api/i,
+    /SULVO_API_KEY/i,
+    /SULVO_API_URL/i,
+  ];
+  const textFiles = packedFiles.filter((file) => /\.(?:js|d\.ts|json|md|txt)$/i.test(file));
+  const problems = [];
+  for (const file of textFiles) {
+    const source = await readFile(file, "utf8");
+    for (const pattern of sensitivePatterns) {
+      if (pattern.test(source)) problems.push(`${file}: ${pattern}`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(`Public package includes sensitive Sulvo/ad-unit implementation strings:\n${problems.join("\n")}`);
   }
 }
 
@@ -183,28 +236,49 @@ function publicCommandReferences(packageJson) {
 
 function runSelfTest() {
   const references = publicCommandReferences({
-    bin: { good: "dist/cli.js" },
+    bin: { good: "dist/publicCli.js" },
     scripts: {
       start: "node dist/missing.js",
       test: "node dist/test-runner.test.js",
     },
   });
-  const missing = references.filter((entry) => entry.requiredInPackage).filter((entry) => !["dist/cli.js"].includes(entry.target));
+  const missing = references.filter((entry) => entry.requiredInPackage).filter((entry) => !["dist/publicCli.js"].includes(entry.target));
   if (missing.length !== 1 || missing[0]?.target !== "dist/missing.js") {
     throw new Error("Self-test failed: omitted runtime script target was not detected.");
   }
   console.log("Public package check self-test passed.");
 }
 
-function runNpm(args) {
+async function runNpm(args) {
   const npmCli = process.env.npm_execpath;
-  if (npmCli) return run(process.execPath, [npmCli, ...args], false);
-  return run("npm", args, true);
+  if (npmCli) {
+    if (/\.(?:cmd|bat|ps1)$/i.test(npmCli)) return run(npmCli, args, true);
+    return run(process.execPath, [npmCli, ...args], false);
+  }
+  try {
+    return await run("npm", args, true);
+  } catch (error) {
+    const fallback = process.env.PNPM_EXECUTABLE;
+    if (!fallback || !isMissingPackageManagerError(error)) throw error;
+    return run(fallback, args, true);
+  }
+}
+
+function isMissingPackageManagerError(error) {
+  return error instanceof Error && /not recognized|ENOENT|spawn npm/i.test(error.message);
 }
 
 function run(command, args, shell) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: process.cwd(), shell, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      cwd: process.cwd(),
+      shell,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`,
+      },
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");

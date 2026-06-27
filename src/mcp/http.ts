@@ -12,6 +12,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 
 import { listAdvancedReports } from "../account/reports.js";
 import { SulvoApiError, type SulvoClientOptions } from "../account/sulvoSession.js";
+import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
 import { createRedisOAuthStore } from "./redisStore.js";
@@ -99,6 +100,8 @@ export interface McpHttpAppConfig {
   mcpPath?: string;
   scopesSupported?: string[];
   resourceName?: string;
+  /** Mount the public audit POST route on the same branded host. Defaults to enabled. */
+  audit?: AuditHttpServerOptions | false;
   /** Cap on concurrent MCP sessions (bounds authenticated memory growth). */
   maxSessions?: number;
   /** Sessions idle longer than this are reaped (default 30 min). */
@@ -161,6 +164,13 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok" });
   });
+
+  if (config.audit !== false) {
+    const auditHandler = createAuditHttpRequestHandler(config.audit);
+    app.all("/v1/publisher-revenue-audits", (req, res) => {
+      void auditHandler(req, res);
+    });
+  }
 
   const auth = requireBearerAuth({ verifier: dualModeVerifier(config.provider), resourceMetadataUrl });
 

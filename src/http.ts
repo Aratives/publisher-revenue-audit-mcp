@@ -29,6 +29,11 @@ export type AuditHttpRunner = (
   options?: { signal: AbortSignal },
 ) => Promise<RevenueAuditReport>;
 
+export type AuditHttpRequestHandler = (
+  request: IncomingMessage,
+  response: ServerResponse,
+) => Promise<void>;
+
 export interface AuditHttpServerOptions {
   auditTimeoutMs?: number;
   bodyReadTimeoutMs?: number;
@@ -70,12 +75,26 @@ class ClientClosedError extends Error {
 }
 
 export function createAuditHttpServer(options: AuditHttpServerOptions = {}): http.Server {
+  const handler = createAuditHttpRequestHandler(options);
+  const server = http.createServer((request, response) => {
+    void handler(request, response);
+  });
+
+  // Actively close slow/idle sockets and cap total connections rather than
+  // inheriting Node defaults (slow-loris / idle keep-alive exhaustion).
+  server.maxConnections = options.maxConnections ?? parseMaxConnections();
+  server.headersTimeout = DEFAULT_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = DEFAULT_REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = DEFAULT_KEEPALIVE_TIMEOUT_MS;
+  return server;
+}
+
+export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = {}): AuditHttpRequestHandler {
   const maxBodyBytes = options.maxBodyBytes ?? parseMaxBodyBytes();
   const auditTimeoutMs = options.auditTimeoutMs ?? parseAuditTimeoutMs();
   const bodyReadTimeoutMs = options.bodyReadTimeoutMs ?? parseBodyReadTimeoutMs(auditTimeoutMs);
   const maxConcurrentAudits = options.maxConcurrentAudits ?? parseMaxConcurrentAudits();
   const maxInflightRequests = options.maxInflightRequests ?? parseMaxInflightRequests();
-  const maxConnections = options.maxConnections ?? parseMaxConnections();
   const retryAfterSeconds = options.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS;
   const allowExpensiveDiagnostics = options.allowExpensiveDiagnostics ?? parseAllowExpensiveDiagnostics();
   const allowedCorsOrigins = resolveCorsOrigins();
@@ -83,7 +102,7 @@ export function createAuditHttpServer(options: AuditHttpServerOptions = {}): htt
   let activeAudits = 0;
   let inflightRequests = 0;
 
-  const server = http.createServer(async (request, response) => {
+  return async (request, response) => {
     const clientLifecycle = createClientDisconnectLifecycle(request, response);
     try {
       setBaseHeaders(response, resolveResponseCorsOrigin(request, allowedCorsOrigins));
@@ -156,15 +175,7 @@ export function createAuditHttpServer(options: AuditHttpServerOptions = {}): htt
     } finally {
       clientLifecycle.cleanup();
     }
-  });
-
-  // Actively close slow/idle sockets and cap total connections rather than
-  // inheriting Node defaults (slow-loris / idle keep-alive exhaustion).
-  server.maxConnections = maxConnections;
-  server.headersTimeout = DEFAULT_HEADERS_TIMEOUT_MS;
-  server.requestTimeout = DEFAULT_REQUEST_TIMEOUT_MS;
-  server.keepAliveTimeout = DEFAULT_KEEPALIVE_TIMEOUT_MS;
-  return server;
+  };
 }
 
 function setBaseHeaders(response: ServerResponse, corsOrigin?: string): void {
@@ -357,6 +368,7 @@ function parseAuditOptions(value: unknown, config: AuditInputConfig): RevenueAud
   readInteger(value, options, "concurrency", { min: 1, max: 5 });
   readBoolean(value, options, "whiteLabel");
   readString(value, options, "partnerId");
+  readBoolean(value, options as RevenueAuditOptions & { publicAdapter?: boolean }, "publicAdapter");
 
   // The public backend rejects attacker-forced heavyweight diagnostics (each
   // browser-enabled audit launches a full headless Chromium). Operators can

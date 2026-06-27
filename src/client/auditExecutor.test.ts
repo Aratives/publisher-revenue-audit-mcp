@@ -6,8 +6,8 @@ import {
   executePublisherRevenueAudit,
   resolveAuditExecutionMode,
 } from "./auditExecutor.js";
-import { DEFAULT_AUDIT_API_URL, hasConfiguredAuditApiUrl } from "./remote.js";
-import type { RevenueAuditReport } from "../audit/types.js";
+import { hasConfiguredAuditApiUrl } from "./remote.js";
+import type { RevenueAuditReport } from "../publicTypes.js";
 
 const SAMPLE: RevenueAuditReport = {
   domain: "example.com",
@@ -57,11 +57,11 @@ test("hasConfiguredAuditApiUrl reflects explicit, env, and baked-in default", ()
   delete process.env.SULVO_AUDIT_API_URL;
   delete process.env.PUBLISHER_REVENUE_AUDIT_API_URL;
   try {
-    assert.equal(hasConfiguredAuditApiUrl(), Boolean(DEFAULT_AUDIT_API_URL));
+    assert.equal(hasConfiguredAuditApiUrl(), true);
     assert.equal(hasConfiguredAuditApiUrl("https://audit.example/v1/publisher-revenue-audits"), true);
     // A set-but-blank env var must NOT count as configured (firstNonEmpty, not ??).
     process.env.SULVO_AUDIT_API_URL = "   ";
-    assert.equal(hasConfiguredAuditApiUrl(), Boolean(DEFAULT_AUDIT_API_URL));
+    assert.equal(hasConfiguredAuditApiUrl(), true);
     process.env.SULVO_AUDIT_API_URL = "https://audit.example/v1/publisher-revenue-audits";
     assert.equal(hasConfiguredAuditApiUrl(), true);
   } finally {
@@ -180,12 +180,12 @@ test("local engine output is returned unchanged when present", async () => {
   }
 });
 
-test("buildNoBackendGuidanceReport returns partial manual-review guidance with a single H1", () => {
+test("buildNoBackendGuidanceReport returns partial setup guidance with a single H1", () => {
   const report = buildNoBackendGuidanceReport({ domain: "example.com" });
   assert.equal(report.status, "partial");
   assert.equal(report.domain, "example.com");
   assert.match(report.markdown, /Publisher Public Revenue Screen: example\.com/);
-  assert.match(report.markdown, /Checklist/);
+  assert.match(report.markdown, /setup guidance/);
   assert.ok(report.findings.some((finding) => finding.status === "manual_review"));
   assert.ok(report.limitations.length > 0);
   assert.equal(report.revenueImpactMatrix.length, 0);
@@ -199,12 +199,12 @@ test("buildNoBackendGuidanceReport redacts findings AND checks when includeEvide
   assert.ok(report.checksRun.every((check) => check.evidence === REDACTED));
 });
 
-test("white-label guidance omits Sulvo branding across the entire serialized report", () => {
-  const report = buildNoBackendGuidanceReport({ domain: "example.com", options: { whiteLabel: true } });
+test("fallback guidance omits branded private-adapter details across the entire serialized report", () => {
+  const report = buildNoBackendGuidanceReport({ domain: "example.com" });
   const json = JSON.stringify(report);
   assert.ok(!/Sulvo/i.test(json), "white-label report must not mention Sulvo anywhere");
   assert.ok(!json.includes("SULVO_AUDIT_API_URL"), "white-label report must not leak the Sulvo env var");
-  assert.equal(report.whiteLabel, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(report, "whiteLabel"), false);
 });
 
 function restoreEnv(name: string, value: string | undefined): void {

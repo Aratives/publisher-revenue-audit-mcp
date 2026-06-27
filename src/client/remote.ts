@@ -7,23 +7,12 @@ import {
   isRecord,
   validateTimeoutMs,
 } from "./httpShared.js";
-import type { RevenueAuditInput, RevenueAuditReport } from "../audit/types.js";
+import type { RevenueAuditFinding, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "../publicTypes.js";
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
 const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
 
-/**
- * Zero-config hosted Sulvo audit backend used by public installs.
- *
- * This mirrors the signup adapter's DEFAULT_SIGNUP_API_URL so that installing
- * the package does not push publishers to obtain any URL or key before running
- * an audit. Runtime overrides still win via SULVO_AUDIT_API_URL / --api-url.
- * Swap this for a branded custom domain (e.g. https://auditapi.relabe.com/...)
- * once one fronts the Railway service. If this is ever set back to "", a public
- * install with no configured URL and no local engine returns manual-review
- * guidance instead of failing (see auditExecutor.ts).
- */
-export const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit-mcp-production.up.railway.app/v1/publisher-revenue-audits";
+const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit.sulvo.com/v1/publisher-revenue-audits";
 
 /**
  * Single source of truth for the audit backend URL precedence:
@@ -122,7 +111,8 @@ export async function runRemotePublisherRevenueAudit(
     );
   }
 
-  return extractRevenueAuditReport(body);
+  const report = extractRevenueAuditReport(body);
+  return publicAdapterOutput(input.options) ? sanitizePublicAdapterReport(report) : report;
 }
 
 /**
@@ -212,4 +202,90 @@ function isRevenueAuditReport(value: unknown): value is RevenueAuditReport {
     Array.isArray(value.limitations) &&
     typeof value.markdown === "string"
   );
+}
+
+interface InternalRevenueAuditOptions extends RevenueAuditOptions {
+  publicAdapter?: boolean;
+}
+
+function publicAdapterOutput(options: RevenueAuditOptions | undefined): boolean {
+  return (options as InternalRevenueAuditOptions | undefined)?.publicAdapter === true;
+}
+
+function sanitizePublicAdapterReport(report: RevenueAuditReport): RevenueAuditReport {
+  const findings = report.findings.filter((finding) => !isPrivateRecommendationFinding(finding));
+  const sanitized: RevenueAuditReport = {
+    domain: report.domain,
+    generatedAt: report.generatedAt,
+    status: report.status,
+    summary: summarizePublicAdapter(report.domain, findings, report.status),
+    findings,
+    revenueImpactMatrix: [],
+    checksRun: [],
+    artifacts: [],
+    limitations: [
+      report.limitations[0] ?? "This public screen samples a limited number of public pages.",
+      "Public adapter output omits private methodology details and commercial recommendation logic.",
+      "This report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
+    ],
+    markdown: "",
+    includeEvidence: report.includeEvidence,
+  };
+  sanitized.markdown = buildPublicAdapterMarkdown(sanitized);
+  return sanitized;
+}
+
+function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
+  const text = [finding.title, finding.evidence, finding.impact, finding.recommendation].join("\n");
+  return /\bsulvo\b|premium\s+ad\s+unit|unblocked\s+revenue|adsense\s+conversion|wrapper\s+yield\s+leak|partner.onboard|js[.]sulvo[.]com/i.test(text);
+}
+
+function summarizePublicAdapter(
+  domain: string,
+  findings: RevenueAuditFinding[],
+  status: RevenueAuditReport["status"],
+): string {
+  if (status === "failed") {
+    return `The hosted public screen could not safely run for ${domain}. Review the target validation finding before retrying.`;
+  }
+  const failCount = findings.filter((finding) => finding.status === "fail").length;
+  const warnCount = findings.filter((finding) => finding.status === "warn").length;
+  const manualCount = findings.filter((finding) => finding.status === "manual_review").length;
+  const passCount = findings.filter((finding) => finding.status === "pass").length;
+  return [
+    `Hosted public screen completed for ${domain}.`,
+    `${failCount} fail, ${warnCount} warn, ${manualCount} manual-review, and ${passCount} pass finding(s) were returned.`,
+    "Validate any flagged public signals against publisher-side systems before taking action.",
+  ].join(" ");
+}
+
+function buildPublicAdapterMarkdown(report: RevenueAuditReport): string {
+  const lines = [
+    `# Publisher Public Revenue Screen: ${report.domain}`,
+    "",
+    `Status: ${titleCase(report.status)}`,
+    "",
+    report.summary,
+  ];
+  if (report.findings.length > 0) {
+    lines.push("", "## Findings");
+    for (const finding of report.findings.slice(0, 12)) {
+      lines.push(
+        "",
+        `### [${finding.status.toUpperCase()}] ${finding.title}`,
+        `- Impact: ${finding.impact}`,
+        `- Recommendation: ${finding.recommendation}`,
+        `- Confidence: ${finding.confidence}`,
+      );
+    }
+  }
+  if (report.limitations.length > 0) {
+    lines.push("", "## Limitations");
+    for (const limitation of report.limitations) lines.push(`- ${limitation}`);
+  }
+  return lines.join("\n");
+}
+
+function titleCase(value: string): string {
+  return value.slice(0, 1).toUpperCase() + value.slice(1);
 }
