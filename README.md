@@ -27,6 +27,8 @@ Clients that support hosted MCP can connect directly to:
 
 `https://publisher-revenue-audit.sulvo.com/mcp`
 
+For private/internal MCP deployments that should not be reachable from the public internet, use OpenAI Secure MCP Tunnel with a private server target.
+
 ## CLI
 
 ```bash

@@ -27,6 +27,12 @@ The public npm package is a stdio MCP adapter. It runs locally inside the deskto
 
 MCP signup tools use trusted local environment configuration for signup API overrides. Set `SULVO_SIGNUP_API_URL` and `SULVO_SIGNUP_TIMEOUT_MS` in the MCP client environment only for staging/testing. Document-upload tools also require `SULVO_SIGNUP_UPLOAD_ROOT`; paths passed to `submit_sulvo_signup_documents` must be relative image/PDF paths inside that folder.
 
+## OpenAI Secure MCP Tunnel
+
+For private/internal Sulvo MCP servers, prefer OpenAI Secure MCP Tunnel instead of exposing the private MCP server directly to the public internet. The public npm stdio adapter can be tunneled for connector-path testing, but it remains the public audit/signup adapter and does not expose private authenticated tools.
+
+See `docs/private-mcp-tunnel.md` for the private tunnel runbook.
+
 For local testing before publication, use the compiled server:
 
 ```json

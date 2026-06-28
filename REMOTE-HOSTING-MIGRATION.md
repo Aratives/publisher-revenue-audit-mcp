@@ -1,5 +1,17 @@
 # Remote‑hosted MCP migration plan
 
+## 2026-06 OpenAI Secure MCP Tunnel update
+
+OpenAI Secure MCP Tunnel changes the recommendation for private/internal MCP reachability. If the MCP server should remain private, do not make it public just so ChatGPT, Codex, or another OpenAI product can call it. Run `tunnel-client` beside the private MCP server and let it initiate the outbound HTTPS tunnel to OpenAI.
+
+The public npm adapter and public hosted audit/signup APIs remain the right path for unauthenticated publisher audit and signup application flows. Private authenticated Sulvo tools should prefer a private MCP deployment plus Secure MCP Tunnel when they need to be reachable from OpenAI products without public ingress.
+
+The hosted HTTP MCP plan below still applies only when we intentionally want a public connector surface with TLS, OAuth, rate limits, shared token storage, and public operational ownership.
+
+See `docs/private-mcp-tunnel.md` for the runbook.
+
+---
+
 **Goal:** keep the CLI/MCP orchestration code off users' machines. Today the server
 runs locally (stdio, spawned via `npx`), so its source is on every user's disk. The
 only way to make the code truly unreadable is to run it on infrastructure we control

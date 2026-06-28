@@ -11,8 +11,8 @@ npm run smoke:cli
 npm run smoke:mcp
 npm run check:public-package
 npm run inspect
-npm pack --dry-run --json
-npm publish --dry-run
+npm pack .public-package --dry-run --json
+npm publish .public-package --dry-run
 ```
 
 Expected notes:
@@ -21,7 +21,7 @@ Expected notes:
 - `npm run smoke:cli` calls the compiled CLI for checklist output, benchmark JSON, safe localhost rejection, and compact JSON.
 - `npm run check:public-package` confirms the npm tarball contains only the public adapter surface and omits the private local audit engine.
 - `npm run inspect` starts MCP Inspector for manual tool listing/call verification. Stop it after confirming the server loads. Current Inspector releases may require Node 22 even though this MCP package supports Node 20.
-- `npm publish --dry-run` may warn that npm login is required even though it does not publish.
+- `npm publish .public-package --dry-run` may warn that npm login is required even though it does not publish.
 
 To manually check the private hosted backend, run `npm run build && node dist/http.js` in one terminal and request `GET /healthz` from another. Stop the server after confirming the health check responds.
 
@@ -54,7 +54,9 @@ After the public package boundary check and CI pass:
 
 ```bash
 npm login
-npm publish --access public
+npm run check:public-package
+npm pack .public-package --dry-run --json
+npm publish .public-package --access public
 ```
 
 GitHub Actions can publish from releases when `NPM_TOKEN` is configured as a repository secret. See `.github/workflows/publish.yml`.

@@ -14,8 +14,8 @@ Before publishing this MCP server publicly:
 - [x] Add resolved-address safety tests for private/local network rejection.
 - [x] Add tests for MCP tool schemas and full-report snapshots.
 - [x] Run MCP Inspector against the built server and capture manual confirmation.
-- [x] Verify npm package contents with `npm run check:public-package` and `npm pack --dry-run --json`.
-- [x] Verify npm publish simulation with `npm publish --dry-run`.
+- [x] Verify npm package contents with `npm run check:public-package` and `npm pack .public-package --dry-run --json`.
+- [x] Verify npm publish simulation with `npm publish .public-package --dry-run`.
 - [x] Add GitHub Actions CI.
 - [x] Review README/docs examples for Claude, Cursor, VS Code, and Codex-style MCP clients.
 - [x] Confirm license, package name, and maintainer metadata.

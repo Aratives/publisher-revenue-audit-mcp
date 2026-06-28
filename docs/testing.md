@@ -58,7 +58,7 @@ The MCP smoke test starts the compiled MCP server over stdio, lists tools, calls
 
 The MCP smoke test contacts a public website and may be less deterministic than unit tests.
 
-The public package check runs `npm pack --dry-run --json` and fails if the tarball includes private local-engine files, provider check internals, test files, or source maps.
+The public package check stages `.public-package`, runs `npm pack .public-package --dry-run --json`, and fails if the tarball includes private local-engine files, provider check internals, test files, or source maps.
 
 ## Private HTTP Backend
 
