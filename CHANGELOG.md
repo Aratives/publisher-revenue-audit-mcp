@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Publish npm releases from a staged public package manifest that omits backend-only dependencies, optional browser automation dependencies, lifecycle scripts, dev dependencies, and private runtime files.
+- Extended `check:public-package` to verify the staged manifest and fail if non-adapter runtime dependencies or consumer-unnecessary manifest fields would be published.
+
 ## 0.1.0
 
 - Initial public MCP repository scaffold.

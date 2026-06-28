@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.public-package/
 .env
 .DS_Store
 npm-debug.log*

@@ -23,4 +23,4 @@ jobs:
       - run: npm audit --omit=dev --omit=optional --audit-level=moderate
       - run: npm audit --audit-level=moderate
       - run: npm run check:public-package
-      - run: npm pack --dry-run --json
+      - run: npm pack .public-package --dry-run --json

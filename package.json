@@ -1,6 +1,6 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server for directional public publisher revenue-readiness screening.",
   "type": "module",
   "main": "./dist/index.js",
@@ -78,6 +78,7 @@
     "start:mcp": "node dist/mcp/http.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && node dist/test-runner.test.js",
+    "prepare:public-package": "node scripts/prepare-public-package.mjs",
     "check:public-package": "node scripts/check-public-package.mjs",
     "prepare": "tsc -p tsconfig.json",
     "prepack": "tsc -p tsconfig.json",

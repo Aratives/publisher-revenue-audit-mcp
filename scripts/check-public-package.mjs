@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { delimiter, dirname } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { preparePublicPackage } from "./prepare-public-package.mjs";
 
 const forbiddenPatterns = [
   /^docs\//,
@@ -59,11 +60,14 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
-const pack = await runNpm(["pack", "--dry-run", "--json"]);
+const { packageDir } = await preparePublicPackage({ quiet: true });
+const pack = await runNpm(["pack", packageDir, "--dry-run", "--json"]);
 const parsedPack = JSON.parse(pack.stdout);
 const entries = Array.isArray(parsedPack) ? parsedPack : [parsedPack];
 const files = entries[0]?.files?.map((file) => file.path) ?? [];
-const packageJson = JSON.parse(await readFile("package.json", "utf8"));
+const packageJson = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
+
+assertPublicPackageManifest(packageJson);
 
 const forbidden = files.filter((file) => forbiddenPatterns.some((pattern) => pattern.test(file)));
 if (forbidden.length > 0) {
@@ -102,17 +106,32 @@ if (missingRuntimeReferences.length > 0) {
   );
 }
 
-await assertImportGraphClosed(files);
-await assertNoSensitivePublicStrings(files);
+await assertImportGraphClosed(files, packageDir);
+await assertNoSensitivePublicStrings(files, packageDir);
 
 console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
 
-async function assertImportGraphClosed(packedFiles) {
+function assertPublicPackageManifest(packageJson) {
+  const allowedDependencies = new Set(["@modelcontextprotocol/sdk", "zod"]);
+  const dependencies = Object.keys(packageJson.dependencies ?? {});
+  const forbiddenDependencies = dependencies.filter((dependency) => !allowedDependencies.has(dependency));
+  if (forbiddenDependencies.length > 0) {
+    throw new Error(`Public package declares non-adapter runtime dependencies:\n${forbiddenDependencies.join("\n")}`);
+  }
+
+  const forbiddenTopLevelFields = ["devDependencies", "optionalDependencies", "scripts"];
+  const presentForbiddenFields = forbiddenTopLevelFields.filter((field) => packageJson[field] !== undefined);
+  if (presentForbiddenFields.length > 0) {
+    throw new Error(`Public package manifest includes consumer-unnecessary fields:\n${presentForbiddenFields.join("\n")}`);
+  }
+}
+
+async function assertImportGraphClosed(packedFiles, packageDir) {
   const packed = new Set(packedFiles);
   const jsFiles = packedFiles.filter((file) => file.startsWith("dist/") && file.endsWith(".js"));
   const problems = [];
   for (const file of jsFiles) {
-    const source = await readFile(file, "utf8");
+    const source = await readFile(join(packageDir, file), "utf8");
     for (const specifier of extractRelativeSpecifiers(source)) {
       const resolved = resolveSpecifier(file, specifier);
       if (!resolved || packed.has(resolved) || allowedMissingImports.has(resolved)) continue;
@@ -126,7 +145,7 @@ async function assertImportGraphClosed(packedFiles) {
   }
 }
 
-async function assertNoSensitivePublicStrings(packedFiles) {
+async function assertNoSensitivePublicStrings(packedFiles, packageDir) {
   const sensitivePatterns = [
     /Sulvo Premium/i,
     /Premium Ad Unit/i,
@@ -170,7 +189,7 @@ async function assertNoSensitivePublicStrings(packedFiles) {
   const textFiles = packedFiles.filter((file) => /\.(?:js|d\.ts|json|md|txt)$/i.test(file));
   const problems = [];
   for (const file of textFiles) {
-    const source = await readFile(file, "utf8");
+    const source = await readFile(join(packageDir, file), "utf8");
     for (const pattern of sensitivePatterns) {
       if (pattern.test(source)) problems.push(`${file}: ${pattern}`);
     }
@@ -243,6 +262,34 @@ function publicCommandReferences(packageJson) {
 }
 
 function runSelfTest() {
+  assertPublicPackageManifest({
+    dependencies: {
+      "@modelcontextprotocol/sdk": "^1.0.0",
+      zod: "^3.25.0",
+    },
+  });
+  let rejectedManifest = false;
+  try {
+    assertPublicPackageManifest({
+      dependencies: {
+        "@modelcontextprotocol/sdk": "^1.0.0",
+        express: "^5.2.1",
+        zod: "^3.25.0",
+      },
+      optionalDependencies: {
+        playwright: "^1.60.0",
+      },
+      scripts: {
+        prepare: "tsc -p tsconfig.json",
+      },
+    });
+  } catch {
+    rejectedManifest = true;
+  }
+  if (!rejectedManifest) {
+    throw new Error("Self-test failed: unsafe public package manifest was not rejected.");
+  }
+
   const references = publicCommandReferences({
     bin: { good: "dist/publicCli.js" },
     scripts: {
