@@ -1,6 +1,6 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MCP server for directional public publisher revenue-readiness screening.",
   "type": "module",
   "main": "./dist/index.js",

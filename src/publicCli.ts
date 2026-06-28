@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -715,7 +716,17 @@ export function publicUsageText(): string {
   ].join("\n");
 }
 
-const isMain = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
-if (isMain) {
+function isMainModule(argvPath = process.argv[1], modulePath = fileURLToPath(import.meta.url)): boolean {
+  if (!argvPath) return false;
+  const resolvedArgvPath = path.resolve(argvPath);
+  const resolvedModulePath = path.resolve(modulePath);
+  try {
+    return realpathSync(resolvedArgvPath) === realpathSync(resolvedModulePath);
+  } catch {
+    return resolvedArgvPath === resolvedModulePath;
+  }
+}
+
+if (isMainModule()) {
   process.exitCode = await runPublicCli();
 }

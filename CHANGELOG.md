@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Fixed the public CLI bin entrypoint when launched through an npm/npx symlink.
+- Added a CLI smoke assertion that runs the built public CLI through a symlinked bin path.
+
 ## 0.1.1
 
 - Publish npm releases from a staged public package manifest that omits backend-only dependencies, optional browser automation dependencies, lifecycle scripts, dev dependencies, and private runtime files.

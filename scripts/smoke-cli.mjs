@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 
 const node = process.execPath;
@@ -14,6 +17,8 @@ assert(signupStartHelp.stdout.includes("signup start"), "signup start help shoul
 
 const signupDocumentsHelp = await run(["dist/publicCli.js", "signup", "documents", "--help"]);
 assert(signupDocumentsHelp.stdout.includes("signup documents"), "signup documents help should exit cleanly with usage text");
+
+await assertBinSymlinkHelpWorks();
 
 const privateCommand = await run(["dist/publicCli.js", "ad-unit"], [64]);
 assert(privateCommand.stderr.includes("not part of the public package"), "private command should be rejected by the public CLI");
@@ -46,4 +51,19 @@ function run(args, allowedExitCodes = [0]) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+async function assertBinSymlinkHelpWorks() {
+  const tempDir = await mkdtemp(join(tmpdir(), "publisher-revenue-audit-bin-"));
+  const binPath = join(tempDir, "publisher-revenue-audit");
+  try {
+    await symlink(resolve("dist/publicCli.js"), binPath);
+    const binHelp = await run([binPath, "--help"]);
+    assert(
+      binHelp.stdout.includes("publisher-revenue-audit signup create-account"),
+      "published bin symlink should execute the CLI entrypoint",
+    );
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 }
