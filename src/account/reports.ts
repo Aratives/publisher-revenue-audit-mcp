@@ -323,7 +323,13 @@ function sanitizeReportValue(value: unknown): unknown {
 
 function isRemovedReportColumn(key: string): boolean {
   const normalized = key.replace(/[\s_-]+/g, "").toLowerCase();
-  return normalized === "grossearnings" || normalized === "rows" || normalized === "adrequests";
+  return (
+    normalized === "grossearnings" ||
+    normalized === "rows" ||
+    normalized === "adrequest" ||
+    normalized === "adrequests" ||
+    normalized === "requestrpm"
+  );
 }
 
 function sanitizeReportKey(key: string): string {
