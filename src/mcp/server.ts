@@ -318,7 +318,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
 
   server.tool(
     "submit_sulvo_signup_documents",
-    "Explains how to complete Sulvo signup document review. Document submission is done in the Sulvo dashboard — upload monthly earnings proof or connect an AdSense account — not through this connector, which has no access to the user's local files.",
+    "Explains how to complete Sulvo signup document review. Document submission is done in Sulvo onboarding - upload monthly earnings proof or connect an AdSense account - not through this connector, which has no access to the user's local files.",
     {},
     async () => {
       return {
@@ -326,8 +326,8 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
           {
             type: "text",
             text:
-              "Document review is completed in the Sulvo dashboard, not through this connector. " +
-              "After verifying ads.txt, sign in to Sulvo and either upload your monthly earnings proof or connect your AdSense account to finish onboarding. " +
+              "Document review is completed in Sulvo onboarding, not through this connector. " +
+              "After verifying ads.txt, use the account review page to either upload your monthly earnings proof or connect your AdSense account to finish onboarding. " +
               "This connector cannot read local files.",
           },
         ],
@@ -659,6 +659,6 @@ export function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
 function signupOptionsFrom(): SulvoAccountApplicationOptions {
   // No per-call options today; the library resolves the signup API URL from its own
   // defaults/env. Document uploads are not handled here — they are completed in the
-  // Sulvo dashboard, so the MCP server never reads local files.
+  // Sulvo onboarding flow, so the MCP server never reads local files.
   return {};
 }

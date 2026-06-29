@@ -207,3 +207,41 @@ test("formatSulvoReport renders json, csv, and a markdown table", () => {
   const envelope = { byDate: [{ date: "2026-06-01", blockedRequests: 5 }] };
   assert.match(formatSulvoReport("Bots", envelope, "markdown"), /```json/);
 });
+
+test("formatSulvoReport removes private/internal report columns before serialization", () => {
+  const rows = [
+    {
+      date: "2026-06-01",
+      grossEarnings: 99,
+      grossearnings: 98,
+      gross_earnings: 97,
+      rows: 44,
+      adRequests: 1000,
+      "ad requests": 1001,
+      dashboardEarnings: 12,
+      dashboardCPM: 1.5,
+      note: "Dashboard earnings and dashboard CPM were imported from a source field named grossEarnings.",
+      nested: { rows: 1, ad_requests: 2, dashboard_cpm: 3 },
+    },
+  ];
+
+  const json = formatSulvoReport("R", rows, "json");
+  assert.doesNotMatch(json, /grossEarnings|grossearnings|gross_earnings|"rows"|adRequests|"ad requests"|dashboardEarnings|dashboardCPM/i);
+  assert.deepEqual(JSON.parse(json), [
+    {
+      date: "2026-06-01",
+      earnings: 12,
+      cpm: 1.5,
+      note: "earnings and CPM were imported from a source field named earnings.",
+      nested: { cpm: 3 },
+    },
+  ]);
+
+  const csv = formatSulvoReport("R", rows, "csv");
+  assert.equal(csv.split("\n")[0], "date,earnings,cpm,note,nested");
+  assert.doesNotMatch(csv, /grossEarnings|grossearnings|gross_earnings|rows|adRequests|ad requests|dashboardEarnings|dashboardCPM/i);
+
+  const markdown = formatSulvoReport("R", rows, "markdown");
+  assert.match(markdown, /\| date \| earnings \| cpm \| note \| nested \|/);
+  assert.doesNotMatch(markdown, /grossEarnings|grossearnings|gross_earnings|rows|adRequests|ad requests|dashboardEarnings|dashboardCPM/i);
+});

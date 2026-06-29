@@ -115,10 +115,11 @@ test("MCP server exposes public audit tools and schemas", async () => {
     assert.equal(status.status, "status_unavailable");
     assert.equal(status.userId, "abc123");
 
-    // Document upload was dropped from the MCP — the tool now points to the dashboard.
+    // Document upload was dropped from the MCP - the tool now points to onboarding.
     const documents = await client.callTool({ name: "submit_sulvo_signup_documents", arguments: {} });
     assert.notEqual(documents.isError, true);
-    assert.match(getText(documents), /Sulvo dashboard/);
+    assert.match(getText(documents), /Sulvo onboarding/);
+    assert.doesNotMatch(getText(documents), /dashboard[^.\n]*(earnings|CPM)/i);
   } finally {
     await client.close();
     await server.close();
@@ -198,7 +199,16 @@ test("get_sulvo_report uses the env API key and the injected read client", async
   const server = createServer({
     getReadReport: async (type, _query, options, extra) => {
       received = { type, apiKey: options?.apiKey, directBidder: extra?.directBidder };
-      return [{ date: "2026-06-01", earnings: 2 }];
+      return [
+        {
+          date: "2026-06-01",
+          grossEarnings: 99,
+          rows: 10,
+          adRequests: 1000,
+          dashboardEarnings: 2,
+          dashboardCPM: 1.5,
+        },
+      ];
     },
   });
   const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
@@ -212,7 +222,9 @@ test("get_sulvo_report uses the env API key and the injected read client", async
     assert.equal(result.isError, undefined);
     assert.equal(received.type, "by-date");
     assert.equal(received.apiKey, "key-xyz");
-    assert.deepEqual(JSON.parse(getText(result)), [{ date: "2026-06-01", earnings: 2 }]);
+    const text = getText(result);
+    assert.doesNotMatch(text, /grossEarnings|grossearnings|rows|adRequests|ad requests|dashboardEarnings|dashboardCPM/i);
+    assert.deepEqual(JSON.parse(text), [{ date: "2026-06-01", earnings: 2, cpm: 1.5 }]);
   } finally {
     if (originalKey === undefined) delete process.env.SULVO_API_KEY;
     else process.env.SULVO_API_KEY = originalKey;

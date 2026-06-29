@@ -221,7 +221,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
         {
           type: "text",
           text:
-            "Document review is completed in the Sulvo dashboard. After verifying ads.txt, sign in to Sulvo and either upload monthly earnings proof or connect the requested account evidence to finish onboarding. This MCP server cannot read local files.",
+            "Document review is completed in Sulvo onboarding. After verifying ads.txt, use the account review page to either upload monthly earnings proof or connect the requested account evidence to finish onboarding. This MCP server cannot read local files.",
         },
       ],
     }),

@@ -295,9 +295,51 @@ function validateAndBuildAdvancedReportBody(input: SaveAdvancedReportInput): Rec
 // ---- Formatting --------------------------------------------------------------
 
 export function formatSulvoReport(label: string, data: unknown, format: "markdown" | "json" | "csv" = "markdown"): string {
-  if (format === "json") return JSON.stringify(data, null, 2);
-  if (format === "csv") return toCsv(data);
-  return toMarkdown(label, data);
+  const safeData = sanitizeSulvoReportOutput(data);
+  if (format === "json") return JSON.stringify(safeData, null, 2);
+  if (format === "csv") return toCsv(safeData);
+  return toMarkdown(label, safeData);
+}
+
+export function sanitizeSulvoReportOutput(data: unknown): unknown {
+  return sanitizeReportValue(data);
+}
+
+function sanitizeReportValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => sanitizeReportValue(item));
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, rawValue] of Object.entries(value)) {
+      if (isRemovedReportColumn(key)) continue;
+      const safeKey = sanitizeReportKey(key);
+      if (Object.prototype.hasOwnProperty.call(out, safeKey) && safeKey !== key) continue;
+      out[safeKey] = sanitizeReportValue(rawValue);
+    }
+    return out;
+  }
+  if (typeof value === "string") return sanitizeReportText(value);
+  return value;
+}
+
+function isRemovedReportColumn(key: string): boolean {
+  const normalized = key.replace(/[\s_-]+/g, "").toLowerCase();
+  return normalized === "grossearnings" || normalized === "rows" || normalized === "adrequests";
+}
+
+function sanitizeReportKey(key: string): string {
+  const normalized = key.replace(/[\s_-]+/g, "").toLowerCase();
+  if (normalized === "dashboardearnings") return "earnings";
+  if (normalized === "dashboardcpm") return "cpm";
+  return sanitizeReportText(key);
+}
+
+function sanitizeReportText(value: string): string {
+  return value
+    .replace(/\bgross[\s_-]*earnings\b/gi, "earnings")
+    .replace(/\bdashboard[\s_-]+earnings\b/gi, "earnings")
+    .replace(/\bdashboard[\s_-]+cpm\b/gi, "CPM")
+    .replace(/\bdashboard(?=earnings\b)/gi, "")
+    .replace(/\bdashboard(?=cpm\b)/gi, "");
 }
 
 function toCsv(data: unknown): string {
@@ -326,7 +368,7 @@ function toMarkdown(label: string, data: unknown): string {
     for (const row of rows.slice(0, 100)) {
       lines.push(`| ${columns.map((col) => formatCell((row as Record<string, unknown>)[col])).join(" | ")} |`);
     }
-    if (rows.length > 100) lines.push("", `_…and ${rows.length - 100} more rows (use --format json for the full result)._`);
+    if (rows.length > 100) lines.push("", `_…and ${rows.length - 100} more records (use --format json for the full result)._`);
     return lines.join("\n");
   }
   // Object envelopes / keyed shapes: emit a JSON block.
