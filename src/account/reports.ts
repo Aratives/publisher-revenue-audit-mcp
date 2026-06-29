@@ -128,9 +128,9 @@ async function getReadReport(
   if (!response.ok) throw sulvoResponseError(body, response.status);
   // Reports return either an array (by-date, invalid-activity, ad-units) or an
   // object envelope (bot-filtering/bot-scores -> {byDate,...}; direct-bidder -> keyed by domain).
-  if (isRecord(body) && Array.isArray(body.data)) return sanitizeSulvoReportOutput(body.data);
-  if (Array.isArray(body)) return sanitizeSulvoReportOutput(body);
-  return sanitizeSulvoReportOutput(extractData(body));
+  if (isRecord(body) && Array.isArray(body.data)) return body.data;
+  if (Array.isArray(body)) return body;
+  return extractData(body);
 }
 
 function requireApiKey(explicit?: string): string {

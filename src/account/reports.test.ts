@@ -51,39 +51,30 @@ test("getReportByDate sends the API key as a Bearer token with normalized query 
   assert.deepEqual(data, [{ date: "2026-06-01", impressions: 1000, earnings: 2.5 }]);
 });
 
-test("read reports sanitize raw private/internal API fields before returning data", async () => {
+test("read reports preserve upstream data; MCP/CLI formatting owns redaction", async () => {
+  const upstreamRow = {
+    month: "2019-01",
+    rows: 375,
+    domainCount: 2,
+    dashboardEarnings: 1898.094,
+    grossEarnings: 2515.98,
+    impressions: 1999738,
+    adrequest: 5756425,
+    adrequests: 5756426,
+    adRequest: 5756426,
+    adRequests: 5756427,
+    requestRPM: 0.3297,
+    clicks: 0,
+    dashboardCpm: 0.9492,
+  };
   const fetchImpl: typeof fetch = async () =>
     jsonResponse({
-      data: [
-        {
-          month: "2019-01",
-          rows: 375,
-          domainCount: 2,
-          dashboardEarnings: 1898.094,
-          grossEarnings: 2515.98,
-          impressions: 1999738,
-          adrequest: 5756426,
-          adRequest: 5756426,
-          adRequests: 5756427,
-          requestRPM: 0.3297,
-          clicks: 0,
-          dashboardCpm: 0.9492,
-        },
-      ],
+      data: [upstreamRow],
     });
 
   const data = await getReportByDate({ start: "2019-01-01", end: "2019-01-31" }, { apiKey: "key-123", apiUrl: API, fetchImpl });
 
-  assert.deepEqual(data, [
-    {
-      month: "2019-01",
-      domainCount: 2,
-      earnings: 1898.094,
-      impressions: 1999738,
-      clicks: 0,
-      cpm: 0.9492,
-    },
-  ]);
+  assert.deepEqual(data, [upstreamRow]);
 });
 
 test("read reports require an API key", async () => {
@@ -252,6 +243,7 @@ test("formatSulvoReport removes private/internal report columns before serializa
       gross_earnings: 97,
       rows: 44,
       adrequest: 999,
+      adrequests: 999,
       adRequest: 999,
       adRequests: 1000,
       "ad requests": 1001,
@@ -266,7 +258,7 @@ test("formatSulvoReport removes private/internal report columns before serializa
   const json = formatSulvoReport("R", rows, "json");
   assert.doesNotMatch(
     json,
-    /grossEarnings|grossearnings|gross_earnings|"rows"|adrequest|adRequests|"ad requests"|requestRPM|dashboardEarnings|dashboardCPM/i,
+    /grossEarnings|grossearnings|gross_earnings|"rows"|adrequest|adrequests|adRequests|"ad requests"|requestRPM|dashboardEarnings|dashboardCPM/i,
   );
   assert.deepEqual(JSON.parse(json), [
     {
@@ -280,9 +272,9 @@ test("formatSulvoReport removes private/internal report columns before serializa
 
   const csv = formatSulvoReport("R", rows, "csv");
   assert.equal(csv.split("\n")[0], "date,earnings,cpm,note,nested");
-  assert.doesNotMatch(csv, /grossEarnings|grossearnings|gross_earnings|rows|adrequest|adRequests|ad requests|requestRPM|dashboardEarnings|dashboardCPM/i);
+  assert.doesNotMatch(csv, /grossEarnings|grossearnings|gross_earnings|rows|adrequest|adrequests|adRequests|ad requests|requestRPM|dashboardEarnings|dashboardCPM/i);
 
   const markdown = formatSulvoReport("R", rows, "markdown");
   assert.match(markdown, /\| date \| earnings \| cpm \| note \| nested \|/);
-  assert.doesNotMatch(markdown, /grossEarnings|grossearnings|gross_earnings|rows|adrequest|adRequests|ad requests|requestRPM|dashboardEarnings|dashboardCPM/i);
+  assert.doesNotMatch(markdown, /grossEarnings|grossearnings|gross_earnings|rows|adrequest|adrequests|adRequests|ad requests|requestRPM|dashboardEarnings|dashboardCPM/i);
 });
