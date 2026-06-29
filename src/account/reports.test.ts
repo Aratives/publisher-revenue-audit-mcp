@@ -51,6 +51,38 @@ test("getReportByDate sends the API key as a Bearer token with normalized query 
   assert.deepEqual(data, [{ date: "2026-06-01", impressions: 1000, earnings: 2.5 }]);
 });
 
+test("read reports sanitize raw private/internal API fields before returning data", async () => {
+  const fetchImpl: typeof fetch = async () =>
+    jsonResponse({
+      data: [
+        {
+          month: "2019-01",
+          rows: 375,
+          domainCount: 2,
+          dashboardEarnings: 1898.094,
+          grossEarnings: 2515.98,
+          impressions: 1999738,
+          adRequests: 5756427,
+          clicks: 0,
+          dashboardCpm: 0.9492,
+        },
+      ],
+    });
+
+  const data = await getReportByDate({ start: "2019-01-01", end: "2019-01-31" }, { apiKey: "key-123", apiUrl: API, fetchImpl });
+
+  assert.deepEqual(data, [
+    {
+      month: "2019-01",
+      domainCount: 2,
+      earnings: 1898.094,
+      impressions: 1999738,
+      clicks: 0,
+      cpm: 0.9492,
+    },
+  ]);
+});
+
 test("read reports require an API key", async () => {
   const original = process.env.SULVO_API_KEY;
   delete process.env.SULVO_API_KEY;
