@@ -1,0 +1,58 @@
+name: Deploy Railway production
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: railway-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy live MCP service
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      RAILWAY_PROJECT_ID: 17488987-8016-4769-8f8d-16728b72722f
+      RAILWAY_ENVIRONMENT: production
+      RAILWAY_SERVICE: publisher-revenue-mcp
+      HEALTH_URL: https://publisher-revenue-audit.sulvo.com/healthz
+    steps:
+      - name: Checkout deployed revision
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Require Railway token
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error::Missing RAILWAY_TOKEN. Add a Railway project token scoped to the publisher-revenue-audit production environment."
+            exit 1
+          fi
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          railway up \
+            --project "$RAILWAY_PROJECT_ID" \
+            --environment "$RAILWAY_ENVIRONMENT" \
+            --service "$RAILWAY_SERVICE" \
+            --ci \
+            -m "Deploy $DEPLOY_SHA from Enterprise GitHub"
+
+      - name: Verify production health
+        run: curl --fail --silent --show-error "$HEALTH_URL"
