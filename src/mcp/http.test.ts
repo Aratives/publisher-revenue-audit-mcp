@@ -147,6 +147,43 @@ test("createMcpHttpApp mounts the unauthenticated audit POST route on the brande
   }
 });
 
+test("createMcpHttpApp allows UNAUTHENTICATED MCP connections (audit/signup public; report tools self-gate)", async () => {
+  const provider = new SulvoOAuthProvider({ store: new InMemoryOAuthStore(), validateSulvoApiKey: async () => true });
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => new McpServer({ name: "test", version: "0.1.0" }),
+  });
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    // No Authorization header: the auth layer must NOT 401 (OAuth is optional). A non-initialize
+    // body then yields the MCP "no valid session" 400 — proving the request passed auth.
+    const res = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+    });
+    assert.notEqual(res.status, 401, "an unauthenticated connect must not be rejected");
+    assert.equal(res.status, 400);
+    // A present OAuth bearer IS still verified → an unknown/expired token 401s (which lets a
+    // client start OAuth). (A raw Sulvo key bearer would instead mint a session, by design.)
+    const withBad = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${ACCESS_TOKEN_PREFIX}not-a-real-token`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+    });
+    assert.equal(withBad.status, 401, "a present but invalid OAuth bearer must be rejected");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
 test("makeSulvoApiKeyValidator is fail-closed: only a fully-approved key passes", async () => {
   const respond =
     (status: number, body: unknown = {}): typeof fetch =>

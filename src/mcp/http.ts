@@ -129,6 +129,20 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1); // real client IP behind the platform proxy (per-IP limiter)
+  // RFC 8707 lets a client send `resource` more than once; Express then parses it as an array,
+  // but the SDK's authorize schema requires a single string (otherwise the authorize request
+  // fails with invalid_request "expected string, received array" — the error users hit on the
+  // first connect). Collapse any repeated query param to its last value; no endpoint here needs
+  // an array-valued query param.
+  app.set("query parser", (str: string) => {
+    const params = new URLSearchParams(str);
+    const out: Record<string, string> = {};
+    for (const key of params.keys()) {
+      const all = params.getAll(key);
+      out[key] = all[all.length - 1] ?? "";
+    }
+    return out;
+  });
 
   const resourceServerUrl = new URL(mcpPath, config.issuerUrl);
   const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(resourceServerUrl);
@@ -172,7 +186,15 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     });
   }
 
-  const auth = requireBearerAuth({ verifier: dualModeVerifier(config.provider), resourceMetadataUrl });
+  // Optional auth so the MCP is usable by ALL without OAuth: audit + signup tools are public,
+  // so an ABSENT Authorization header yields an unauthenticated session (no OAuth prompt on
+  // connect). A PRESENT bearer is still verified — a raw Sulvo key (CLI) or an OAuth token —
+  // so report/inventory tools can resolve a per-user key; an invalid bearer is rejected (401
+  // with the resource metadata, which lets a client start OAuth). The report/inventory tools
+  // self-gate on the resolved key (createServer({ requireAuthInfoKey: true })), so an
+  // anonymous caller is blocked from any account data even though it can connect.
+  const verifyBearer = requireBearerAuth({ verifier: dualModeVerifier(config.provider), resourceMetadataUrl });
+  const auth: RequestHandler = (req, res, next) => (req.headers.authorization ? verifyBearer(req, res, next) : next());
 
   // One transport per MCP session; the per-request Sulvo identity flows via req.auth →
   // authInfo → the tool handlers' sulvoApiKeyForRequest(extra).
@@ -303,7 +325,9 @@ export function startMcpHttpServer(): void {
     );
   }
   const provider = new SulvoOAuthProvider({ store, validateSulvoApiKey });
-  const app = createMcpHttpApp({ provider, issuerUrl, makeServer: () => createServer() });
+  // Hosted = multi-tenant: report/inventory tools must use the per-request key only, never a
+  // server-wide SULVO_API_KEY env (which an anonymous caller could otherwise ride).
+  const app = createMcpHttpApp({ provider, issuerUrl, makeServer: () => createServer({ requireAuthInfoKey: true }) });
   const port = Number(process.env.PORT ?? 8080);
   const server = app.listen(port, () => {
     process.stderr.write(`Sulvo MCP server listening on :${port} (issuer ${issuerUrl.href})\n`);

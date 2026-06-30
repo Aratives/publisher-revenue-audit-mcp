@@ -27,6 +27,7 @@ import {
 } from "../account/adUnits.js";
 import {
   SULVO_READ_REPORT_TYPES,
+  SulvoApiError,
   deleteAdvancedReport as deleteAdvancedReportImpl,
   listAdvancedReports as listAdvancedReportsImpl,
   saveAdvancedReport as saveAdvancedReportImpl,
@@ -193,6 +194,12 @@ export interface PublisherRevenueMcpDependencies {
   deleteAdvancedReport?: typeof deleteAdvancedReportImpl;
   /** Account-approval gate run before every authenticated tool (injectable for tests). */
   assertApproved?: typeof assertSulvoAccountApproved;
+  /**
+   * When true (hosted/multi-tenant), authenticated tools require a per-request key from the
+   * auth context and never fall back to the SULVO_API_KEY env. Leave false for stdio/dev
+   * single-tenant use, where the env key is the caller's own.
+   */
+  requireAuthInfoKey?: boolean;
 }
 
 export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
@@ -213,13 +220,29 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const saveAdvancedReport = dependencies.saveAdvancedReport ?? saveAdvancedReportImpl;
   const deleteAdvancedReport = dependencies.deleteAdvancedReport ?? deleteAdvancedReportImpl;
   const assertApproved = dependencies.assertApproved ?? assertSulvoAccountApproved;
+  // Hosted multi-tenant servers set this so a request WITHOUT a per-user key never falls back
+  // to a server-wide SULVO_API_KEY env (which would hand one tenant's data to an anonymous
+  // caller). stdio/dev single-tenant leaves it false and keeps the env fallback.
+  const requireAuthInfoKey = dependencies.requireAuthInfoKey ?? false;
 
   // Every authenticated tool re-verifies account approval on each call ("check every time"):
   // resolve the per-request Sulvo key, then assert the account is fully approved before doing
-  // any work. Fail-closed — assertApproved throws (code "approval") for any non-approved or
-  // unverifiable account, which the SDK surfaces to the caller as a tool error.
+  // any work. Fail-closed — a missing key (when auth is required) or a non-approved/unverifiable
+  // account throws, which the SDK surfaces to the caller as a tool error.
   const requireApprovedApiKey = async (extra: { authInfo?: AuthInfo }): Promise<string> => {
-    const apiKey = sulvoApiKeyForRequest(extra);
+    const fromAuth = extra.authInfo?.extra?.sulvoApiKey;
+    let apiKey: string;
+    if (typeof fromAuth === "string" && fromAuth.trim()) {
+      apiKey = fromAuth.trim();
+    } else if (requireAuthInfoKey) {
+      throw new SulvoApiError(
+        "This tool requires a connected Sulvo account: authenticate with your Sulvo account (or pass your Sulvo API key) to use reports and inventory tools. The audit and signup tools work without authentication.",
+        401,
+        "auth_required",
+      );
+    } else {
+      apiKey = resolveSulvoApiKeyFromEnv();
+    }
     await assertApproved(apiKey, {});
     return apiKey;
   };

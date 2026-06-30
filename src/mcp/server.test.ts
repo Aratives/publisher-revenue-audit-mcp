@@ -240,6 +240,40 @@ test("get_sulvo_report uses the env API key and the injected read client", async
   }
 });
 
+test("hosted server (requireAuthInfoKey) blocks authenticated tools without a per-request key but keeps public tools open", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  // A server-wide env key must NOT be used for an unauthenticated caller on a multi-tenant host.
+  process.env.SULVO_API_KEY = "server-env-key-must-not-be-used";
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let reportCalled = false;
+  const server = createServer({
+    requireAuthInfoKey: true,
+    assertApproved: async () => {},
+    getReadReport: async () => {
+      reportCalled = true;
+      return [];
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    // Authenticated tool, no auth context (in-memory transport carries none): blocked, env key unused.
+    const report = await client.callTool({ name: "get_sulvo_report", arguments: { reportType: "by-date" } });
+    assert.equal(report.isError, true);
+    assert.match(getText(report), /requires a connected Sulvo account|authenticate/i);
+    assert.equal(reportCalled, false, "must not fall back to the server env key for an unauthenticated call");
+    // Public tool still works with no authentication.
+    const checklist = await client.callTool({ name: "get_publisher_revenue_audit_checklist", arguments: {} });
+    assert.notEqual(checklist.isError, true);
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+    await client.close();
+    await server.close();
+  }
+});
+
 test("authenticated tools are blocked for an unapproved account and never reach the Sulvo API", async () => {
   const originalKey = process.env.SULVO_API_KEY;
   process.env.SULVO_API_KEY = "key-unapproved";
