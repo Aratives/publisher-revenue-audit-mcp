@@ -133,6 +133,7 @@ test("create_sulvo_ad_unit uses the env API key and the injected client", async 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let received: { apiKey?: unknown; input?: unknown } = {};
   const server = createServer({
+    assertApproved: async () => {},
     createAdUnit: async (input, apiKey) => {
       received = { apiKey, input };
       return { id: "unit-1", root: "example.com_1", type: "display", domain: "example.com", size: { width: 300, height: 250 }, raw: {} };
@@ -197,6 +198,7 @@ test("get_sulvo_report uses the env API key and the injected read client", async
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let received: { type?: unknown; apiKey?: unknown; directBidder?: unknown } = {};
   const server = createServer({
+    assertApproved: async () => {},
     getReadReport: async (type, _query, options, extra) => {
       received = { type, apiKey: options?.apiKey, directBidder: extra?.directBidder };
       return [
@@ -238,6 +240,41 @@ test("get_sulvo_report uses the env API key and the injected read client", async
   }
 });
 
+test("authenticated tools are blocked for an unapproved account and never reach the Sulvo API", async () => {
+  const originalKey = process.env.SULVO_API_KEY;
+  process.env.SULVO_API_KEY = "key-unapproved";
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  let reportCalled = false;
+  const server = createServer({
+    // The real assertApproved hits /v2/account/status; here it denies (fail-closed) like a
+    // non-approved account. The gate must run BEFORE the report fetch.
+    assertApproved: async () => {
+      throw new Error("This Sulvo account is not approved (status: limited). Complete account approval in the Sulvo dashboard.");
+    },
+    getReadReport: async () => {
+      reportCalled = true;
+      return [];
+    },
+  });
+  const client = new Client({ name: "publisher-revenue-audit-test", version: "0.1.0" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const result = await client.callTool({
+      name: "get_sulvo_report",
+      arguments: { reportType: "by-date", start: "2026-06-01", end: "2026-06-07" },
+    });
+    assert.equal(result.isError, true);
+    assert.match(getText(result), /not approved/i);
+    assert.equal(reportCalled, false, "the report must not be fetched for an unapproved account");
+  } finally {
+    if (originalKey === undefined) delete process.env.SULVO_API_KEY;
+    else process.env.SULVO_API_KEY = originalKey;
+    await client.close();
+    await server.close();
+  }
+});
+
 test("report output is capped for agent connectors but uncapped for the CLI client", async () => {
   const originalKey = process.env.SULVO_API_KEY;
   process.env.SULVO_API_KEY = "key-xyz";
@@ -246,7 +283,7 @@ test("report output is capped for agent connectors but uncapped for the CLI clie
 
   async function callAs(clientName: string): Promise<string> {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createServer({ getReadReport: async () => bigData });
+    const server = createServer({ assertApproved: async () => {}, getReadReport: async () => bigData });
     const client = new Client({ name: clientName, version: "0.1.0" }, { capabilities: {} });
     await server.connect(serverTransport);
     await client.connect(clientTransport);
@@ -302,6 +339,7 @@ test("save_sulvo_advanced_report uses the env API key and the injected client", 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   let received: { apiKey?: unknown; input?: { reportType?: string } } = {};
   const server = createServer({
+    assertApproved: async () => {},
     saveAdvancedReport: async (input, apiKey) => {
       received = { apiKey, input };
       return { _id: "rep-1", reportType: input.reportType };

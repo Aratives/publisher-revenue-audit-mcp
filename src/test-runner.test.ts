@@ -8,6 +8,7 @@ import "./signup/accountApplication.test.js";
 import "./account/sulvoSession.test.js";
 import "./account/adUnits.test.js";
 import "./account/reports.test.js";
+import "./account/approval.test.js";
 import "./audit/checks/adsTxt.test.js";
 import "./audit/checks/browser.test.js";
 import "./audit/checks/html.test.js";

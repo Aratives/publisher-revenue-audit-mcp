@@ -34,6 +34,7 @@ import {
   getSulvoReadReport,
   resolveSulvoApiKeyFromEnv,
 } from "../account/reports.js";
+import { assertSulvoAccountApproved } from "../account/approval.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
@@ -190,6 +191,8 @@ export interface PublisherRevenueMcpDependencies {
   listAdvancedReports?: typeof listAdvancedReportsImpl;
   saveAdvancedReport?: typeof saveAdvancedReportImpl;
   deleteAdvancedReport?: typeof deleteAdvancedReportImpl;
+  /** Account-approval gate run before every authenticated tool (injectable for tests). */
+  assertApproved?: typeof assertSulvoAccountApproved;
 }
 
 export function createServer(dependencies: PublisherRevenueMcpDependencies = {}): McpServer {
@@ -209,6 +212,17 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const listAdvancedReports = dependencies.listAdvancedReports ?? listAdvancedReportsImpl;
   const saveAdvancedReport = dependencies.saveAdvancedReport ?? saveAdvancedReportImpl;
   const deleteAdvancedReport = dependencies.deleteAdvancedReport ?? deleteAdvancedReportImpl;
+  const assertApproved = dependencies.assertApproved ?? assertSulvoAccountApproved;
+
+  // Every authenticated tool re-verifies account approval on each call ("check every time"):
+  // resolve the per-request Sulvo key, then assert the account is fully approved before doing
+  // any work. Fail-closed — assertApproved throws (code "approval") for any non-approved or
+  // unverifiable account, which the SDK surfaces to the caller as a tool error.
+  const requireApprovedApiKey = async (extra: { authInfo?: AuthInfo }): Promise<string> => {
+    const apiKey = sulvoApiKeyForRequest(extra);
+    await assertApproved(apiKey, {});
+    return apiKey;
+  };
 
   const server = new McpServer({
     name: "publisher-revenue-screen",
@@ -461,7 +475,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
       if (input.size) adInput.size = input.size;
       if (input.placement !== undefined) adInput.placement = input.placement;
@@ -484,7 +498,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const result = await createInterstitialUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -502,7 +516,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const result = await createAutoStickyUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
       return { content: [{ type: "text", text: formatSulvoAdUnitResult(result, input.outputFormat) }] };
     },
@@ -513,7 +527,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "Delete a Sulvo ad unit by id for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment. The key's account must own the unit; the backend enforces ownership.",
     { adId: z.string().min(1).describe("The ad unit id to delete.") },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       await deleteAdUnit(input.adId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted ad unit ${input.adId}.` }] };
     },
@@ -539,7 +553,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: reportFormat,
     },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const query: SulvoReportQuery = {};
       if (input.start !== undefined) query.start = input.start;
       if (input.end !== undefined) query.end = input.end;
@@ -556,7 +570,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "List the saved Sulvo advanced reports for the account. Requires SULVO_API_KEY (with the reports:read scope) in the server environment.",
     { outputFormat: reportFormat },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const reports = await listAdvancedReports(apiKey, {});
       return { content: [{ type: "text", text: cappedReportTextFor(server, formatSulvoReport("Sulvo Advanced Reports", reports, input.outputFormat)) }] };
     },
@@ -583,7 +597,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       outputFormat: reportFormat,
     },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       const report: SaveAdvancedReportInput = {
         reportType: input.reportType,
         toAddress: input.toAddress,
@@ -610,7 +624,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "Delete a saved Sulvo advanced report by id. Requires SULVO_API_KEY (with the reports:write scope) in the server environment.",
     { reportId: z.string().min(1).describe("The advanced report id to delete.") },
     async (input, extra) => {
-      const apiKey = sulvoApiKeyForRequest(extra);
+      const apiKey = await requireApprovedApiKey(extra);
       await deleteAdvancedReport(input.reportId, apiKey, {});
       return { content: [{ type: "text", text: `Deleted advanced report ${input.reportId}.` }] };
     },

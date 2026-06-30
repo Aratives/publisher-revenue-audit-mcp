@@ -164,7 +164,10 @@ ${errorBlock}
         await this.store.deletePending(ticket);
         throw new AccessDeniedError("Too many attempts. Start the connection again.");
       }
-      throw new AccessDeniedError("That Sulvo API key was not accepted. Check the key and try again.");
+      throw new AccessDeniedError(
+        "That Sulvo API key was not accepted, or this Sulvo account is not approved for connector access. " +
+          "Check the key and confirm your Sulvo account is approved, then try again.",
+      );
     }
 
     const code = token();

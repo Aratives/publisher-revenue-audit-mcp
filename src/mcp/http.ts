@@ -10,8 +10,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 
-import { listAdvancedReports } from "../account/reports.js";
-import { SulvoApiError, type SulvoClientOptions } from "../account/sulvoSession.js";
+import { getSulvoAccountStatus } from "../account/approval.js";
+import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
@@ -256,19 +256,18 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
 }
 
 /**
- * Build a Sulvo-API-key validator: accept only a key that authenticates against the Sulvo
- * API. `options` (apiUrl/fetchImpl) are exposed so the fail-closed matrix is unit-testable.
+ * Build the Sulvo-API-key validator for the OAuth login gate: accept only a key whose
+ * account is FULLY APPROVED (so unapproved accounts can't even establish a connection).
+ * `options` (apiUrl/fetchImpl) are exposed so the fail-closed matrix is unit-testable.
  */
 export function makeSulvoApiKeyValidator(options: SulvoClientOptions = {}): SulvoApiKeyValidator {
   return async (apiKey) => {
     try {
-      await listAdvancedReports(apiKey, options);
-      return true; // authenticated (and has reports:read)
-    } catch (error) {
-      // Fail-closed: accept only an authenticated-but-unscoped 403. Reject 401 (bad key),
-      // 5xx / timeouts / network (undefined status — can't confirm), and anything else, so
-      // a transient upstream error never mints a token for an unverified key.
-      if (error instanceof SulvoApiError) return error.status === 403;
+      const { approved } = await getSulvoAccountStatus(apiKey, options);
+      return approved; // only a fully-approved account may connect
+    } catch {
+      // Fail-closed: a bad key (401), missing scope (403), upstream error (5xx/timeout), or a
+      // network failure all mean we can't confirm approval — reject rather than mint a token.
       return false;
     }
   };

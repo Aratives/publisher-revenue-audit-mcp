@@ -147,18 +147,20 @@ test("createMcpHttpApp mounts the unauthenticated audit POST route on the brande
   }
 });
 
-test("makeSulvoApiKeyValidator is fail-closed: only an authenticated key passes", async () => {
+test("makeSulvoApiKeyValidator is fail-closed: only a fully-approved key passes", async () => {
   const respond =
     (status: number, body: unknown = {}): typeof fetch =>
     (async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })) as typeof fetch;
   const validate = (status: number, body?: unknown): Promise<boolean> =>
     makeSulvoApiKeyValidator({ fetchImpl: respond(status, body) })("key");
 
-  assert.equal(await validate(200, { data: [] }), true); // authenticated + scoped
-  assert.equal(await validate(403), true); // authenticated, unscoped
+  assert.equal(await validate(200, { data: { status: "approved", approved: true } }), true); // approved
+  assert.equal(await validate(200, { data: { status: "limited" } }), false); // instant-approved, not full
+  assert.equal(await validate(200, { data: { status: "denied" } }), false);
+  assert.equal(await validate(403), false); // forbidden/unscoped → can't confirm approval
   assert.equal(await validate(401), false); // bad key
   assert.equal(await validate(500), false); // upstream error → can't confirm
-  // A network failure (fetch throws → undefined status) must also reject.
+  // A network failure (fetch throws) must also reject.
   const netFail = makeSulvoApiKeyValidator({
     fetchImpl: (async () => {
       throw new Error("boom");
