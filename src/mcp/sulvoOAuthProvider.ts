@@ -131,10 +131,10 @@ body{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0
 label{display:block;margin:1rem 0 .25rem;font-weight:600}
 input{width:100%;padding:.6rem;border:1px solid #ccc;border-radius:.4rem;font-size:1rem}
 button{margin-top:1rem;padding:.6rem 1rem;border:0;border-radius:.4rem;background:#111;color:#fff;font-size:1rem;cursor:pointer}
-.err{color:#b00;font-weight:600}.hint{color:#555;font-size:.9rem}
+.err{color:#b00;font-weight:600}.hint{color:#555;font-size:.9rem}a{color:#2563eb}
 </style></head><body>
 <h1>Connect your Sulvo account</h1>
-<p class="hint">Paste your Sulvo API key (Account Settings → API key). It is used to authorize this connection and is stored encrypted; you only enter it once.</p>
+<p class="hint">Paste your Sulvo API key — get it from <a href="https://surge.sulvo.com/account?tab=api_key" target="_blank" rel="noopener noreferrer">Account → API key</a> in the Sulvo dashboard. It is used to authorize this connection and is stored encrypted; you only enter it once.</p>
 ${errorBlock}
 <form method="post" action="${escapeHtml(this.loginPath)}">
 <input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
