@@ -306,7 +306,11 @@ export function sanitizeSulvoReportOutput(data: unknown): unknown {
 }
 
 function sanitizeReportValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => sanitizeReportValue(item));
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => !(typeof item === "string" && isRemovedReportColumn(item)))
+      .map((item) => sanitizeReportValue(item));
+  }
   if (isRecord(value)) {
     const out: Record<string, unknown> = {};
     for (const [key, rawValue] of Object.entries(value)) {
@@ -317,7 +321,7 @@ function sanitizeReportValue(value: unknown): unknown {
     }
     return out;
   }
-  if (typeof value === "string") return sanitizeReportText(value);
+  if (typeof value === "string") return isRemovedReportColumn(value) ? "" : sanitizeReportText(value);
   return value;
 }
 
@@ -326,6 +330,7 @@ function isRemovedReportColumn(key: string): boolean {
   return (
     normalized === "grossearnings" ||
     normalized === "rows" ||
+    normalized === "pageviews" ||
     normalized === "adrequest" ||
     normalized === "adrequests" ||
     normalized === "requestrpm"
@@ -345,7 +350,10 @@ function sanitizeReportText(value: string): string {
     .replace(/\bdashboard[\s_-]+earnings\b/gi, "earnings")
     .replace(/\bdashboard[\s_-]+cpm\b/gi, "CPM")
     .replace(/\bdashboard(?=earnings\b)/gi, "")
-    .replace(/\bdashboard(?=cpm\b)/gi, "");
+    .replace(/\bdashboard(?=cpm\b)/gi, "")
+    .replace(/\bpage[\s_-]*views\b/gi, "traffic")
+    .replace(/\bad[\s_-]*requests?\b/gi, "requests")
+    .replace(/\brequest[\s_-]*rpm\b/gi, "RPM");
 }
 
 function toCsv(data: unknown): string {

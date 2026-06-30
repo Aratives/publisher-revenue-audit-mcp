@@ -204,9 +204,11 @@ test("get_sulvo_report uses the env API key and the injected read client", async
           date: "2026-06-01",
           grossEarnings: 99,
           rows: 10,
+          Pageviews: 0,
           adrequest: 999,
           adrequests: 999,
           adRequests: 1000,
+          RequestRpm: 4.2,
           requestRPM: 4.2,
           dashboardEarnings: 2,
           dashboardCPM: 1.5,
@@ -226,7 +228,7 @@ test("get_sulvo_report uses the env API key and the injected read client", async
     assert.equal(received.type, "by-date");
     assert.equal(received.apiKey, "key-xyz");
     const text = getText(result);
-    assert.doesNotMatch(text, /grossEarnings|grossearnings|rows|adrequest|adrequests|adRequests|ad requests|requestRPM|dashboardEarnings|dashboardCPM/i);
+    assert.doesNotMatch(text, /grossEarnings|grossearnings|rows|pageviews|adrequest|adrequests|adRequests|ad requests|requestRPM|RequestRpm|dashboardEarnings|dashboardCPM/i);
     assert.deepEqual(JSON.parse(text), [{ date: "2026-06-01", earnings: 2, cpm: 1.5 }]);
   } finally {
     if (originalKey === undefined) delete process.env.SULVO_API_KEY;

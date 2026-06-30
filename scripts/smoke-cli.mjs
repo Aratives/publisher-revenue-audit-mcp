@@ -57,7 +57,14 @@ async function assertBinSymlinkHelpWorks() {
   const tempDir = await mkdtemp(join(tmpdir(), "publisher-revenue-audit-bin-"));
   const binPath = join(tempDir, "publisher-revenue-audit");
   try {
-    await symlink(resolve("dist/publicCli.js"), binPath);
+    const entrypoint = resolve("dist/publicCli.js");
+    try {
+      await symlink(entrypoint, binPath);
+    } catch (error) {
+      if (process.platform !== "win32" || error?.code !== "EPERM") throw error;
+      console.warn("Skipping bin symlink smoke: Windows denied symlink creation.");
+      return;
+    }
     const binHelp = await run([binPath, "--help"]);
     assert(
       binHelp.stdout.includes("publisher-revenue-audit signup create-account"),
