@@ -308,13 +308,13 @@ export function sanitizeSulvoReportOutput(data: unknown): unknown {
 function sanitizeReportValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value
-      .filter((item) => !(typeof item === "string" && isRemovedReportColumn(item)))
+      .filter((item) => !(typeof item === "string" && isRemovedReportColumnName(item)))
       .map((item) => sanitizeReportValue(item));
   }
   if (isRecord(value)) {
     const out: Record<string, unknown> = {};
     for (const [key, rawValue] of Object.entries(value)) {
-      if (isRemovedReportColumn(key)) continue;
+      if (isRemovedReportColumnName(key)) continue;
       const safeKey = sanitizeReportKey(key);
       if (Object.prototype.hasOwnProperty.call(out, safeKey) && safeKey !== key) continue;
       out[safeKey] = sanitizeReportValue(rawValue);
@@ -325,6 +325,30 @@ function sanitizeReportValue(value: unknown): unknown {
   return value;
 }
 
+// Identify a *column identifier* to drop entirely — an object key or an entry in a
+// column-name list. Uses stem (substring) matching on the private revenue families so
+// affixed/compound spellings are removed too: e.g. totalAdRequests, validAdRequests,
+// adRequestsServed, headerAdRequests, sulvoTrackedAdRequests, avgRequestRpm, requestRpm7d,
+// grossEarningsUsd, pageViewCount, totalPageviews. Dropping the whole key removes its value,
+// so this is the primary guarantee that ad-request/request-RPM/gross-earnings/pageview
+// columns never reach MCP/CLI output, in any affix or casing. Over-redacting a benign column
+// whose normalized name contains one of these stems is an accepted tradeoff for that guarantee.
+function isRemovedReportColumnName(key: string): boolean {
+  const normalized = key.replace(/[\s_-]+/g, "").toLowerCase();
+  // "rows" is the generic record-count column; keep it exact so substring matching does not
+  // also nuke unrelated words like "borrows"/"arrows".
+  if (normalized === "rows") return true;
+  return (
+    normalized.includes("grossearning") ||
+    normalized.includes("adrequest") ||
+    normalized.includes("requestrpm") ||
+    normalized.includes("pageview")
+  );
+}
+
+// Exact match, used to blank a *string value* that is itself a private column header.
+// Kept exact (not stem-based) so prose values that merely mention a family term — e.g. a
+// "note" field — are rewritten by sanitizeReportText rather than wiped to "".
 function isRemovedReportColumn(key: string): boolean {
   const normalized = key.replace(/[\s_-]+/g, "").toLowerCase();
   return (
@@ -351,9 +375,11 @@ function sanitizeReportText(value: string): string {
     .replace(/\bdashboard[\s_-]+cpm\b/gi, "CPM")
     .replace(/\bdashboard(?=earnings\b)/gi, "")
     .replace(/\bdashboard(?=cpm\b)/gi, "")
-    .replace(/\bpage[\s_-]*views\b/gi, "traffic")
-    .replace(/\bad[\s_-]*requests?\b/gi, "requests")
-    .replace(/\brequest[\s_-]*rpm\b/gi, "RPM");
+    // No trailing \b: camelCase compounds (e.g. "adRequestsServed", "pageViewCount") have no
+    // word boundary after the family stem, so anchoring the end would let them through.
+    .replace(/\bpage[\s_-]*views?/gi, "traffic")
+    .replace(/\bad[\s_-]*requests?/gi, "requests")
+    .replace(/\brequest[\s_-]*rpm/gi, "RPM");
 }
 
 function toCsv(data: unknown): string {

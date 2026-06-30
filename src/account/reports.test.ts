@@ -284,3 +284,40 @@ test("formatSulvoReport removes private/internal report columns before serializa
   assert.match(markdown, /\| date \| earnings \| cpm \| note \| nested \| columns \|/);
   assert.doesNotMatch(markdown, /grossEarnings|grossearnings|gross_earnings|rows|pageviews|adrequest|adrequests|adRequests|ad requests|requestRPM|RequestRpm|dashboardEarnings|dashboardCPM/i);
 });
+
+test("formatSulvoReport strips affixed/compound private revenue columns, not just exact spellings", () => {
+  // Real upstream variants seen in the wider Sulvo codebase (GAM Column.TOTAL_AD_REQUESTS ->
+  // totalAdRequests; surge-back logs-reports header/sulvoTracked ad-request fields) plus other
+  // plausible affix/compound spellings. The exact-match removal set would miss all of these.
+  const rows = [
+    {
+      date: "2026-06-01",
+      totalAdRequests: 5000,
+      validAdRequests: 4000,
+      adRequestsServed: 3999,
+      headerAdRequests: 10,
+      sulvoTrackedAdRequests: 9,
+      avgRequestRpm: 4.2,
+      requestRpm7d: 4.3,
+      grossEarningsUsd: 99,
+      pageViewCount: 12345,
+      totalPageviews: 12346,
+      pageView: 1,
+      earnings: 12, // legit public columns must survive
+      cpm: 1.5,
+      columns: ["date", "totalAdRequests", "pageViewCount", "earnings"],
+    },
+  ];
+
+  const json = formatSulvoReport("R", rows, "json");
+  assert.doesNotMatch(json, /adRequest|requestRpm|grossEarnings|pageView|pageviews/i);
+  assert.deepEqual(JSON.parse(json), [
+    { date: "2026-06-01", earnings: 12, cpm: 1.5, columns: ["date", "earnings"] },
+  ]);
+
+  const csv = formatSulvoReport("R", rows, "csv");
+  assert.equal(csv.split("\n")[0], "date,earnings,cpm,columns");
+
+  const markdown = formatSulvoReport("R", rows, "markdown");
+  assert.doesNotMatch(markdown, /adRequest|requestRpm|grossEarnings|pageView|pageviews/i);
+});
