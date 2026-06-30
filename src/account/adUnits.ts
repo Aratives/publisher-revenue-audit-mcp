@@ -29,8 +29,6 @@ export type SulvoAdUnitType =
   | "sticky_display_custom"
   | "sticky_mobile_custom"
   | "sticky_video"
-  | "amp_display"
-  | "amp_sticky"
   | "interstitial_desktop"
   | "interstitial_mobile"
   | "offerwall";
@@ -43,8 +41,6 @@ export const SULVO_AD_UNIT_TYPES: readonly SulvoAdUnitType[] = [
   "sticky_display_custom",
   "sticky_mobile_custom",
   "sticky_video",
-  "amp_display",
-  "amp_sticky",
   "interstitial_desktop",
   "interstitial_mobile",
   "offerwall",
