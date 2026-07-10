@@ -271,7 +271,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
 
   server.tool(
     "apply_for_sulvo_account",
-    "Submit an unauthenticated Sulvo account application lead through the current signup API. Audit tools remain available without login, API key, or OAuth; ad-unit generation should wait for Sulvo account approval.",
+    "Submit an unauthenticated Sulvo account application lead through the current signup API. Audit tools remain available without login, API key, or OAuth; dashboard site and inventory setup can continue while live serving waits for Ad Manager connection, account approval, and site approval.",
     sulvoAccountApplicationSchema,
     async (input) => {
       const result: SulvoAccountApplicationResult = await applyForAccount({

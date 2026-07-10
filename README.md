@@ -92,7 +92,7 @@ The public MCP server does not read arbitrary local files. Document review from 
 
 The npm package does not include the private local audit engine, private analysis modules, hosted HTTP backend, authenticated account/report clients, source maps, tests, or private docs.
 
-Public installs call the hosted audit endpoint. Current audit and signup-application flows do not require API keys, OAuth, or a Sulvo login. Account approval remains a separate Sulvo review process before any production inventory work.
+Public installs call the hosted audit endpoint. Current audit and signup-application flows do not require API keys, OAuth, or a Sulvo login. Account approval remains a separate Sulvo review process. Publishers can prepare sites and inventory in the dashboard, but ad requests and live impressions wait for Ad Manager connection, account approval, and site approval.
 
 ## Development
 
