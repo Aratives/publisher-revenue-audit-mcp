@@ -76,8 +76,7 @@ export function decryptSecret(payload: string): string {
 
 // ---- Records ----------------------------------------------------------------
 
-/** A short-lived interactive-login ticket: the OAuth authorize params held server-side
- *  while the user proves their Sulvo identity, so none of them are trusted from the form. */
+/** A short-lived federation ticket holding both MCP-client and Surge PKCE state. */
 export interface PendingAuthorization {
   clientId: string;
   redirectUri: string;
@@ -85,36 +84,48 @@ export interface PendingAuthorization {
   state?: string;
   scopes: string[];
   resource?: string;
+  connectorCodeVerifier?: string;
   expiresAt: number;
   /** Wrong-key attempts so far; the ticket is dropped after a small cap. */
   failedAttempts: number;
 }
 
-/** A one-time authorization code, bound to the (encrypted) Sulvo key and the PKCE challenge. */
+export interface StoredCredential {
+  /** Legacy hosted grants remain readable until they expire. */
+  encryptedSulvoKey?: string;
+  /** Surge connector grants are kept distinct from Sulvo API keys. */
+  encryptedConnectorToken?: string;
+  encryptedConnectorRefreshToken?: string;
+  connectorSubject?: string;
+  connectorAccountId?: string;
+  connectorExpiresAt?: number;
+}
+
+/** A one-time authorization code bound to a stored credential and MCP PKCE challenge. */
 export interface AuthorizationCodeRecord {
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
   scopes: string[];
   resource?: string;
-  encryptedSulvoKey: string;
   expiresAt: number;
+  credential: StoredCredential;
 }
 
 export interface AccessTokenRecord {
   clientId: string;
   scopes: string[];
   resource?: string;
-  encryptedSulvoKey: string;
   expiresAt: number;
+  credential: StoredCredential;
 }
 
 export interface RefreshTokenRecord {
   clientId: string;
   scopes: string[];
   resource?: string;
-  encryptedSulvoKey: string;
   expiresAt: number;
+  credential: StoredCredential;
 }
 
 // ---- Store ------------------------------------------------------------------
@@ -139,6 +150,8 @@ export interface OAuthStore {
 
   savePending(ticket: string, record: PendingAuthorization): Promise<void>;
   peekPending(ticket: string): Promise<PendingAuthorization | undefined>;
+  /** Atomic single-use federation callback redemption. */
+  consumePending(ticket: string): Promise<PendingAuthorization | undefined>;
   deletePending(ticket: string): Promise<void>;
   /** Atomically increment the ticket's failed-attempt counter (preserving its TTL) and
    *  return the new count; undefined if the ticket no longer exists / has expired. */
@@ -183,6 +196,11 @@ export class InMemoryOAuthStore implements OAuthStore {
   }
   async peekPending(ticket: string): Promise<PendingAuthorization | undefined> {
     return notExpired(this.pending, ticket);
+  }
+  async consumePending(ticket: string): Promise<PendingAuthorization | undefined> {
+    const record = notExpired(this.pending, ticket);
+    this.pending.delete(ticket);
+    return record;
   }
   async deletePending(ticket: string): Promise<void> {
     this.pending.delete(ticket);

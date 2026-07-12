@@ -97,6 +97,11 @@ test("extractRevenueAuditReport accepts direct or wrapped report responses", () 
   assert.throws(() => extractRevenueAuditReport({ ok: true }), RemoteAuditRequestError);
 });
 
+test("extractRevenueAuditReport preserves the hosted onboarding artifact", () => {
+  const result = extractRevenueAuditReport({ report: sampleReport, auditArtifactId: "paa1.payload.signature" });
+  assert.equal(result.auditArtifactId, "paa1.payload.signature");
+});
+
 test("resolveRemoteAuditUrl requires https outside localhost development", () => {
   assert.equal(resolveRemoteAuditUrl("https://audit.sulvo.test/v1/audits").protocol, "https:");
   assert.equal(resolveRemoteAuditUrl("http://localhost:3000/v1/audits").hostname, "localhost");

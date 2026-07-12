@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
-import type { Response } from "express";
 
 import {
   nowSeconds,
@@ -12,7 +11,6 @@ import {
   type RefreshTokenRecord,
 } from "./oauthStore.js";
 import { RedisOAuthStore, type RedisLike } from "./redisStore.js";
-import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
 
 /** In-memory RedisLike with TTL + the same atomic semantics the real adapter relies on. */
 class FakeRedis implements RedisLike {
@@ -65,14 +63,14 @@ class FakeRedis implements RedisLike {
 const access = (o: Partial<AccessTokenRecord> = {}): AccessTokenRecord => ({
   clientId: "c1",
   scopes: ["reports"],
-  encryptedSulvoKey: "enc-blob",
+  credential: { encryptedSulvoKey: "enc-blob" },
   expiresAt: nowSeconds() + 3600,
   ...o,
 });
 const refresh = (o: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord => ({
   clientId: "c1",
   scopes: ["reports"],
-  encryptedSulvoKey: "enc-blob",
+  credential: { encryptedSulvoKey: "enc-blob" },
   expiresAt: nowSeconds() + 86400,
   ...o,
 });
@@ -81,7 +79,7 @@ const codeRec = (o: Partial<AuthorizationCodeRecord> = {}): AuthorizationCodeRec
   redirectUri: "https://client.example/cb",
   codeChallenge: "x".repeat(43),
   scopes: ["reports"],
-  encryptedSulvoKey: "enc-blob",
+  credential: { encryptedSulvoKey: "enc-blob" },
   expiresAt: nowSeconds() + 300,
   ...o,
 });
@@ -154,81 +152,18 @@ test("incrementPendingFailedAttempts is atomic, preserves the record, and report
   assert.equal(await store.incrementPendingFailedAttempts("missing"), undefined);
 });
 
+test("consumePending atomically redeems browser federation state once", async () => {
+  const store = new RedisOAuthStore(new FakeRedis());
+  const pending = pendingRec({ connectorCodeVerifier: "verifier" });
+  await store.savePending("state", pending);
+  assert.deepEqual(await store.consumePending("state"), pending);
+  assert.equal(await store.consumePending("state"), undefined);
+});
+
 test("registered clients persist (no TTL)", async () => {
   const store = new RedisOAuthStore(new FakeRedis());
   const client: OAuthClientInformationFull = { client_id: "client-1", redirect_uris: ["https://client.example/cb"] };
   assert.deepEqual(await store.registerClient(client), client);
   assert.deepEqual(await store.getClient("client-1"), client);
   assert.equal(await store.getClient("nope"), undefined);
-});
-
-// ---- Integration: RedisOAuthStore is a drop-in for the provider --------------
-
-const CLIENT: OAuthClientInformationFull = { client_id: "client-1", redirect_uris: ["https://client.example/cb"] };
-
-function mockRes(): Response & { _body: string } {
-  const res = {
-    _body: "",
-    setHeader() {
-      return res;
-    },
-    status() {
-      return res;
-    },
-    send(body: string) {
-      res._body = body;
-      return res;
-    },
-  };
-  return res as unknown as Response & { _body: string };
-}
-
-test("end-to-end OAuth flow works against the Redis store", async () => {
-  const provider = new SulvoOAuthProvider({
-    store: new RedisOAuthStore(new FakeRedis()),
-    validateSulvoApiKey: async (k) => k === "good-key",
-  });
-  const res = mockRes();
-  await provider.authorize(
-    CLIENT,
-    { codeChallenge: "x".repeat(43), redirectUri: CLIENT.redirect_uris[0]!, state: "s", scopes: ["reports"] },
-    res,
-  );
-  const ticket = res._body.match(/name="ticket" value="([^"]+)"/)?.[1];
-  assert.ok(ticket);
-
-  // A wrong key is rejected but the ticket survives.
-  await assert.rejects(() => provider.completeInteractiveLogin(ticket!, "bad"));
-
-  const { redirectTo } = await provider.completeInteractiveLogin(ticket!, "good-key");
-  const code = new URL(redirectTo).searchParams.get("code")!;
-  assert.ok(code);
-
-  const tokens = await provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]);
-  assert.equal((await provider.verifyAccessToken(tokens.access_token)).extra?.sulvoApiKey, "good-key");
-
-  // Single-use code + rotating, single-use refresh token hold on the Redis store too.
-  await assert.rejects(() => provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]));
-  const rotated = await provider.exchangeRefreshToken(CLIENT, tokens.refresh_token!);
-  assert.notEqual(rotated.refresh_token, tokens.refresh_token);
-  await assert.rejects(() => provider.exchangeRefreshToken(CLIENT, tokens.refresh_token!));
-});
-
-test("the per-ticket wrong-key cap burns the ticket on the Redis store", async () => {
-  const provider = new SulvoOAuthProvider({
-    store: new RedisOAuthStore(new FakeRedis()),
-    validateSulvoApiKey: async (k) => k === "good-key",
-  });
-  const res = mockRes();
-  await provider.authorize(
-    CLIENT,
-    { codeChallenge: "x".repeat(43), redirectUri: CLIENT.redirect_uris[0]! },
-    res,
-  );
-  const ticket = res._body.match(/name="ticket" value="([^"]+)"/)?.[1]!;
-  for (let i = 0; i < 5; i += 1) {
-    await assert.rejects(() => provider.completeInteractiveLogin(ticket, "wrong"));
-  }
-  // Burned: even the right key no longer works.
-  await assert.rejects(() => provider.completeInteractiveLogin(ticket, "good-key"));
 });

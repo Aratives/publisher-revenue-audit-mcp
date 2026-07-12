@@ -1,6 +1,6 @@
 # Publisher Revenue Audit MCP
 
-Public CLI and stdio MCP adapter for running a hosted publisher revenue-readiness screen and starting the Sulvo signup flow.
+Public CLI and MCP adapter for running a hosted publisher revenue-readiness screen, completing Sulvo signup, and preparing a verified site for activation while Google approval is pending.
 
 The npm package is intentionally thin. The hosted audit service performs the private analysis server-side; this package ships only the adapter code, output formatting, remote client, and unauthenticated signup helpers.
 
@@ -55,6 +55,29 @@ publisher-revenue-audit signup status --user-id returned-user-id
 publisher-revenue-audit signup documents --user-id returned-user-id --adsense-file ./policy-center.png --earnings-file ./earnings.pdf --create-tagless-unit false
 ```
 
+After signup and email verification, start the resumable setup journey:
+
+```bash
+publisher-revenue-audit onboarding login
+publisher-revenue-audit onboarding start example.com --audit-artifact-id returned-audit-id
+publisher-revenue-audit onboarding status returned-workspace-id
+publisher-revenue-audit onboarding connect-provider returned-workspace-id --provider gam
+publisher-revenue-audit onboarding import-units returned-workspace-id --provider gam --expected-version 1
+publisher-revenue-audit onboarding review-recommendations returned-workspace-id --expected-version 2 --data-json '{"decisions":[]}'
+publisher-revenue-audit onboarding save-plan returned-workspace-id --expected-version 3 --data-json '{"payload":{"placements":[{"key":"hero","sizes":[[300,250]]}]}}'
+publisher-revenue-audit onboarding map-backup returned-workspace-id --expected-version 4 --stable-placement-id placement-1 --provider gam --provider-id unit-1
+publisher-revenue-audit onboarding lock returned-workspace-id --expected-version 5 --revision-id revision-id
+publisher-revenue-audit onboarding installation returned-workspace-id
+publisher-revenue-audit onboarding verify-installation returned-workspace-id
+publisher-revenue-audit onboarding preflight returned-workspace-id
+publisher-revenue-audit onboarding verify-ownership returned-workspace-id
+publisher-revenue-audit onboarding submit returned-workspace-id --expected-version 6 --revision-id revision-id
+```
+
+`onboarding login` uses browser authorization-code PKCE with a local loopback callback. Use `--headless` only when a browser callback is unavailable; it starts the device flow explicitly. The scoped refreshable grant is stored only in the operating system credential store, never in a plaintext file. If secure storage is unavailable, set `SULVO_CONNECTOR_TOKEN` for that process or install the optional `keytar` dependency. The CLI and local stdio MCP adapter reuse the grant, refresh it 30 seconds before expiry, and retry one unauthorized request with the same idempotency key. They do not collect or store the Sulvo password.
+
+Every onboarding mutation returns its retry key. Reuse it with `--idempotency-key` after a timeout or disconnected client so the backend can return the original result instead of duplicating the operation.
+
 Audit options:
 
 - `--json`, `--markdown`, or `--markdown-and-json`
@@ -85,6 +108,9 @@ The public stdio MCP server exposes:
 - `verify_sulvo_signup_ads_txt`
 - `get_sulvo_signup_status`
 - `submit_sulvo_signup_documents`
+- `start_sulvo_revenue_onboarding`
+- `get_sulvo_revenue_onboarding_status`
+- guided provider, placement, installation, preflight, ownership, submission, rollback, and smoke-status tools
 
 The public MCP server does not read arbitrary local files. Document review from MCP returns dashboard instructions. The CLI document command reads only explicit paths supplied by the operator and enforces file-count and byte limits before upload.
 
@@ -92,7 +118,7 @@ The public MCP server does not read arbitrary local files. Document review from 
 
 The npm package does not include the private local audit engine, private analysis modules, hosted HTTP backend, authenticated account/report clients, source maps, tests, or private docs.
 
-Public installs call the hosted audit endpoint. Current audit and signup-application flows do not require API keys, OAuth, or a Sulvo login. Account approval remains a separate Sulvo review process before any production inventory work.
+Public installs call hosted Sulvo APIs. Audits, checklists, benchmarks, account applications, and signup remain unauthenticated. Saving site configuration requires a verified Sulvo account and narrow `onboarding:read`/`onboarding:write` consent. Production inventory and Sulvo demand remain disabled until the account, MCM relationship, and site are approved.
 
 ## Development
 

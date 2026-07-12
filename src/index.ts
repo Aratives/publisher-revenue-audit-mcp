@@ -8,6 +8,24 @@ export {
   resolveRemoteTimeoutMs,
   runRemotePublisherRevenueAudit,
 } from "./client/remote.js";
+export {
+  OnboardingConfigurationError,
+  OnboardingRequestError,
+  createActivationWorkspace,
+  getActivationWorkspace,
+  invokeActivationWorkspaceAction,
+  resolveOnboardingApiUrl,
+} from "./client/onboardingClient.js";
+export {
+  ConnectorAuthorizationError,
+  beginConnectorBrowserAuthorization,
+  beginConnectorDeviceAuthorization,
+  exchangeConnectorBrowserAuthorization,
+  loginWithConnectorBrowserAuthorization,
+  pollConnectorDeviceAuthorization,
+  refreshConnectorAuthorization,
+  resolveAuthorizationServerUrl,
+} from "./client/connectorAuth.js";
 export { createPublicServer, createServer } from "./mcp/publicServer.js";
 export {
   SulvoAccountApplicationError,
@@ -28,6 +46,20 @@ export {
 export type { PublisherVertical, RevenueAuditFormat, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "./publicTypes.js";
 export type { AuditExecutionMode, AuditExecutionOptions } from "./client/auditExecutor.js";
 export type { RemoteAuditClientOptions } from "./client/remote.js";
+export type {
+  ActivationWorkspaceStatus,
+  CreateActivationWorkspaceInput,
+  OnboardingClientOptions,
+  OnboardingNextAction,
+} from "./client/onboardingClient.js";
+export type {
+  ConnectorAuthorizationOptions,
+  ConnectorBrowserAuthorizationGrant,
+  ConnectorBrowserAuthorizationInput,
+  ConnectorDeviceAuthorizationGrant,
+  ConnectorDeviceAuthorizationInput,
+  ConnectorTokens,
+} from "./client/connectorAuth.js";
 export type { PublisherRevenuePublicMcpDependencies } from "./mcp/publicServer.js";
 export type {
   SulvoAccountApplicationInput,

@@ -37,6 +37,7 @@ import {
 } from "../account/reports.js";
 import { assertSulvoAccountApproved } from "../account/approval.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { registerOnboardingTools } from "./onboardingTools.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
 import type { SaveAdvancedReportInput, SulvoReadReportType, SulvoReportQuery } from "../account/reports.js";
@@ -250,6 +251,10 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   const server = new McpServer({
     name: "publisher-revenue-screen",
     version: PACKAGE_VERSION,
+  });
+
+  registerOnboardingTools(server, {
+    accessTokenForRequest: (extra) => connectorTokenForRequest(extra, requireAuthInfoKey),
   });
 
   server.tool(
@@ -691,6 +696,18 @@ export function sulvoApiKeyForRequest(extra: { authInfo?: AuthInfo }): string {
   const fromAuth = extra.authInfo?.extra?.sulvoApiKey;
   if (typeof fromAuth === "string" && fromAuth.trim()) return fromAuth.trim();
   return resolveSulvoApiKeyFromEnv();
+}
+
+export function connectorTokenForRequest(extra: { authInfo?: AuthInfo }, requirePerRequest = false): string {
+  const fromAuth = extra.authInfo?.extra?.connectorToken;
+  if (typeof fromAuth === "string" && fromAuth.trim()) return fromAuth.trim();
+  if (!requirePerRequest) {
+    const fromEnv = process.env.SULVO_CONNECTOR_TOKEN?.trim();
+    if (fromEnv) return fromEnv;
+  }
+  throw new SulvoApiError(
+    "This onboarding tool requires a connected verified Sulvo account. Authorize onboarding access and retry. Public audit and signup tools remain available without authentication.",
+  );
 }
 
 function signupOptionsFrom(): SulvoAccountApplicationOptions {

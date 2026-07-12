@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 
 import { isPublisherVertical } from "./audit/benchmarks.js";
 import { runPublisherRevenueAudit } from "./audit/runAudit.js";
@@ -23,6 +25,8 @@ const DEFAULT_MAX_CONNECTIONS = 256;
 const DEFAULT_HEADERS_TIMEOUT_MS = 15_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_KEEPALIVE_TIMEOUT_MS = 5_000;
+const DEFAULT_ARTIFACT_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_ARTIFACT_TOKEN_BYTES = 8_192;
 
 export type AuditHttpRunner = (
   input: RevenueAuditInput,
@@ -47,6 +51,9 @@ export interface AuditHttpServerOptions {
   /** Force public adapter output on the unauthenticated HTTP endpoint. Defaults to true. */
   forcePublicAdapter?: boolean;
   runAudit?: AuditHttpRunner;
+  artifactSigningKey?: string;
+  internalApiKey?: string;
+  artifactTtlMs?: number;
 }
 
 interface AuditInputConfig {
@@ -103,6 +110,9 @@ export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = 
   const forcePublicAdapter = options.forcePublicAdapter ?? true;
   const allowedCorsOrigins = resolveCorsOrigins();
   const runAudit = options.runAudit ?? runPublisherRevenueAudit;
+  const artifactSigningKey = options.artifactSigningKey ?? process.env.SULVO_AUDIT_ARTIFACT_SIGNING_KEY;
+  const internalApiKey = options.internalApiKey ?? process.env.SULVO_AUDIT_INTERNAL_KEY;
+  const artifactTtlMs = options.artifactTtlMs ?? DEFAULT_ARTIFACT_TTL_MS;
   let activeAudits = 0;
   let inflightRequests = 0;
 
@@ -119,6 +129,25 @@ export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = 
       const url = new URL(request.url ?? "/", "http://localhost");
       if (request.method === "GET" && url.pathname === "/healthz") {
         writeJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname.startsWith("/internal/audit-artifacts/")) {
+        if (!internalApiKey || !constantTimeEqual(request.headers["x-auth"], internalApiKey)) {
+          writeError(response, new HttpError(401, "unauthorized", "Unauthorized."));
+          return;
+        }
+        if (!artifactSigningKey) {
+          writeError(response, new HttpError(503, "audit_artifact_unavailable", "Audit artifact service is unavailable."));
+          return;
+        }
+        const artifactId = decodeURIComponent(url.pathname.slice("/internal/audit-artifacts/".length));
+        const artifact = resolveAuditArtifact(artifactId, artifactSigningKey);
+        if (!artifact || Date.parse(artifact.expiresAt) <= Date.now()) {
+          writeError(response, new HttpError(410, "audit_artifact_invalid", "Audit artifact is invalid or expired."));
+          return;
+        }
+        writeJson(response, 200, artifact);
         return;
       }
 
@@ -163,7 +192,10 @@ export function createAuditHttpRequestHandler(options: AuditHttpServerOptions = 
             activeAudits -= 1;
           },
         });
-        writeJson(response, 200, { report });
+        const auditArtifactId = artifactSigningKey
+          ? createAuditArtifact(report, artifactSigningKey, Date.now() + artifactTtlMs)
+          : undefined;
+        writeJson(response, 200, { report, ...(auditArtifactId ? { auditArtifactId } : {}) });
       } finally {
         inflightRequests -= 1;
       }
@@ -659,6 +691,69 @@ function writeError(response: ServerResponse, error: HttpError): void {
       message: error.publicMessage,
     },
   });
+}
+
+interface AuditArtifactPayload {
+  domain: string;
+  findings: Array<{ id: string; code: string; severity: string; label: string }>;
+  expiresAt: string;
+}
+
+export function createAuditArtifact(
+  report: RevenueAuditReport,
+  signingKey: string,
+  expiresAt: number,
+): string {
+  const findings = report.findings.slice(0, 100).map((finding) => {
+    const digest = crypto.createHash("sha256").update(finding.title).digest("hex").slice(0, 20);
+    return {
+      id: digest,
+      code: `audit_${digest}`,
+      severity: finding.status,
+      label: finding.title.slice(0, 160),
+    };
+  });
+  const payload: AuditArtifactPayload = {
+    domain: report.domain,
+    findings,
+    expiresAt: new Date(expiresAt).toISOString(),
+  };
+  const encoded = brotliCompressSync(Buffer.from(JSON.stringify(payload))).toString("base64url");
+  const signature = crypto.createHmac("sha256", signingKey).update(encoded).digest("base64url");
+  const token = `paa1.${encoded}.${signature}`;
+  if (Buffer.byteLength(token) > MAX_ARTIFACT_TOKEN_BYTES) {
+    throw new HttpError(500, "audit_artifact_too_large", "Audit artifact could not be created.");
+  }
+  return token;
+}
+
+export function resolveAuditArtifact(
+  token: string,
+  signingKey: string,
+): AuditArtifactPayload | undefined {
+  if (Buffer.byteLength(token) > MAX_ARTIFACT_TOKEN_BYTES) return undefined;
+  const [version, encoded, signature, extra] = token.split(".");
+  if (version !== "paa1" || !encoded || !signature || extra) return undefined;
+  const expected = crypto.createHmac("sha256", signingKey).update(encoded).digest("base64url");
+  if (!constantTimeEqual(signature, expected)) return undefined;
+  try {
+    const parsed = JSON.parse(brotliDecompressSync(Buffer.from(encoded, "base64url")).toString("utf8")) as AuditArtifactPayload;
+    if (
+      !parsed ||
+      typeof parsed.domain !== "string" ||
+      !Array.isArray(parsed.findings) ||
+      typeof parsed.expiresAt !== "string"
+    ) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function constantTimeEqual(left: unknown, right: string): boolean {
+  const leftBuffer = Buffer.from(String(left ?? ""));
+  const rightBuffer = Buffer.from(right);
+  return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

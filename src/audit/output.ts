@@ -23,12 +23,15 @@ export function formatRevenueAuditReport(
       "```",
     ].join("\n");
   }
-  return report.markdown;
+  return report.auditArtifactId
+    ? `${report.markdown}\n\nAudit artifact ID: \`${report.auditArtifactId}\``
+    : report.markdown;
 }
 
 function compactReport(report: RevenueAuditReport): Record<string, unknown> {
   return {
     domain: report.domain,
+    ...(report.auditArtifactId ? { auditArtifactId: report.auditArtifactId } : {}),
     generatedAt: report.generatedAt,
     status: report.status,
     summary: report.summary,

@@ -1,0 +1,101 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+import { formatWorkspace, registerOnboardingTools } from "./onboardingTools.js";
+
+test("onboarding markdown renders the prioritized public audit checklist", () => {
+  const markdown = formatWorkspace({
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "draft",
+    readiness: {},
+    reasonCodes: [],
+    progress: { completed: 1, total: 8 },
+    nextAction: { code: "connect_provider", href: null, blockingReasonCodes: [] },
+    version: 2,
+    setupChecklist: [
+      { id: "finding-1", priority: "P0", label: "Repair ads.txt", state: "pending" },
+    ],
+  });
+  assert.match(markdown, /Audit Setup Checklist/);
+  assert.match(markdown, /P0: Repair ads\.txt/);
+});
+
+test("onboarding MCP tools expose the guided journey and forward backend-owned actions", async () => {
+  const calls: Array<{ kind: string; action?: string; input?: unknown; token?: string }> = [];
+  const workspace = {
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "draft",
+    readiness: {},
+    reasonCodes: ["provider_not_connected"],
+    progress: { completed: 0, total: 8 },
+    nextAction: { code: "connect_provider", href: null, blockingReasonCodes: ["provider_not_connected"] },
+    version: 1,
+  };
+  const server = new McpServer({ name: "onboarding-test", version: "1" });
+  registerOnboardingTools(server, {
+    accessTokenForRequest: () => "connector-token",
+    createWorkspace: async (input, options) => {
+      calls.push({ kind: "create", input, token: options?.accessToken });
+      return workspace;
+    },
+    getWorkspace: async () => workspace,
+    invokeAction: async (_workspaceId, action, input, options) => {
+      calls.push({ kind: "action", action, input, token: options?.accessToken });
+      return { ...workspace, stage: action };
+    },
+  });
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "onboarding-test-client", version: "1" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  try {
+    const tools = await client.listTools();
+    assert.ok(tools.tools.some((tool) => tool.name === "start_sulvo_revenue_onboarding"));
+    assert.ok(tools.tools.some((tool) => tool.name === "map_sulvo_placement_backup"));
+    assert.ok(tools.tools.some((tool) => tool.name === "review_sulvo_placement_recommendations"));
+    assert.ok(tools.tools.some((tool) => tool.name === "verify_sulvo_placement_installation"));
+    assert.ok(tools.tools.some((tool) => tool.name === "lock_sulvo_placement_revision"));
+    assert.ok(tools.tools.some((tool) => tool.name === "run_sulvo_activation_preflight"));
+    assert.ok(tools.tools.some((tool) => tool.name === "rollback_sulvo_activation"));
+
+    const started = await client.callTool({
+      name: "start_sulvo_revenue_onboarding",
+      arguments: { domain: "example.com", auditArtifactId: "audit-1", outputFormat: "json" },
+    });
+    assert.equal(JSON.parse(textOf(started)).workspaceId, "workspace-1");
+
+    const mapped = await client.callTool({
+      name: "map_sulvo_placement_backup",
+      arguments: {
+        workspaceId: "workspace-1",
+        input: { placementId: "placement-1", providerUnitId: "unit-1" },
+        outputFormat: "json",
+      },
+    });
+    assert.equal(JSON.parse(textOf(mapped)).stage, "map_placement_backup");
+    assert.deepEqual(calls.map((call) => ({ kind: call.kind, action: call.action, token: call.token })), [
+      { kind: "create", action: undefined, token: "connector-token" },
+      { kind: "action", action: "map_placement_backup", token: "connector-token" },
+    ]);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  const content = (result as { content?: unknown }).content;
+  if (!Array.isArray(content)) return "";
+  const block = content.find((entry): entry is { type: "text"; text: string } => {
+    return typeof entry === "object" && entry !== null && (entry as { type?: unknown }).type === "text";
+  });
+  return typeof block?.text === "string" ? block.text : "";
+}

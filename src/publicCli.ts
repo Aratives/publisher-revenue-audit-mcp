@@ -7,6 +7,24 @@ import { fileURLToPath } from "node:url";
 import { formatRevenueAuditReport } from "./audit/output.js";
 import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
 import {
+  createActivationWorkspace,
+  getActivationWorkspace,
+  invokeActivationWorkspaceAction,
+  type ActivationWorkspaceStatus,
+  type OnboardingClientOptions,
+} from "./client/onboardingClient.js";
+import { formatWorkspace } from "./mcp/onboardingTools.js";
+import {
+  beginConnectorDeviceAuthorization,
+  loginWithConnectorBrowserAuthorization,
+  pollConnectorDeviceAuthorization,
+} from "./client/connectorAuth.js";
+import {
+  createStoredConnectorAccessTokenProvider,
+  deleteConnectorCredentials,
+  saveConnectorCredentials,
+} from "./client/connectorCredentials.js";
+import {
   applyForSulvoAccount,
   createSulvoSignupAccount,
   formatSulvoAccountApplicationResult,
@@ -41,7 +59,7 @@ export const PUBLIC_CLI_EXIT = {
 
 type SignupFormat = "markdown" | "json";
 
-type PublicCliCommand =
+export type PublicCliCommand =
   | { kind: "help" }
   | {
       kind: "audit";
@@ -92,6 +110,20 @@ type PublicCliCommand =
       options: SulvoAccountApplicationOptions;
       format: SignupFormat;
       outputPath?: string;
+    }
+  | {
+      kind: "onboarding";
+      operation: "login" | "logout" | "start" | "status" | "action";
+      domain?: string;
+      workspaceId?: string;
+      action?: string;
+      input: Record<string, unknown>;
+      options: OnboardingClientOptions;
+      authorizationServerUrl?: string;
+      credentialPath?: string;
+      headless?: boolean;
+      format: SignupFormat;
+      outputPath?: string;
     };
 
 class CliUsageError extends Error {
@@ -116,6 +148,53 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
       });
       await writeOutput(formatRevenueAuditReport(report, command.format, { compact: command.compact }), command.outputPath);
       return exitForAuditReport(report);
+    }
+
+    if (command.kind === "onboarding") {
+      if (command.operation === "login") {
+        const tokens = command.headless
+          ? await loginWithDeviceAuthorization(command.authorizationServerUrl)
+          : await loginWithConnectorBrowserAuthorization({}, { authorizationServerUrl: command.authorizationServerUrl });
+        const savedAt = await saveConnectorCredentials(tokens, command.credentialPath);
+        await writeOutput(
+          command.format === "json"
+            ? JSON.stringify({ status: "connected", credentialPath: savedAt, scopes: tokens.scopes, expiresAt: tokens.expiresAt }, null, 2)
+            : `Sulvo onboarding connected. Credentials saved to ${savedAt}.`,
+          command.outputPath,
+        );
+        return PUBLIC_CLI_EXIT.success;
+      }
+      if (command.operation === "logout") {
+        const removed = await deleteConnectorCredentials(command.credentialPath);
+        await writeOutput(
+          command.format === "json" ? JSON.stringify({ status: "disconnected", removed }, null, 2) : "Sulvo onboarding disconnected.",
+          command.outputPath,
+        );
+        return PUBLIC_CLI_EXIT.success;
+      }
+      const requestOptions = await withStoredConnectorToken(
+        command.options,
+        command.credentialPath,
+        command.authorizationServerUrl,
+      );
+      let result: ActivationWorkspaceStatus;
+      if (command.operation === "start") {
+        result = await createActivationWorkspace(
+          { domain: command.domain!, auditArtifactId: stringValue(command.input.auditArtifactId) },
+          requestOptions,
+        );
+      } else if (command.operation === "status") {
+        result = await getActivationWorkspace(command.workspaceId!, requestOptions);
+      } else {
+        result = await invokeActivationWorkspaceAction(
+          command.workspaceId!,
+          command.action!,
+          command.input,
+          requestOptions,
+        );
+      }
+      await writeOutput(command.format === "json" ? JSON.stringify(result, null, 2) : formatWorkspace(result), command.outputPath);
+      return PUBLIC_CLI_EXIT.success;
     }
 
     const result = await runSignupCommand(command);
@@ -147,6 +226,8 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       return parseApplyCommand(rest);
     case "signup":
       return parseSignupCommand(rest);
+    case "onboarding":
+      return parseOnboardingCommand(rest);
     case "checklist":
     case "benchmarks":
     case "ad-unit":
@@ -157,6 +238,193 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       if (command?.startsWith("-")) throw new CliUsageError(`Unknown option: ${command}`);
       return parseAuditCommand(argv);
   }
+}
+
+const ONBOARDING_ACTIONS: Record<string, string> = {
+  "attach-audit": "attach_audit",
+  "connect-provider": "request_provider_connection",
+  "import-units": "import_provider_units",
+  "save-plan": "save_placement_plan",
+  "review-recommendations": "review_recommendations",
+  "map-backup": "map_placement_backup",
+  installation: "get_installation",
+  "verify-installation": "verify_installation",
+  lock: "lock_revision",
+  preflight: "run_preflight",
+  "verify-ownership": "verify_ownership",
+  submit: "submit_for_approval",
+  rollback: "rollback",
+  smoke: "get_smoke_status",
+};
+
+function parseOnboardingCommand(args: string[]): PublicCliCommand {
+  if (args.length === 0 || hasHelpFlag(args)) return { kind: "help" };
+  const operationName = args[0]!;
+  const positionals: string[] = [];
+  const input: Record<string, unknown> = {};
+  const options: OnboardingClientOptions = {};
+  let format: SignupFormat = "markdown";
+  let outputPath: string | undefined;
+  let authorizationServerUrl: string | undefined;
+  let credentialPath: string | undefined;
+  let headless = false;
+
+  for (let index = 1; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--audit-artifact-id":
+        input.auditArtifactId = readValue(args, ++index, arg);
+        break;
+      case "--provider": {
+        const provider = readValue(args, ++index, arg);
+        if (provider !== "gam" && provider !== "adsense") throw new CliUsageError("--provider must be gam or adsense.");
+        input.provider = provider;
+        break;
+      }
+      case "--expected-version":
+        input.expectedVersion = parseInteger(readValue(args, ++index, arg), arg, 1, Number.MAX_SAFE_INTEGER);
+        break;
+      case "--revision-id":
+        input.revisionId = readValue(args, ++index, arg);
+        break;
+      case "--stable-placement-id":
+        input.stablePlacementId = readValue(args, ++index, arg);
+        break;
+      case "--provider-id":
+        input.providerId = readValue(args, ++index, arg);
+        break;
+      case "--reason":
+        input.reason = readValue(args, ++index, arg);
+        break;
+      case "--data-json": {
+        const value = readValue(args, ++index, arg);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          throw new CliUsageError("--data-json must contain a valid JSON object.");
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new CliUsageError("--data-json must contain a JSON object.");
+        }
+        Object.assign(input, parsed);
+        break;
+      }
+      case "--idempotency-key":
+        options.idempotencyKey = readValue(args, ++index, arg);
+        break;
+      case "--onboarding-api-url":
+        options.apiUrl = readValue(args, ++index, arg);
+        break;
+      case "--onboarding-timeout-ms":
+        options.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
+        break;
+      case "--auth-url":
+        authorizationServerUrl = readValue(args, ++index, arg);
+        break;
+      case "--credentials":
+        credentialPath = readValue(args, ++index, arg);
+        break;
+      case "--credential-profile":
+        credentialPath = readValue(args, ++index, arg);
+        break;
+      case "--headless":
+        headless = true;
+        break;
+      case "--token-env": {
+        const name = readValue(args, ++index, arg);
+        const token = process.env[name]?.trim();
+        if (!token) throw new CliUsageError(`Environment variable ${name} is not set.`);
+        options.accessToken = token;
+        break;
+      }
+      case "--json":
+        format = "json";
+        break;
+      case "--markdown":
+        format = "markdown";
+        break;
+      case "--out":
+        outputPath = readValue(args, ++index, arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown onboarding option: ${arg}`);
+    }
+  }
+
+  if (operationName === "login" || operationName === "logout") {
+    if (positionals.length !== 0) throw new CliUsageError(`onboarding ${operationName} does not accept a positional value.`);
+    return {
+      kind: "onboarding",
+      operation: operationName,
+      input,
+      options,
+      authorizationServerUrl,
+      credentialPath,
+      headless,
+      format,
+      outputPath,
+    };
+  }
+
+  if (operationName === "start") {
+    if (positionals.length !== 1) throw new CliUsageError("onboarding start requires one publisher domain.");
+    return { kind: "onboarding", operation: "start", domain: positionals[0], input, options, authorizationServerUrl, credentialPath, format, outputPath };
+  }
+  if (operationName === "status") {
+    if (positionals.length !== 1) throw new CliUsageError("onboarding status requires one workspace id.");
+    return { kind: "onboarding", operation: "status", workspaceId: positionals[0], input, options, authorizationServerUrl, credentialPath, format, outputPath };
+  }
+  const action = ONBOARDING_ACTIONS[operationName];
+  if (!action) throw new CliUsageError(`Unknown onboarding step: ${operationName}`);
+  if (positionals.length !== 1) throw new CliUsageError(`onboarding ${operationName} requires one workspace id.`);
+  if (operationName === "attach-audit" && typeof input.auditArtifactId !== "string") {
+    throw new CliUsageError("onboarding attach-audit requires --audit-artifact-id.");
+  }
+  if (operationName === "connect-provider" && typeof input.provider !== "string") {
+    throw new CliUsageError("onboarding connect-provider requires --provider gam|adsense.");
+  }
+  if (["attach-audit", "import-units", "review-recommendations", "save-plan", "map-backup", "lock", "submit"].includes(operationName)) {
+    if (!Number.isInteger(input.expectedVersion)) {
+      throw new CliUsageError(`onboarding ${operationName} requires --expected-version.`);
+    }
+  }
+  if (operationName === "import-units" && typeof input.provider !== "string") {
+    throw new CliUsageError("onboarding import-units requires --provider gam|adsense.");
+  }
+  if (operationName === "save-plan" && (typeof input.payload !== "object" || input.payload === null)) {
+    throw new CliUsageError("onboarding save-plan requires payload in --data-json.");
+  }
+  if (
+    operationName === "map-backup" &&
+    (typeof input.stablePlacementId !== "string" ||
+      typeof input.provider !== "string" ||
+      typeof input.providerId !== "string")
+  ) {
+    throw new CliUsageError(
+      "onboarding map-backup requires --stable-placement-id, --provider, and --provider-id.",
+    );
+  }
+  if (["lock", "submit"].includes(operationName) && typeof input.revisionId !== "string") {
+    throw new CliUsageError(`onboarding ${operationName} requires --revision-id.`);
+  }
+  return {
+    kind: "onboarding",
+    operation: "action",
+    workspaceId: positionals[0],
+    action,
+    input,
+    options,
+    authorizationServerUrl,
+    credentialPath,
+    headless,
+    format,
+    outputPath,
+  };
 }
 
 function parseAuditCommand(args: string[]): PublicCliCommand {
@@ -575,7 +843,9 @@ function parseSignupSharedOption(args: string[], index: number, state: SignupPar
   }
 }
 
-async function runSignupCommand(command: Exclude<PublicCliCommand, { kind: "help" | "audit" }>): Promise<SulvoSignupResult> {
+async function runSignupCommand(
+  command: Exclude<PublicCliCommand, { kind: "help" } | { kind: "audit" } | { kind: "onboarding" }>,
+): Promise<SulvoSignupResult> {
   switch (command.kind) {
     case "apply":
       return applyForSulvoAccount(command.input, command.options);
@@ -646,6 +916,30 @@ function parseInteger(value: string, flag: string, min: number, max: number): nu
   return parsed;
 }
 
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+async function withStoredConnectorToken(
+  options: OnboardingClientOptions,
+  credentialPath?: string,
+  authorizationServerUrl?: string,
+): Promise<OnboardingClientOptions> {
+  if (options.accessToken || process.env.SULVO_CONNECTOR_TOKEN?.trim()) return options;
+  return {
+    ...options,
+    accessTokenProvider: createStoredConnectorAccessTokenProvider(credentialPath, { authorizationServerUrl }),
+  };
+}
+
+async function loginWithDeviceAuthorization(authorizationServerUrl?: string) {
+  const grant = await beginConnectorDeviceAuthorization({}, { authorizationServerUrl });
+  await writeToStderr(
+    `Open ${grant.verificationUriComplete ?? grant.verificationUri} and confirm code ${grant.userCode}. Waiting for approval...\n`,
+  );
+  return pollConnectorDeviceAuthorization(grant);
+}
+
 function readValue(args: string[], index: number, flag: string): string {
   const value = args[index];
   if (!value || value.startsWith("-")) throw new CliUsageError(`${flag} requires a value.`);
@@ -698,6 +992,11 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit signup verify-ads-txt --user-id value",
     "  publisher-revenue-audit signup status --user-id value",
     "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
+    "  publisher-revenue-audit onboarding login | logout",
+    "  publisher-revenue-audit onboarding start <domain> [--audit-artifact-id value]",
+    "  publisher-revenue-audit onboarding status <workspace-id>",
+    "  publisher-revenue-audit onboarding connect-provider <workspace-id> --provider gam|adsense",
+    "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",
@@ -713,6 +1012,22 @@ export function publicUsageText(): string {
     "  --signup-api-url URL",
     "  --signup-timeout-ms MS",
     "  --out path",
+    "",
+    "Onboarding options:",
+    "  --token-env ENV (defaults to SULVO_CONNECTOR_TOKEN)",
+    "  --expected-version N",
+    "  --revision-id value",
+    "  --stable-placement-id value",
+    "  --provider gam|adsense",
+    "  --provider-id value",
+    "  --reason value",
+    "  --data-json '{...}'",
+    "  --idempotency-key value",
+    "  --onboarding-api-url URL",
+    "  --onboarding-timeout-ms MS",
+    "  --auth-url URL | --credential-profile NAME",
+    "  --headless (use device authorization instead of the default loopback browser login)",
+    "  --json | --markdown | --out path",
   ].join("\n");
 }
 

@@ -1,10 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import type { Response } from "express";
-import type {
-  AuthorizationParams,
-  OAuthServerProvider,
-} from "@modelcontextprotocol/sdk/server/auth/provider.js";
+import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type {
@@ -19,6 +16,8 @@ import {
   InvalidTokenError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
+import { fetchJsonWithLimits, isRecord } from "../client/httpShared.js";
+
 import {
   ACCESS_TOKEN_PREFIX,
   decryptSecret,
@@ -26,53 +25,61 @@ import {
   nowSeconds,
   type AuthorizationCodeRecord,
   type OAuthStore,
+  type StoredCredential,
 } from "./oauthStore.js";
 
-/** Validates that a Sulvo API key authenticates (resolves to a real account). */
+/** Retained for callers that still validate raw approved API keys. */
 export type SulvoApiKeyValidator = (apiKey: string) => Promise<boolean>;
 
 export interface SulvoOAuthProviderOptions {
   store: OAuthStore;
-  validateSulvoApiKey: SulvoApiKeyValidator;
-  /** Path of the interactive login POST handler that completes authorize(). */
-  loginPath?: string;
+  connectorAuthorizationServerUrl: URL;
+  connectorClientId: string;
+  connectorRedirectUrl: URL;
+  connectorAudience?: string;
+  fetchImpl?: typeof fetch;
   accessTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
   authorizationCodeTtlSeconds?: number;
   pendingLoginTtlSeconds?: number;
 }
 
-const DEFAULT_ACCESS_TTL = 3600; // 1h
-const DEFAULT_REFRESH_TTL = 30 * 24 * 3600; // 30d
-const DEFAULT_CODE_TTL = 300; // 5m
-const DEFAULT_PENDING_TTL = 600; // 10m
-const MAX_LOGIN_ATTEMPTS = 5; // wrong-key attempts before a ticket is burned
-
-function token(): string {
-  return randomBytes(32).toString("base64url");
+interface ConnectorTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+  scopes: string[];
+  subject: string;
+  accountId: string;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+const DEFAULT_ACCESS_TTL = 15 * 60;
+const DEFAULT_REFRESH_TTL = 30 * 24 * 3600;
+const DEFAULT_CODE_TTL = 300;
+const DEFAULT_PENDING_TTL = 600;
+const DEFAULT_AUDIENCE = "onboarding-api";
+const CONNECTOR_SCOPES = new Set(["onboarding:read", "onboarding:write"]);
+
+function token(bytes = 32): string {
+  return randomBytes(bytes).toString("base64url");
+}
+
+function pkceChallenge(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
 }
 
 /**
- * Self-contained OAuth 2.1 authorization server for the hosted MCP. The user proves
- * Sulvo identity once via a one-time API-key exchange on authorize(); the issued
- * access/refresh tokens carry the (encrypted) key, which verifyAccessToken() returns
- * to the tool handlers via AuthInfo.extra.sulvoApiKey. The SDK's router handles PKCE,
- * DCR, and the metadata/token endpoints; this class supplies the authorization logic.
+ * OAuth server facade for MCP clients, federated to Surge browser consent. The bearer
+ * issued to an MCP client is local; the underlying Surge grant is encrypted in the
+ * OAuth store and exposed to onboarding tools only as AuthInfo.extra.connectorToken.
  */
 export class SulvoOAuthProvider implements OAuthServerProvider {
   private readonly store: OAuthStore;
-  private readonly validateSulvoApiKey: SulvoApiKeyValidator;
-  /** Public so the HTTP app mounts the login route at the same path the form posts to. */
-  readonly loginPath: string;
+  private readonly authorizationServerUrl: URL;
+  private readonly connectorClientId: string;
+  private readonly connectorRedirectUrl: URL;
+  private readonly connectorAudience: string;
+  private readonly fetchImpl: typeof fetch;
   private readonly accessTtl: number;
   private readonly refreshTtl: number;
   private readonly codeTtl: number;
@@ -80,107 +87,89 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
 
   constructor(options: SulvoOAuthProviderOptions) {
     this.store = options.store;
-    this.validateSulvoApiKey = options.validateSulvoApiKey;
-    this.loginPath = options.loginPath ?? "/sulvo-login";
+    this.authorizationServerUrl = secureBaseUrl(options.connectorAuthorizationServerUrl, "connector authorization server");
+    this.connectorClientId = nonEmpty(options.connectorClientId, "connector client id");
+    this.connectorRedirectUrl = secureUrl(options.connectorRedirectUrl, "connector redirect URL");
+    this.connectorAudience = options.connectorAudience ?? DEFAULT_AUDIENCE;
+    this.fetchImpl = options.fetchImpl ?? fetch;
     this.accessTtl = options.accessTokenTtlSeconds ?? DEFAULT_ACCESS_TTL;
     this.refreshTtl = options.refreshTokenTtlSeconds ?? DEFAULT_REFRESH_TTL;
     this.codeTtl = options.authorizationCodeTtlSeconds ?? DEFAULT_CODE_TTL;
     this.pendingTtl = options.pendingLoginTtlSeconds ?? DEFAULT_PENDING_TTL;
   }
 
+  get callbackPath(): string {
+    return this.connectorRedirectUrl.pathname;
+  }
+
   get clientsStore(): OAuthRegisteredClientsStore {
     return {
       getClient: (clientId) => this.store.getClient(clientId),
-      // The SDK's register handler has already assigned client_id/secret before this
-      // is called (the Omit in the type is misleading), so we just persist it.
       registerClient: (client) => this.store.registerClient(client as OAuthClientInformationFull),
     };
   }
 
-  /**
-   * GET /authorize → render the one-time Sulvo-key login form. The OAuth params are
-   * stashed server-side behind a random ticket so nothing is trusted back from the form.
-   */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
-    // Make the PKCE binding self-enforcing rather than trusting the SDK schema alone:
-    // a present, well-formed S256 challenge (base64url SHA-256 = 43 chars) is required.
-    if (!params.codeChallenge || params.codeChallenge.length < 43) {
+    if (!params.codeChallenge || !/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)) {
       throw new InvalidRequestError("A valid S256 code_challenge is required.");
     }
-    const ticket = token();
-    await this.store.savePending(ticket, {
+    const scopes = normalizeScopes(params.scopes);
+    const state = token();
+    const connectorCodeVerifier = token();
+    await this.store.savePending(state, {
       clientId: client.client_id,
       redirectUri: params.redirectUri,
       codeChallenge: params.codeChallenge,
       state: params.state,
-      scopes: params.scopes ?? [],
+      scopes,
       resource: params.resource?.href,
+      connectorCodeVerifier,
       expiresAt: nowSeconds() + this.pendingTtl,
       failedAttempts: 0,
     });
-    res.setHeader("content-type", "text/html; charset=utf-8");
-    res.send(this.renderLogin(ticket));
+
+    const redirect = new URL("authorize", withTrailingSlash(this.authorizationServerUrl));
+    redirect.searchParams.set("response_type", "code");
+    redirect.searchParams.set("client_id", this.connectorClientId);
+    redirect.searchParams.set("redirect_uri", this.connectorRedirectUrl.href);
+    redirect.searchParams.set("code_challenge", pkceChallenge(connectorCodeVerifier));
+    redirect.searchParams.set("code_challenge_method", "S256");
+    redirect.searchParams.set("scope", scopes.join(" "));
+    redirect.searchParams.set("audience", this.connectorAudience);
+    redirect.searchParams.set("state", state);
+    res.redirect(302, redirect.href);
   }
 
-  /** Render (or re-render on error) the login form. */
-  renderLogin(ticket: string, error?: string): string {
-    const errorBlock = error ? `<p class="err">${escapeHtml(error)}</p>` : "";
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect Sulvo</title><style>
-body{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;color:#111}
-label{display:block;margin:1rem 0 .25rem;font-weight:600}
-input{width:100%;padding:.6rem;border:1px solid #ccc;border-radius:.4rem;font-size:1rem}
-button{margin-top:1rem;padding:.6rem 1rem;border:0;border-radius:.4rem;background:#111;color:#fff;font-size:1rem;cursor:pointer}
-.err{color:#b00;font-weight:600}.hint{color:#555;font-size:.9rem}a{color:#2563eb}
-</style></head><body>
-<h1>Connect your Sulvo account</h1>
-<p class="hint">Paste your Sulvo API key — get it from <a href="https://surge.sulvo.com/account?tab=api_key" target="_blank" rel="noopener noreferrer">Account → API key</a> in the Sulvo dashboard. It is used to authorize this connection and is stored encrypted; you only enter it once.</p>
-${errorBlock}
-<form method="post" action="${escapeHtml(this.loginPath)}">
-<input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
-<label for="k">Sulvo API key</label>
-<input id="k" name="sulvoApiKey" type="password" autocomplete="off" autofocus required>
-<button type="submit">Connect</button>
-</form></body></html>`;
-  }
+  /** Complete Surge's browser callback and redirect the original MCP client. */
+  async completeConnectorAuthorization(input: {
+    state?: string;
+    code?: string;
+    error?: string;
+    errorDescription?: string;
+  }): Promise<{ redirectTo: string }> {
+    const state = input.state?.trim();
+    if (!state) throw new AccessDeniedError("Connector authorization state is missing.");
+    const pending = await this.store.consumePending(state);
+    if (!pending) throw new AccessDeniedError("Connector authorization has expired. Start again.");
 
-  /**
-   * POST {loginPath} → validate the key and mint an authorization code. Returns the
-   * redirect URL (back to the OAuth client) on success; throws AccessDeniedError if the
-   * key does not authenticate (the route re-renders the form so the user can retry).
-   */
-  async completeInteractiveLogin(ticket: string, sulvoApiKey: string): Promise<{ redirectTo: string }> {
-    const pending = await this.store.peekPending(ticket);
-    if (!pending) throw new AccessDeniedError("This login link has expired. Start the connection again.");
-
-    const key = (sulvoApiKey ?? "").trim();
-    if (!key || !(await this.validateSulvoApiKey(key))) {
-      // Cap wrong-key attempts per ticket so one ticket can't back an unlimited
-      // key-guessing / upstream-amplification loop; burn the ticket once exceeded.
-      // The increment is atomic in the store so a shared backend can't lose updates
-      // (a read-modify-write here would let concurrent guesses race past the cap).
-      const failedAttempts = await this.store.incrementPendingFailedAttempts(ticket);
-      if (failedAttempts === undefined || failedAttempts >= MAX_LOGIN_ATTEMPTS) {
-        await this.store.deletePending(ticket);
-        throw new AccessDeniedError("Too many attempts. Start the connection again.");
-      }
-      throw new AccessDeniedError(
-        "That Sulvo API key was not accepted, or this Sulvo account is not approved for connector access. " +
-          "Check the key and confirm your Sulvo account is approved, then try again.",
-      );
+    if (input.error) {
+      return { redirectTo: oauthErrorRedirect(pending.redirectUri, pending.state, input.error, input.errorDescription) };
+    }
+    if (!input.code || !pending.connectorCodeVerifier) {
+      throw new AccessDeniedError("Connector authorization code is missing.");
     }
 
+    const connector = await this.exchangeConnectorCode(input.code, pending.connectorCodeVerifier, pending.scopes);
     const code = token();
     await this.store.saveCode(code, {
       clientId: pending.clientId,
       redirectUri: pending.redirectUri,
       codeChallenge: pending.codeChallenge,
-      scopes: pending.scopes,
+      scopes: connector.scopes,
       resource: pending.resource,
-      encryptedSulvoKey: encryptSecret(key),
       expiresAt: nowSeconds() + this.codeTtl,
+      credential: connectorCredential(connector),
     });
-    await this.store.deletePending(ticket);
 
     const redirect = new URL(pending.redirectUri);
     redirect.searchParams.set("code", code);
@@ -188,10 +177,7 @@ ${errorBlock}
     return { redirectTo: redirect.href };
   }
 
-  async challengeForAuthorizationCode(
-    client: OAuthClientInformationFull,
-    authorizationCode: string,
-  ): Promise<string> {
+  async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
     return (await this.requireCode(client, authorizationCode)).codeChallenge;
   }
 
@@ -202,22 +188,24 @@ ${errorBlock}
     redirectUri?: string,
     resource?: URL,
   ): Promise<OAuthTokens> {
-    // PKCE is verified by the SDK (via challengeForAuthorizationCode) before this runs.
-    // Pre-check client (so a wrong client can't burn a victim's code), then redeem via
-    // the atomic consume so single-use holds even on a future async/shared store.
     const record = await this.requireCode(client, authorizationCode);
-    // redirect_uri is bound at authorize time, so the token request must present a
-    // matching one (an omitted redirect_uri is rejected, not silently accepted).
-    if (redirectUri !== record.redirectUri) {
-      throw new InvalidGrantError("redirect_uri does not match the authorization request.");
-    }
+    if (redirectUri !== record.redirectUri) throw new InvalidGrantError("redirect_uri does not match the authorization request.");
     if (resource && record.resource && resource.href !== record.resource) {
       throw new InvalidGrantError("resource does not match the authorization request.");
     }
-    if (!(await this.store.consumeCode(authorizationCode))) {
+    const issued = await this.issueTokens(record.clientId, record.scopes, record.credential, record.resource);
+    let consumed: AuthorizationCodeRecord | undefined;
+    try {
+      consumed = await this.store.consumeCode(authorizationCode);
+    } catch (error) {
+      await this.deleteIssuedTokens(issued);
+      throw error;
+    }
+    if (!consumed) {
+      await this.deleteIssuedTokens(issued);
       throw new InvalidGrantError("Authorization code has already been used.");
     }
-    return this.issueTokens(record.clientId, record.scopes, record.encryptedSulvoKey, record.resource);
+    return issued;
   }
 
   async exchangeRefreshToken(
@@ -233,79 +221,279 @@ ${errorBlock}
     if (resource && record.resource && resource.href !== record.resource) {
       throw new InvalidGrantError("resource does not match the original grant.");
     }
-    // Rotate: a refresh token is single-use. The atomic consume is the single-use
-    // guarantee (holds on the shared/async store); narrowing scopes is allowed, widening is not.
-    if (!(await this.store.consumeRefreshToken(refreshToken))) {
-      throw new InvalidGrantError("Refresh token has already been used.");
+    if (scopes?.some((scope) => !record.scopes.includes(scope) || !CONNECTOR_SCOPES.has(scope))) {
+      throw new InvalidRequestError("Refresh scopes must be a subset of the original grant.");
     }
-    const granted = scopes && scopes.length ? scopes.filter((s) => record.scopes.includes(s)) : record.scopes;
-    return this.issueTokens(record.clientId, granted, record.encryptedSulvoKey, record.resource);
+    const granted = scopes?.length ? [...new Set(scopes)] : record.scopes;
+    const consumed = await this.store.consumeRefreshToken(refreshToken);
+    if (!consumed) throw new InvalidGrantError("Refresh token has already been used.");
+
+    let credential = consumed.credential;
+    try {
+      if (credential.encryptedConnectorRefreshToken) {
+        const refreshed = await this.refreshConnectorGrant(
+          decryptSecret(credential.encryptedConnectorRefreshToken),
+          granted,
+        );
+        if (
+          refreshed.subject !== credential.connectorSubject ||
+          refreshed.accountId !== credential.connectorAccountId
+        ) {
+          throw new InvalidGrantError("Sulvo connector identity changed during refresh.");
+        }
+        credential = connectorCredential(refreshed);
+      }
+      return await this.issueTokens(record.clientId, granted, credential, record.resource);
+    } catch (error) {
+      await this.store
+        .saveRefreshToken(refreshToken, { ...consumed, credential })
+        .catch(() => undefined);
+      throw error;
+    }
   }
 
   async verifyAccessToken(accessToken: string): Promise<AuthInfo> {
     const record = await this.store.getAccessToken(accessToken);
     if (!record) throw new InvalidTokenError("Access token is invalid or expired.");
+    const extra: Record<string, string> = {};
+    if (record.credential.encryptedSulvoKey) {
+      extra.sulvoApiKey = decryptSecret(record.credential.encryptedSulvoKey);
+    } else if (
+      record.credential.encryptedConnectorToken &&
+      record.credential.connectorSubject &&
+      record.credential.connectorAccountId
+    ) {
+      if ((record.credential.connectorExpiresAt ?? 0) <= nowSeconds()) {
+        throw new InvalidTokenError("Connector access token is expired.");
+      }
+      extra.connectorToken = decryptSecret(record.credential.encryptedConnectorToken);
+      extra.connectorSubject = record.credential.connectorSubject;
+      extra.connectorAccountId = record.credential.connectorAccountId;
+    } else {
+      throw new InvalidTokenError("Access token credential is invalid.");
+    }
     return {
       token: accessToken,
       clientId: record.clientId,
       scopes: record.scopes,
       expiresAt: record.expiresAt,
       resource: record.resource ? new URL(record.resource) : undefined,
-      // Delivered to tool handlers as extra.authInfo.extra.sulvoApiKey.
-      extra: { sulvoApiKey: decryptSecret(record.encryptedSulvoKey) },
+      extra,
     };
   }
 
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
-    // RFC 7009: only the client a token was issued to may revoke it (don't let one
-    // client revoke another's token). Unknown tokens are a silent no-op.
     const access = await this.store.getAccessToken(request.token);
     if (access) {
       if (access.clientId === client.client_id) await this.store.deleteAccessToken(request.token);
       return;
     }
     const refresh = await this.store.getRefreshToken(request.token);
-    if (refresh && refresh.clientId === client.client_id) await this.store.deleteRefreshToken(request.token);
+    if (refresh?.clientId === client.client_id) await this.store.deleteRefreshToken(request.token);
   }
 
   private async requireCode(client: OAuthClientInformationFull, code: string): Promise<AuthorizationCodeRecord> {
     const record = await this.store.peekCode(code);
-    if (!record || record.clientId !== client.client_id) {
-      throw new InvalidGrantError("Authorization code is invalid or expired.");
-    }
+    if (!record || record.clientId !== client.client_id) throw new InvalidGrantError("Authorization code is invalid or expired.");
     return record;
+  }
+
+  private async exchangeConnectorCode(code: string, verifier: string, requestedScopes: string[]): Promise<ConnectorTokens> {
+    return this.connectorTokenRequest(
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: this.connectorClientId,
+        redirect_uri: this.connectorRedirectUrl.href,
+        code_verifier: verifier,
+        audience: this.connectorAudience,
+      }),
+      requestedScopes,
+    );
+  }
+
+  private async refreshConnectorGrant(refreshToken: string, scopes: string[]): Promise<ConnectorTokens> {
+    return this.connectorTokenRequest(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: this.connectorClientId,
+        scope: scopes.join(" "),
+      }),
+      scopes,
+      refreshToken,
+    );
+  }
+
+  private async connectorTokenRequest(
+    body: URLSearchParams,
+    requestedScopes: string[],
+    previousRefreshToken?: string,
+  ): Promise<ConnectorTokens> {
+    const endpoint = new URL("token", withTrailingSlash(this.authorizationServerUrl));
+    const { response, body: value } = await fetchJsonWithLimits({
+      url: endpoint,
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      timeoutMs: 15_000,
+      maxResponseBytes: 64_000,
+      fetchImpl: this.fetchImpl,
+      emptyValue: undefined,
+      label: "Sulvo connector token response",
+      onTimeout: () => new AccessDeniedError("Sulvo connector token exchange timed out."),
+      onBodyLimit: () => new AccessDeniedError("Sulvo connector token response was too large."),
+      onRequestFailed: () => new AccessDeniedError("Sulvo connector token exchange failed."),
+    });
+    if (!response.ok || !isRecord(value)) throw new AccessDeniedError("Sulvo connector token exchange was rejected.");
+    const accessToken = requiredToken(value.access_token, "access token");
+    const refreshToken = typeof value.refresh_token === "string" ? requiredToken(value.refresh_token, "refresh token") : undefined;
+    if (previousRefreshToken && (!refreshToken || refreshToken === previousRefreshToken)) {
+      throw new InvalidGrantError("Sulvo connector did not rotate the refresh token.");
+    }
+    const scopes = normalizeScopes(typeof value.scope === "string" ? value.scope.split(/\s+/) : requestedScopes);
+    if (requestedScopes.some((scope) => !scopes.includes(scope))) {
+      throw new AccessDeniedError("Sulvo connector did not grant the requested scope.");
+    }
+    if (scopes.some((scope) => !requestedScopes.includes(scope))) {
+      throw new AccessDeniedError("Sulvo connector granted an unexpected scope.");
+    }
+    const expiresIn = Number(value.expires_in);
+    if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 86_400) {
+      throw new AccessDeniedError("Sulvo connector returned an invalid token lifetime.");
+    }
+    const identity = connectorIdentity(accessToken);
+    return {
+      accessToken,
+      refreshToken,
+      scopes,
+      subject: identity.subject,
+      accountId: identity.accountId,
+      expiresAt: Math.min(nowSeconds() + expiresIn, identity.expiresAt ?? Number.MAX_SAFE_INTEGER),
+    };
   }
 
   private async issueTokens(
     clientId: string,
     scopes: string[],
-    encryptedSulvoKey: string,
+    credential: StoredCredential,
     resource: string | undefined,
   ): Promise<OAuthTokens> {
-    // Prefix the access token so the dual-mode bearer verifier routes it to the store
-    // (and a miss/expiry yields a clean 401) rather than mistaking it for a raw Sulvo key.
+    const connectorTtl = credential.connectorExpiresAt ? credential.connectorExpiresAt - nowSeconds() : this.accessTtl;
+    const accessTtl = Math.min(this.accessTtl, connectorTtl);
+    if (accessTtl <= 0) throw new InvalidGrantError("Connector access token is expired.");
     const accessToken = ACCESS_TOKEN_PREFIX + token();
     const refreshToken = token();
     await this.store.saveAccessToken(accessToken, {
       clientId,
       scopes,
       resource,
-      encryptedSulvoKey,
-      expiresAt: nowSeconds() + this.accessTtl,
+      credential,
+      expiresAt: nowSeconds() + accessTtl,
     });
-    await this.store.saveRefreshToken(refreshToken, {
-      clientId,
-      scopes,
-      resource,
-      encryptedSulvoKey,
-      expiresAt: nowSeconds() + this.refreshTtl,
-    });
+    try {
+      await this.store.saveRefreshToken(refreshToken, {
+        clientId,
+        scopes,
+        resource,
+        credential,
+        expiresAt: nowSeconds() + this.refreshTtl,
+      });
+    } catch (error) {
+      await this.store.deleteAccessToken(accessToken).catch(() => undefined);
+      throw error;
+    }
     return {
       access_token: accessToken,
       token_type: "Bearer",
-      expires_in: this.accessTtl,
+      expires_in: accessTtl,
       refresh_token: refreshToken,
-      scope: scopes.join(" ") || undefined,
+      scope: scopes.join(" "),
     };
   }
+
+  private async deleteIssuedTokens(tokens: OAuthTokens): Promise<void> {
+    await Promise.allSettled([
+      this.store.deleteAccessToken(tokens.access_token),
+      tokens.refresh_token ? this.store.deleteRefreshToken(tokens.refresh_token) : Promise.resolve(),
+    ]);
+  }
+}
+
+function connectorCredential(tokens: ConnectorTokens): StoredCredential {
+  return {
+    encryptedConnectorToken: encryptSecret(tokens.accessToken),
+    encryptedConnectorRefreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : undefined,
+    connectorSubject: tokens.subject,
+    connectorAccountId: tokens.accountId,
+    connectorExpiresAt: tokens.expiresAt,
+  };
+}
+
+function connectorIdentity(accessToken: string): { subject: string; accountId: string; expiresAt?: number } {
+  const payloadPart = accessToken.split(".")[1];
+  if (!payloadPart) throw new AccessDeniedError("Sulvo connector access token has no identity claims.");
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8")) as Record<string, unknown>;
+  } catch {
+    throw new AccessDeniedError("Sulvo connector access token has invalid identity claims.");
+  }
+  if (typeof payload.sub !== "string" || !payload.sub || typeof payload.accountId !== "string" || !payload.accountId) {
+    throw new AccessDeniedError("Sulvo connector access token is missing identity claims.");
+  }
+  return {
+    subject: payload.sub,
+    accountId: payload.accountId,
+    expiresAt: typeof payload.exp === "number" ? payload.exp : undefined,
+  };
+}
+
+function normalizeScopes(scopes: string[] | undefined): string[] {
+  const normalized = [...new Set((scopes?.length ? scopes : ["onboarding:read"]).map((scope) => scope.trim()).filter(Boolean))];
+  if (normalized.some((scope) => !CONNECTOR_SCOPES.has(scope))) throw new InvalidRequestError("Unsupported connector scope.");
+  return normalized;
+}
+
+function requiredToken(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value || value.length > 16_384 || /[\r\n]/.test(value)) {
+    throw new AccessDeniedError(`Sulvo connector returned an invalid ${label}.`);
+  }
+  return value;
+}
+
+function nonEmpty(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\r\n]/.test(trimmed)) throw new Error(`Invalid ${label}.`);
+  return trimmed;
+}
+
+function secureBaseUrl(input: URL, label: string): URL {
+  const url = secureUrl(input, label);
+  url.search = "";
+  url.hash = "";
+  url.pathname = url.pathname.replace(/\/$/, "");
+  return url;
+}
+
+function secureUrl(input: URL, label: string): URL {
+  const url = new URL(input.href);
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) throw new Error(`${label} must use HTTPS outside localhost.`);
+  if (url.username || url.password) throw new Error(`${label} must not contain credentials.`);
+  return url;
+}
+
+function withTrailingSlash(url: URL): URL {
+  const copy = new URL(url.href);
+  if (!copy.pathname.endsWith("/")) copy.pathname += "/";
+  return copy;
+}
+
+function oauthErrorRedirect(redirectUri: string, state: string | undefined, error: string, description?: string): string {
+  const redirect = new URL(redirectUri);
+  redirect.searchParams.set("error", /^[a-z_]+$/.test(error) ? error : "access_denied");
+  if (description) redirect.searchParams.set("error_description", description.slice(0, 512));
+  if (state !== undefined) redirect.searchParams.set("state", state);
+  return redirect.href;
 }

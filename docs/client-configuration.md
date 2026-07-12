@@ -25,6 +25,10 @@ After npm publication, prefer the `npx` form:
 
 The public npm package is a stdio MCP adapter. It runs locally inside the desktop app, but the audit itself is sent to the hosted Sulvo backend when `SULVO_AUDIT_API_URL` is configured. Current audit tools and Sulvo account application submission do not require API keys, OAuth, or a Sulvo login. Private development builds can omit the URL and run the local engine from this repository.
 
+Account-specific onboarding tools use scoped Sulvo connector authorization. Run `publisher-revenue-audit onboarding login` once; it opens the browser authorization-code + PKCE flow and receives the callback only on a local loopback port. Use `--headless` for the explicit device-code fallback. Local stdio MCP clients reuse and refresh the same credential record from the OS credential store. Set `SULVO_CONNECTOR_CREDENTIAL_PROFILE` or pass `--credential-profile` to select a keychain profile; no option writes credentials to a file. If secure storage is unavailable, use an explicit process-only `SULVO_CONNECTOR_TOKEN` instead. Hosted MCP clients complete browser OAuth when they first call a protected onboarding tool. Public tools remain available before and after that step-up.
+
+The onboarding flow is MCP-client neutral. Codex, Claude, Antigravity, Cursor, VS Code, and other compliant stdio or Streamable HTTP clients use the same tools and backend-owned workspace state.
+
 MCP signup tools use trusted local environment configuration for signup API overrides. Set `SULVO_SIGNUP_API_URL` and `SULVO_SIGNUP_TIMEOUT_MS` in the MCP client environment only for staging/testing. Document-upload tools also require `SULVO_SIGNUP_UPLOAD_ROOT`; paths passed to `submit_sulvo_signup_documents` must be relative image/PDF paths inside that folder.
 
 ## OpenAI Secure MCP Tunnel

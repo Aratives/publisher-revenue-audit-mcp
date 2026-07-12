@@ -15,6 +15,9 @@ import {
   verifySulvoSignupAdsTxt,
 } from "../signup/accountApplication.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { OnboardingConfigurationError } from "../client/onboardingClient.js";
+import { registerOnboardingTools } from "./onboardingTools.js";
+import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
 import type { RevenueAuditInput } from "../publicTypes.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 
@@ -88,6 +91,7 @@ export interface PublisherRevenuePublicMcpDependencies {
   getSignupAdsTxt?: typeof getSulvoSignupAdsTxt;
   verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
   getSignupStatus?: typeof getSulvoSignupStatus;
+  connectorAccessToken?: () => string | undefined | Promise<string | undefined>;
 }
 
 export function createPublicServer(dependencies: PublisherRevenuePublicMcpDependencies = {}): McpServer {
@@ -103,6 +107,28 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
   const server = new McpServer({
     name: "publisher-revenue-screen",
     version: PACKAGE_VERSION,
+  });
+
+  registerOnboardingTools(server, {
+    requestOptionsForRequest: async () => {
+      const environmentToken = process.env.SULVO_CONNECTOR_TOKEN?.trim();
+      if (environmentToken) return { accessToken: environmentToken };
+      if (dependencies.connectorAccessToken) {
+        const token = await dependencies.connectorAccessToken();
+        if (token) return { accessToken: token };
+      }
+      return { accessTokenProvider: createStoredConnectorAccessTokenProvider() };
+    },
+    accessTokenForRequest: async () => {
+      const token = process.env.SULVO_CONNECTOR_TOKEN?.trim()
+        || await (dependencies.connectorAccessToken ?? (() => loadConnectorAccessToken()))();
+      if (!token) {
+        throw new OnboardingConfigurationError(
+          "This onboarding tool requires connector authorization. Run the CLI login flow or set SULVO_CONNECTOR_TOKEN, then retry. Public audit and signup tools remain available without authentication.",
+        );
+      }
+      return token;
+    },
   });
 
   server.tool(

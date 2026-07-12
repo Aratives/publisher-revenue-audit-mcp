@@ -80,6 +80,8 @@ Deploy the repository to Railway with `railway.json`. Set these production varia
 - `SULVO_AUDIT_MAX_BODY_BYTES` - optional HTTP request body limit.
 - `SULVO_AUDIT_TIMEOUT_MS` - optional hosted HTTP audit timeout. Defaults to 120 seconds.
 - `SULVO_AUDIT_MAX_CONCURRENT` - optional hosted HTTP audit concurrency cap. Defaults to 4 and returns `503` with `Retry-After` when saturated.
+- `SULVO_AUDIT_ARTIFACT_SIGNING_KEY` - required to issue signed, expiring audit handoff artifacts.
+- `SULVO_AUDIT_INTERNAL_KEY` - required on the authenticated internal artifact resolver; configure the matching key in Surge.
 - `SULVO_SIGNUP_API_URL` - optional signup API base URL override for staging account-application tests. Production defaults to `https://signupapi.relabe.com/v0`.
 
 For desktop MCP clients that should upload signup evidence files, set `SULVO_SIGNUP_UPLOAD_ROOT` in the local MCP client environment. Do not set it on the hosted audit backend unless that backend also intentionally hosts local evidence files.

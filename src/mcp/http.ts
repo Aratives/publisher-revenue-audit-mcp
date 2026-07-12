@@ -4,7 +4,7 @@ import express, { type Express, type Request, type Response, type RequestHandler
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { AccessDeniedError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
@@ -18,16 +18,40 @@ import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oaut
 import { createRedisOAuthStore } from "./redisStore.js";
 import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvider.js";
 
-/** A stable per-user subject (client + Sulvo key) used to bind a session to its owner. */
+export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as const;
+
+const PROTECTED_TOOL_SCOPES = new Map<string, string>([
+  ["start_sulvo_revenue_onboarding", "onboarding:write"],
+  ["get_sulvo_revenue_onboarding_status", "onboarding:read"],
+  ["attach_sulvo_revenue_audit", "onboarding:write"],
+  ["connect_sulvo_backup_provider", "onboarding:write"],
+  ["import_sulvo_backup_units", "onboarding:write"],
+  ["review_sulvo_placement_recommendations", "onboarding:write"],
+  ["save_sulvo_placement_plan", "onboarding:write"],
+  ["map_sulvo_placement_backup", "onboarding:write"],
+  ["get_sulvo_installation_instructions", "onboarding:read"],
+  ["verify_sulvo_placement_installation", "onboarding:write"],
+  ["lock_sulvo_placement_revision", "onboarding:write"],
+  ["run_sulvo_activation_preflight", "onboarding:write"],
+  ["verify_sulvo_site_ownership", "onboarding:write"],
+  ["submit_sulvo_activation_workspace", "onboarding:write"],
+  ["rollback_sulvo_activation", "onboarding:write"],
+  ["get_sulvo_activation_smoke_status", "onboarding:read"],
+]);
+
+/** A stable client + Sulvo/connector identity used to bind a session to its owner. */
 export function ownerSubject(auth: AuthInfo | undefined): string {
   const clientId = auth?.clientId ?? "";
-  const key = typeof auth?.extra?.sulvoApiKey === "string" ? auth.extra.sulvoApiKey : "";
-  // Length-prefix clientId so no choice of clientId/key boundary collides two distinct
-  // principals onto one subject (e.g. ("a b","c") vs ("a","b c")).
-  return createHash("sha256").update(String(clientId.length)).update(".").update(clientId).update(key).digest("base64url");
+  const sulvoKey = typeof auth?.extra?.sulvoApiKey === "string" ? auth.extra.sulvoApiKey : "";
+  const connectorSubject = typeof auth?.extra?.connectorSubject === "string" ? auth.extra.connectorSubject : "";
+  const connectorAccountId = typeof auth?.extra?.connectorAccountId === "string" ? auth.extra.connectorAccountId : "";
+  const values = [clientId, sulvoKey ? "api-key" : connectorSubject ? "connector" : "anonymous", sulvoKey, connectorSubject, connectorAccountId];
+  const hash = createHash("sha256");
+  for (const value of values) hash.update(String(value.length)).update(":").update(value);
+  return hash.digest("base64url");
 }
 
-/** Minimal fixed-window per-IP limiter (no extra dependency) for the unauthenticated login route. */
+/** Minimal fixed-window per-IP limiter (no extra dependency) for browser callback routes. */
 export function perIpRateLimit(maxPerWindow: number, windowMs: number): RequestHandler {
   const hits = new Map<string, { count: number; resetAt: number }>();
   return (req, res, next) => {
@@ -110,7 +134,8 @@ export interface McpHttpAppConfig {
 
 interface Session {
   transport: StreamableHTTPServerTransport;
-  owner: string;
+  /** Undefined until an anonymous session successfully steps up. */
+  owner?: string;
   lastSeen: number;
 }
 
@@ -121,8 +146,6 @@ interface Session {
  */
 export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   const mcpPath = config.mcpPath ?? "/mcp";
-  // Single source of truth: the login route mounts at the same path the form posts to.
-  const loginPath = config.provider.loginPath;
   const maxSessions = config.maxSessions ?? 5000;
   const sessionIdleMs = config.sessionIdleMs ?? 30 * 60_000;
 
@@ -153,24 +176,23 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       provider: config.provider,
       issuerUrl: config.issuerUrl,
       resourceServerUrl,
-      scopesSupported: config.scopesSupported,
+      scopesSupported: config.scopesSupported ?? [...ONBOARDING_SCOPES],
       resourceName: config.resourceName ?? "Sulvo Publisher Revenue MCP",
     }),
   );
 
-  // Interactive login: completes authorize() by exchanging the user's Sulvo key for a code.
-  app.post(loginPath, perIpRateLimit(20, 60_000), express.urlencoded({ extended: false }), async (req, res, next) => {
-    const ticket = typeof req.body?.ticket === "string" ? req.body.ticket : "";
-    const sulvoApiKey = typeof req.body?.sulvoApiKey === "string" ? req.body.sulvoApiKey : "";
+  // Surge browser consent returns here. The provider atomically redeems federation state,
+  // exchanges Surge's code with PKCE, and redirects the original MCP OAuth client.
+  app.get(config.provider.callbackPath, perIpRateLimit(60, 60_000), async (req, res, next) => {
     try {
-      const { redirectTo } = await config.provider.completeInteractiveLogin(ticket, sulvoApiKey);
+      const { redirectTo } = await config.provider.completeConnectorAuthorization({
+        state: typeof req.query.state === "string" ? req.query.state : undefined,
+        code: typeof req.query.code === "string" ? req.query.code : undefined,
+        error: typeof req.query.error === "string" ? req.query.error : undefined,
+        errorDescription: typeof req.query.error_description === "string" ? req.query.error_description : undefined,
+      });
       res.redirect(redirectTo);
     } catch (error) {
-      if (error instanceof AccessDeniedError) {
-        res.status(401).setHeader("content-type", "text/html; charset=utf-8");
-        res.send(config.provider.renderLogin(ticket, error.message));
-        return;
-      }
       next(error);
     }
   });
@@ -179,9 +201,24 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     res.json({ status: "ok" });
   });
 
+  app.get("/client-metadata.json", (_req, res) => {
+    const clientId = new URL("/client-metadata.json", config.issuerUrl).href;
+    res.json({
+      client_id: clientId,
+      client_name: "Sulvo Publisher Revenue MCP",
+      redirect_uris: [new URL("/oauth/callback", config.issuerUrl).href],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
   if (config.audit !== false) {
     const auditHandler = createAuditHttpRequestHandler(config.audit);
     app.all("/v1/publisher-revenue-audits", (req, res) => {
+      void auditHandler(req, res);
+    });
+    app.get("/internal/audit-artifacts/:artifactId", (req, res) => {
       void auditHandler(req, res);
     });
   }
@@ -193,8 +230,17 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   // with the resource metadata, which lets a client start OAuth). The report/inventory tools
   // self-gate on the resolved key (createServer({ requireAuthInfoKey: true })), so an
   // anonymous caller is blocked from any account data even though it can connect.
-  const verifyBearer = requireBearerAuth({ verifier: dualModeVerifier(config.provider), resourceMetadataUrl });
+  const verifier = dualModeVerifier(config.provider);
+  const verifyBearer = requireBearerAuth({ verifier, resourceMetadataUrl });
   const auth: RequestHandler = (req, res, next) => (req.headers.authorization ? verifyBearer(req, res, next) : next());
+  const scopedAuth = new Map<string, RequestHandler>(
+    ONBOARDING_SCOPES.map((scope) => [scope, requireBearerAuth({ verifier, requiredScopes: [scope], resourceMetadataUrl })]),
+  );
+  const mcpAuth: RequestHandler = (req, res, next) => {
+    const requiredScope = requiredScopeForMcpRequest(req.body);
+    if (!requiredScope) return auth(req, res, next);
+    return scopedAuth.get(requiredScope)!(req, res, next);
+  };
 
   // One transport per MCP session; the per-request Sulvo identity flows via req.auth →
   // authInfo → the tool handlers' sulvoApiKeyForRequest(extra).
@@ -215,7 +261,14 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   const ownedSession = (req: Request, res: Response): StreamableHTTPServerTransport | undefined => {
     const sessionId = req.headers["mcp-session-id"];
     const session = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-    if (!session || session.owner !== ownerSubject(req.auth)) {
+    if (!session) {
+      res.status(404).send("Invalid or missing mcp-session-id.");
+      return undefined;
+    }
+    const requestOwner = req.auth ? ownerSubject(req.auth) : undefined;
+    if (session.owner === undefined && requestOwner !== undefined) {
+      session.owner = requestOwner;
+    } else if (session.owner !== requestOwner) {
       res.status(404).send("Invalid or missing mcp-session-id.");
       return undefined;
     }
@@ -223,7 +276,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     return session.transport;
   };
 
-  app.post(mcpPath, auth, express.json(), async (req, res) => {
+  app.post(mcpPath, express.json(), mcpAuth, async (req, res) => {
     const sessionId = req.headers["mcp-session-id"];
     if (typeof sessionId === "string" && sessions.has(sessionId)) {
       const transport = ownedSession(req, res);
@@ -244,7 +297,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       res.status(503).json({ jsonrpc: "2.0", error: { code: -32000, message: "Server busy; retry shortly." }, id: null });
       return;
     }
-    const owner = ownerSubject(req.auth);
+    const owner = req.auth ? ownerSubject(req.auth) : undefined;
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
@@ -324,7 +377,17 @@ export function startMcpHttpServer(): void {
       "warning: REDIS_URL is not set; using the in-memory OAuth store (tokens reset on restart, single instance only).\n",
     );
   }
-  const provider = new SulvoOAuthProvider({ store, validateSulvoApiKey });
+  const connectorAuthUrl = process.env.SULVO_CONNECTOR_AUTH_URL;
+  if (!connectorAuthUrl) throw new Error("SULVO_CONNECTOR_AUTH_URL must be set to the public Surge connector OAuth issuer URL.");
+  const connectorRedirectUrl = new URL(process.env.SULVO_CONNECTOR_REDIRECT_URL ?? "/oauth/callback", issuerUrl);
+  const provider = new SulvoOAuthProvider({
+    store,
+    connectorAuthorizationServerUrl: new URL(connectorAuthUrl),
+    connectorClientId:
+      process.env.SULVO_CONNECTOR_CLIENT_ID ?? new URL("/client-metadata.json", issuerUrl).href,
+    connectorRedirectUrl,
+    connectorAudience: process.env.SULVO_CONNECTOR_AUDIENCE ?? "onboarding-api",
+  });
   // Hosted = multi-tenant: report/inventory tools must use the per-request key only, never a
   // server-wide SULVO_API_KEY env (which an anonymous caller could otherwise ride).
   const app = createMcpHttpApp({ provider, issuerUrl, makeServer: () => createServer({ requireAuthInfoKey: true }) });
@@ -351,6 +414,13 @@ export function startMcpHttpServer(): void {
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+}
+
+export function requiredScopeForMcpRequest(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const request = body as { method?: unknown; params?: { name?: unknown } };
+  if (request.method !== "tools/call" || typeof request.params?.name !== "string") return undefined;
+  return PROTECTED_TOOL_SCOPES.get(request.params.name);
 }
 
 // Run directly: node dist/mcp/http.js
