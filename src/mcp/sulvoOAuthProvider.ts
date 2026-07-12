@@ -229,6 +229,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
     if (!consumed) throw new InvalidGrantError("Refresh token has already been used.");
 
     let credential = consumed.credential;
+    let identityChanged = false;
     try {
       if (credential.encryptedConnectorRefreshToken) {
         const refreshed = await this.refreshConnectorGrant(
@@ -239,15 +240,29 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
           refreshed.subject !== credential.connectorSubject ||
           refreshed.accountId !== credential.connectorAccountId
         ) {
+          // Identity drift on a rotated grant is a security anomaly: fall through to the catch and
+          // invalidate the grant cleanly rather than restoring a token bound to a shifted identity.
+          identityChanged = true;
           throw new InvalidGrantError("Sulvo connector identity changed during refresh.");
         }
+        // The upstream refresh already rotated (and thereby spent) the previous connector refresh
+        // token, so bind the local refresh token to the freshly rotated credential BEFORE any later
+        // step can fail. If issueTokens then throws, the catch restores a token referencing the
+        // still-usable (new) upstream refresh token, so a retry can succeed instead of bricking the
+        // grant on the already-spent old one.
         credential = connectorCredential(refreshed);
       }
       return await this.issueTokens(record.clientId, granted, credential, record.resource);
     } catch (error) {
-      await this.store
-        .saveRefreshToken(refreshToken, { ...consumed, credential })
-        .catch(() => undefined);
+      // On identity drift the previous upstream token is spent and the new identity is untrusted, so
+      // leave the local refresh token consumed (invalidate cleanly → clean re-auth). Otherwise restore
+      // it bound to `credential`, which now references a usable upstream refresh token, so the client
+      // can retry.
+      if (!identityChanged) {
+        await this.store
+          .saveRefreshToken(refreshToken, { ...consumed, credential })
+          .catch(() => undefined);
+      }
       throw error;
     }
   }

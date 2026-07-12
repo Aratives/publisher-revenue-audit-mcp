@@ -215,11 +215,38 @@ export function formatWorkspace(workspace: ActivationWorkspaceStatus): string {
   return lines.join("\n");
 }
 
+/**
+ * The backend actionResult is untrusted: a spoofed or compromised response could carry an
+ * `authorizationUrl` pointing at an arbitrary (or non-http) target that we then render as an
+ * actionable `Open: <url>` link. Only surface it as actionable when it is a plain https URL with no
+ * embedded credentials (which would let `https://accounts.google.com@evil.example/` masquerade as a
+ * trusted host); anything else is withheld rather than rendered clickable.
+ */
+function safeAuthorizationUrl(value: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return undefined;
+  return url.href;
+}
+
 function appendActionResult(lines: string[], value: unknown): void {
   if (typeof value !== "object" || value === null) return;
   const result = value as Record<string, unknown>;
   if (typeof result.authorizationUrl === "string") {
-    lines.push("", "## Authorization", `Open: ${result.authorizationUrl}`);
+    const safeUrl = safeAuthorizationUrl(result.authorizationUrl);
+    if (safeUrl) {
+      lines.push("", "## Authorization", `Open: ${safeUrl}`);
+    } else {
+      lines.push(
+        "",
+        "## Authorization",
+        "The backend returned an authorization link that is not a valid https URL, so it has been withheld. Retry, or contact Sulvo support if this persists.",
+      );
+    }
   }
   const headTag = result.headTag;
   const adsTxt = result.adsTxt;

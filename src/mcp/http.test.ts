@@ -296,6 +296,16 @@ test("protected onboarding tool scope mapping distinguishes reads from mutations
   assert.equal(call("lock_sulvo_placement_revision"), "onboarding:write");
   assert.equal(call("run_publisher_revenue_audit"), undefined);
   assert.equal(requiredScopeForMcpRequest({ method: "tools/list" }), undefined);
+
+  // A JSON-RPC batch (array) must be gated by the HIGHEST scope among its protected tool calls, so a
+  // write tool can't be smuggled past optional auth by wrapping it in a one-element array.
+  const batchCall = (...names: string[]) =>
+    requiredScopeForMcpRequest(names.map((name) => ({ method: "tools/call", params: { name } })));
+  assert.equal(batchCall("submit_sulvo_activation_workspace"), "onboarding:write");
+  assert.equal(batchCall("get_sulvo_revenue_onboarding_status"), "onboarding:read");
+  assert.equal(batchCall("get_sulvo_revenue_onboarding_status", "rollback_sulvo_activation"), "onboarding:write");
+  assert.equal(batchCall("run_publisher_revenue_audit"), undefined);
+  assert.equal(requiredScopeForMcpRequest([]), undefined);
 });
 
 test("makeSulvoApiKeyValidator is fail-closed: only a fully-approved key passes", async () => {

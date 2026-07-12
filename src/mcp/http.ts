@@ -416,11 +416,42 @@ export function startMcpHttpServer(): void {
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-export function requiredScopeForMcpRequest(body: unknown): string | undefined {
-  if (!body || typeof body !== "object") return undefined;
+/** Relative authority of the onboarding scopes; a higher rank subsumes a lower one. */
+const SCOPE_RANK = new Map<string, number>([
+  ["onboarding:read", 1],
+  ["onboarding:write", 2],
+]);
+
+/** Required scope for a SINGLE JSON-RPC request object (undefined for public / non-tool calls). */
+function scopeForSingleMcpRequest(body: unknown): string | undefined {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
   const request = body as { method?: unknown; params?: { name?: unknown } };
   if (request.method !== "tools/call" || typeof request.params?.name !== "string") return undefined;
   return PROTECTED_TOOL_SCOPES.get(request.params.name);
+}
+
+export function requiredScopeForMcpRequest(body: unknown): string | undefined {
+  // A JSON-RPC batch arrives as an array and the SDK dispatches each entry, so `typeof body` is
+  // still "object" but there is no top-level `.method`. Without handling the array explicitly the
+  // request would fall through to OPTIONAL auth with NO required scope, letting a caller smuggle a
+  // WRITE tool (e.g. submit/rollback/lock) past scope enforcement by wrapping it in a one-element
+  // array. Require the HIGHEST scope among all protected tools/call entries in the batch so it is
+  // authorized at least as strictly as the most privileged tool it contains.
+  if (Array.isArray(body)) {
+    let highestScope: string | undefined;
+    let highestRank = 0;
+    for (const entry of body) {
+      const scope = scopeForSingleMcpRequest(entry);
+      if (!scope) continue;
+      const rank = SCOPE_RANK.get(scope) ?? 0;
+      if (rank > highestRank) {
+        highestRank = rank;
+        highestScope = scope;
+      }
+    }
+    return highestScope;
+  }
+  return scopeForSingleMcpRequest(body);
 }
 
 // Run directly: node dist/mcp/http.js
