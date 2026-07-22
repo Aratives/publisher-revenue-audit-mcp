@@ -210,7 +210,7 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
               "",
               "## Boost setup",
               "Your goal is recovering ad-blocked impressions — that is Sulvo Boost (first-party serving from your own CDN).",
-              "Get the Boost installer bundle from your Sulvo account manager, then run `npm install && node install.mjs` in the folder matching your CDN (boost = Cloudflare, boost-aws, boost-fastly).",
+              "Run `npx sulvo-boost` (optionally --cdn cloudflare|aws|fastly) — it downloads the installer for your CDN and walks the deploy.",
               "The installer asks for your Sulvo account id (ai) shown in this workspace's dashboard.",
             ].join("\n")
           : "";
