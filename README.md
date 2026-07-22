@@ -78,6 +78,8 @@ The `--goal` flag records the publisher's #1 goal (`demand` for higher CPMs, `ad
 
 `onboarding login` uses browser authorization-code PKCE with a local loopback callback. Use `--headless` only when a browser callback is unavailable; it starts the device flow explicitly. The scoped refreshable grant is stored only in the operating system credential store, never in a plaintext file. If secure storage is unavailable, set `SULVO_CONNECTOR_TOKEN` for that process or install the optional `keytar` dependency. The CLI and local stdio MCP adapter reuse the grant, refresh it 30 seconds before expiry, and retry one unauthorized request with the same idempotency key. They do not collect or store the Sulvo password.
 
+Once the workspace reports live serving, the journey's very last step — demand activation (Relabe special connectors + Amazon) — happens in the Sulvo dashboard under Revenue Setup → Activate demand; the CLI and MCP direct you there.
+
 Every onboarding mutation returns its retry key. Reuse it with `--idempotency-key` after a timeout or disconnected client so the backend can return the original result instead of duplicating the operation.
 
 Audit options:

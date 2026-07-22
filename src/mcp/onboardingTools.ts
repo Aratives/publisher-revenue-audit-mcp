@@ -298,8 +298,20 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     lock_revision: { title: "Lock the mapped placement revision.", command: `publisher-revenue-audit onboarding lock <workspace-id> --expected-version ${expectedVersion} --revision-id ${draftRevisionId}`, tool: "lock_sulvo_placement_revision" },
     run_preflight: { title: "Run the complete activation preflight.", command: "publisher-revenue-audit onboarding preflight <workspace-id>", tool: "run_sulvo_activation_preflight" },
     submit_for_approval: { title: "Submit the proven setup for Google approval tracking.", command: `publisher-revenue-audit onboarding submit <workspace-id> --expected-version ${expectedVersion} --revision-id ${lockedRevisionId}`, tool: "submit_sulvo_activation_workspace" },
+    submit_site_for_approval: {
+      title: "Submit the bare site for Google approval (retag-after-approval journey; no tags needed yet).",
+      command: `publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version ${expectedVersion}`,
+    },
     await_google_approval: { title: "No setup action is required while Google approval is pending." },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
   };
+  // Serving live = the wizard is done; the very last step is demand activation, which is
+  // dashboard-only (OAuth modals + phone verification for the Relabe special connectors).
+  if (workspace.stage === "activated" || workspace.servingMode === "sulvo_live") {
+    return {
+      title:
+        "Final step — Activate demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step). This part is dashboard-only.",
+    };
+  }
   return directions[code] ?? { title: `Continue with backend action: ${code}.` };
 }
