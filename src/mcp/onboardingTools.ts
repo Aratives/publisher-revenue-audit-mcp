@@ -117,12 +117,24 @@ export function registerOnboardingTools(server: McpServer, dependencies: Onboard
     {
       domain: z.string().min(1).max(253),
       auditArtifactId: z.string().min(1).max(8192).optional(),
+      goal: z.enum(["demand", "adblock_recovery"]).optional()
+        .describe("The publisher's #1 goal: increase demand and CPMs, or recover ad-blocked impressions (Boost)."),
+      retagTiming: z.enum(["now", "after_approval"]).optional()
+        .describe("Demand goal only: retag now (requires passback/backup mapping) or after site approval (no passback)."),
       idempotencyKey,
       outputFormat,
     },
     async (input, extra) => {
+      if (input.retagTiming && input.goal !== "demand") {
+        throw new Error("retagTiming requires goal \"demand\".");
+      }
       const createInput: CreateActivationWorkspaceInput = { domain: input.domain };
       if (input.auditArtifactId) createInput.auditArtifactId = input.auditArtifactId;
+      createInput.journey = {
+        mode: "agent",
+        ...(input.goal ? { goal: input.goal } : {}),
+        ...(input.retagTiming ? { retagTiming: input.retagTiming } : {}),
+      };
       const result = await createWorkspace(createInput, await requestOptions(dependencies, extra, input.idempotencyKey));
       return toolResult(result, input.outputFormat);
     },
@@ -191,6 +203,9 @@ export function formatWorkspace(workspace: ActivationWorkspaceStatus): string {
     `- Domain: ${workspace.domain}`,
     `- Workspace: ${workspace.workspaceId}`,
     `- Stage: ${workspace.stage}`,
+    ...(workspace.journey && typeof workspace.journey === "object"
+      ? [`- Journey: ${Object.entries(workspace.journey as Record<string, unknown>).map(([key, value]) => `${key}=${value}`).join(", ")}`]
+      : []),
     `- Progress: ${workspace.progress.completed}/${workspace.progress.total}`,
   ];
   const direction = directionFor(workspace.nextAction.code, workspace);

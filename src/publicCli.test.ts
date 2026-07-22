@@ -23,6 +23,75 @@ test("public CLI parses onboarding start and preserves opaque audit artifact id"
   assert.equal(command.format, "json");
 });
 
+test("public CLI parses the journey goal and retag flags on onboarding start", () => {
+  const command = parsePublicCliArgs([
+    "onboarding",
+    "start",
+    "example.com",
+    "--goal",
+    "demand",
+    "--retag",
+    "after-approval",
+  ]);
+  assert.equal(command.kind, "onboarding");
+  if (command.kind !== "onboarding") return;
+  assert.equal(command.input.goal, "demand");
+  assert.equal(command.input.retagTiming, "after_approval");
+});
+
+test("public CLI rejects --retag without the demand goal", () => {
+  assert.throws(
+    () => parsePublicCliArgs(["onboarding", "start", "example.com", "--retag", "now"]),
+    /--retag requires --goal demand/,
+  );
+  assert.throws(
+    () =>
+      parsePublicCliArgs([
+        "onboarding",
+        "start",
+        "example.com",
+        "--goal",
+        "adblock-recovery",
+        "--retag",
+        "now",
+      ]),
+    /--retag requires --goal demand/,
+  );
+});
+
+test("public CLI maps submit-site and set-journey onboarding steps", () => {
+  const submitSite = parsePublicCliArgs([
+    "onboarding",
+    "submit-site",
+    "workspace-1",
+    "--expected-version",
+    "3",
+  ]);
+  assert.equal(submitSite.kind, "onboarding");
+  if (submitSite.kind === "onboarding") {
+    assert.equal(submitSite.action, "submit_site_for_approval");
+    assert.equal(submitSite.input.expectedVersion, 3);
+  }
+
+  const setJourney = parsePublicCliArgs([
+    "onboarding",
+    "set-journey",
+    "workspace-1",
+    "--expected-version",
+    "2",
+    "--goal",
+    "demand",
+    "--retag",
+    "now",
+  ]);
+  assert.equal(setJourney.kind, "onboarding");
+  if (setJourney.kind === "onboarding") {
+    assert.equal(setJourney.action, "set_journey");
+    assert.equal(setJourney.input.goal, "demand");
+    assert.equal(setJourney.input.retagTiming, "now");
+  }
+});
+
 test("public CLI parses provider and mapping actions without exposing policy", () => {
   const provider = parsePublicCliArgs([
     "onboarding",

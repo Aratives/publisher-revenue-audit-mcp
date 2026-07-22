@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `onboarding start` accepts `--goal demand|adblock-recovery` and `--retag now|after-approval`, recording the intake journey on the workspace (mode is always `agent` from this package). The adblock-recovery goal prints Boost setup guidance.
+- New onboarding steps: `submit-site` (retag-after-approval site submission) and `set-journey` (adjust intake answers while the workspace is in draft).
+- MCP `start_sulvo_revenue_onboarding` mirrors the goal/retagTiming fields; workspace output includes the journey.
+
 ## 0.1.2
 
 - Fixed the public CLI bin entrypoint when launched through an npm/npx symlink.

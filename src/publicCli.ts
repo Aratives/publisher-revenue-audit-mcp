@@ -180,7 +180,17 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
       let result: ActivationWorkspaceStatus;
       if (command.operation === "start") {
         result = await createActivationWorkspace(
-          { domain: command.domain!, auditArtifactId: stringValue(command.input.auditArtifactId) },
+          {
+            domain: command.domain!,
+            auditArtifactId: stringValue(command.input.auditArtifactId),
+            journey: {
+              mode: "agent",
+              ...(command.input.goal ? { goal: command.input.goal as "demand" | "adblock_recovery" } : {}),
+              ...(command.input.retagTiming
+                ? { retagTiming: command.input.retagTiming as "now" | "after_approval" }
+                : {}),
+            },
+          },
           requestOptions,
         );
       } else if (command.operation === "status") {
@@ -193,7 +203,21 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
           requestOptions,
         );
       }
-      await writeOutput(command.format === "json" ? JSON.stringify(result, null, 2) : formatWorkspace(result), command.outputPath);
+      const boostNote =
+        command.operation === "start" && command.input.goal === "adblock_recovery"
+          ? [
+              "",
+              "",
+              "## Boost setup",
+              "Your goal is recovering ad-blocked impressions — that is Sulvo Boost (first-party serving from your own CDN).",
+              "Get the Boost installer bundle from your Sulvo account manager, then run `npm install && node install.mjs` in the folder matching your CDN (boost = Cloudflare, boost-aws, boost-fastly).",
+              "The installer asks for your Sulvo account id (ai) shown in this workspace's dashboard.",
+            ].join("\n")
+          : "";
+      await writeOutput(
+        command.format === "json" ? JSON.stringify(result, null, 2) : formatWorkspace(result) + boostNote,
+        command.outputPath,
+      );
       return PUBLIC_CLI_EXIT.success;
     }
 
@@ -253,6 +277,8 @@ const ONBOARDING_ACTIONS: Record<string, string> = {
   preflight: "run_preflight",
   "verify-ownership": "verify_ownership",
   submit: "submit_for_approval",
+  "submit-site": "submit_site_for_approval",
+  "set-journey": "set_journey",
   rollback: "rollback",
   smoke: "get_smoke_status",
 };
@@ -279,6 +305,22 @@ function parseOnboardingCommand(args: string[]): PublicCliCommand {
       case "--audit-artifact-id":
         input.auditArtifactId = readValue(args, ++index, arg);
         break;
+      case "--goal": {
+        const goal = readValue(args, ++index, arg);
+        if (goal !== "demand" && goal !== "adblock-recovery") {
+          throw new CliUsageError("--goal must be demand or adblock-recovery.");
+        }
+        input.goal = goal === "adblock-recovery" ? "adblock_recovery" : goal;
+        break;
+      }
+      case "--retag": {
+        const retag = readValue(args, ++index, arg);
+        if (retag !== "now" && retag !== "after-approval") {
+          throw new CliUsageError("--retag must be now or after-approval.");
+        }
+        input.retagTiming = retag === "after-approval" ? "after_approval" : retag;
+        break;
+      }
       case "--provider": {
         const provider = readValue(args, ++index, arg);
         if (provider !== "gam" && provider !== "adsense") throw new CliUsageError("--provider must be gam or adsense.");
@@ -371,6 +413,9 @@ function parseOnboardingCommand(args: string[]): PublicCliCommand {
     };
   }
 
+  if (input.retagTiming !== undefined && input.goal !== "demand") {
+    throw new CliUsageError("--retag requires --goal demand.");
+  }
   if (operationName === "start") {
     if (positionals.length !== 1) throw new CliUsageError("onboarding start requires one publisher domain.");
     return { kind: "onboarding", operation: "start", domain: positionals[0], input, options, authorizationServerUrl, credentialPath, format, outputPath };
@@ -388,7 +433,7 @@ function parseOnboardingCommand(args: string[]): PublicCliCommand {
   if (operationName === "connect-provider" && typeof input.provider !== "string") {
     throw new CliUsageError("onboarding connect-provider requires --provider gam|adsense.");
   }
-  if (["attach-audit", "import-units", "review-recommendations", "save-plan", "map-backup", "lock", "submit"].includes(operationName)) {
+  if (["attach-audit", "import-units", "review-recommendations", "save-plan", "map-backup", "lock", "submit", "submit-site", "set-journey"].includes(operationName)) {
     if (!Number.isInteger(input.expectedVersion)) {
       throw new CliUsageError(`onboarding ${operationName} requires --expected-version.`);
     }
@@ -993,10 +1038,12 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit signup status --user-id value",
     "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
     "  publisher-revenue-audit onboarding login | logout",
-    "  publisher-revenue-audit onboarding start <domain> [--audit-artifact-id value]",
+    "  publisher-revenue-audit onboarding start <domain> [--audit-artifact-id value] [--goal demand|adblock-recovery] [--retag now|after-approval]",
     "  publisher-revenue-audit onboarding status <workspace-id>",
     "  publisher-revenue-audit onboarding connect-provider <workspace-id> --provider gam|adsense",
     "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
+    "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
+    "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

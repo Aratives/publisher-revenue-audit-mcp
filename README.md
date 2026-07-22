@@ -59,7 +59,7 @@ After signup and email verification, start the resumable setup journey:
 
 ```bash
 publisher-revenue-audit onboarding login
-publisher-revenue-audit onboarding start example.com --audit-artifact-id returned-audit-id
+publisher-revenue-audit onboarding start example.com --audit-artifact-id returned-audit-id --goal demand --retag after-approval
 publisher-revenue-audit onboarding status returned-workspace-id
 publisher-revenue-audit onboarding connect-provider returned-workspace-id --provider gam
 publisher-revenue-audit onboarding import-units returned-workspace-id --provider gam --expected-version 1
@@ -73,6 +73,8 @@ publisher-revenue-audit onboarding preflight returned-workspace-id
 publisher-revenue-audit onboarding verify-ownership returned-workspace-id
 publisher-revenue-audit onboarding submit returned-workspace-id --expected-version 6 --revision-id revision-id
 ```
+
+The `--goal` flag records the publisher's #1 goal (`demand` for higher CPMs, `adblock-recovery` for Boost first-party recovery). With the demand goal, `--retag now` runs the full passback wizard immediately, while `--retag after-approval` submits the bare site for approval first (`onboarding submit-site` after a tag-free `verify-ownership`) and defers tagging until demand partners approve. Use `onboarding set-journey` to adjust the answers while the workspace is still in draft.
 
 `onboarding login` uses browser authorization-code PKCE with a local loopback callback. Use `--headless` only when a browser callback is unavailable; it starts the device flow explicitly. The scoped refreshable grant is stored only in the operating system credential store, never in a plaintext file. If secure storage is unavailable, set `SULVO_CONNECTOR_TOKEN` for that process or install the optional `keytar` dependency. The CLI and local stdio MCP adapter reuse the grant, refresh it 30 seconds before expiry, and retry one unauthorized request with the same idempotency key. They do not collect or store the Sulvo password.
 

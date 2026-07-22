@@ -39,9 +39,17 @@ export interface ActivationWorkspaceStatus {
   [key: string]: unknown;
 }
 
+export interface OnboardingJourney {
+  mode?: "manual" | "agent";
+  goal?: "demand" | "adblock_recovery";
+  retagTiming?: "now" | "after_approval";
+}
+
 export interface CreateActivationWorkspaceInput {
   domain: string;
   auditArtifactId?: string;
+  /** Intake decision-tree answers; retagTiming requires goal "demand". */
+  journey?: OnboardingJourney;
 }
 
 export interface OnboardingClientOptions {
@@ -83,7 +91,13 @@ export async function createActivationWorkspace(
   options: OnboardingClientOptions = {},
 ): Promise<ActivationWorkspaceStatus> {
   const idempotencyKey = mutationIdempotencyKey(options, "workspace");
-  const created = await requestData("workspaces", "POST", { domain: input.domain }, options, idempotencyKey);
+  const created = await requestData(
+    "workspaces",
+    "POST",
+    { domain: input.domain, ...(input.journey ? { journey: input.journey } : {}) },
+    options,
+    idempotencyKey,
+  );
   const workspace = extractWorkspaceResource(created);
   if (input.auditArtifactId) {
     await requestData(
@@ -225,6 +239,19 @@ function actionRequest(
           auditArtifactId: requiredInputString(input.auditArtifactId, "auditArtifactId", 8192),
         },
       };
+    case "submit_site_for_approval":
+      // Retag-after-approval journeys: request Google site approval for the bare site.
+      return {
+        path: `workspaces/${workspaceId}/submit-site`,
+        method: "POST",
+        body: { expectedVersion: requiredVersion(input) },
+      };
+    case "set_journey":
+      return {
+        path: `workspaces/${workspaceId}/journey`,
+        method: "POST",
+        body: { expectedVersion: requiredVersion(input), journey: requiredJourney(input) },
+      };
     case "request_provider_connection":
       return {
         path: `workspaces/${workspaceId}/providers/${encodeProvider(provider)}/authorization`,
@@ -303,6 +330,19 @@ function encodeProvider(value: unknown): string {
     throw new OnboardingConfigurationError("Onboarding provider must be gam or adsense.");
   }
   return value;
+}
+
+function requiredJourney(input: Record<string, unknown>): OnboardingJourney {
+  const journey: OnboardingJourney = {};
+  if (input.mode === "manual" || input.mode === "agent") journey.mode = input.mode;
+  if (input.goal === "demand" || input.goal === "adblock_recovery") journey.goal = input.goal;
+  if (input.retagTiming === "now" || input.retagTiming === "after_approval") {
+    journey.retagTiming = input.retagTiming;
+  }
+  if (!Object.keys(journey).length) {
+    throw new OnboardingRequestError("set_journey requires at least one of mode, goal, retagTiming.");
+  }
+  return journey;
 }
 
 function requiredVersion(input: Record<string, unknown>): number {
