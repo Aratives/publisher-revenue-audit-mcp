@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { formatWorkspace, registerOnboardingTools } from "./onboardingTools.js";
+import { formatBoostSetup } from "./publicServer.js";
 
 test("onboarding markdown renders the prioritized public audit checklist", () => {
   const markdown = formatWorkspace({
@@ -99,3 +100,14 @@ function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
   });
   return typeof block?.text === "string" ? block.text : "";
 }
+
+test("formatBoostSetup covers all CDNs or a single one", () => {
+  const all = formatBoostSetup();
+  for (const cdn of ["cloudflare", "aws", "fastly"]) {
+    assert.ok(all.includes(`boost --cdn ${cdn}`));
+  }
+  const single = formatBoostSetup("fastly");
+  assert.ok(single.includes("boost --cdn fastly"));
+  assert.ok(!single.includes("boost --cdn cloudflare"));
+  assert.ok(single.includes("Recover > Boost"));
+});

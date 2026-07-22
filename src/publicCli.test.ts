@@ -178,3 +178,18 @@ test("public CLI defaults to loopback login and accepts an explicit headless dev
   assert.equal(parsePublicCliArgs(["onboarding", "logout"]).kind, "onboarding");
   assert.throws(() => parsePublicCliArgs(["onboarding", "login", "--token", "secret"]));
 });
+
+test("public CLI parses the boost command", () => {
+  const bare = parsePublicCliArgs(["boost"]);
+  assert.equal(bare.kind, "boost");
+  const full = parsePublicCliArgs(["boost", "--cdn", "aws", "--dir", "./work"]);
+  assert.equal(full.kind, "boost");
+  if (full.kind === "boost") {
+    assert.equal(full.cdn, "aws");
+    assert.equal(full.dir, "./work");
+  }
+  const positional = parsePublicCliArgs(["boost", "fastly"]);
+  if (positional.kind === "boost") assert.equal(positional.cdn, "fastly");
+  assert.throws(() => parsePublicCliArgs(["boost", "--cdn", "vercel"]), /--cdn must be/);
+  assert.throws(() => parsePublicCliArgs(["boost", "--nope"]), /Unknown boost argument/);
+});

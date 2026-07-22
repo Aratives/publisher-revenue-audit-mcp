@@ -112,6 +112,13 @@ export type PublicCliCommand =
       outputPath?: string;
     }
   | {
+      kind: "boost";
+      cdn?: "cloudflare" | "aws" | "fastly";
+      dir?: string;
+      bundleBaseUrl?: string;
+      format: SignupFormat;
+    }
+  | {
       kind: "onboarding";
       operation: "login" | "logout" | "start" | "status" | "action";
       domain?: string;
@@ -148,6 +155,10 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
       });
       await writeOutput(formatRevenueAuditReport(report, command.format, { compact: command.compact }), command.outputPath);
       return exitForAuditReport(report);
+    }
+
+    if (command.kind === "boost") {
+      return runBoostSetup(command);
     }
 
     if (command.kind === "onboarding") {
@@ -210,7 +221,7 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
               "",
               "## Boost setup",
               "Your goal is recovering ad-blocked impressions — that is Sulvo Boost (first-party serving from your own CDN).",
-              "Run `npx sulvo-boost` (optionally --cdn cloudflare|aws|fastly) — it downloads the installer for your CDN and walks the deploy.",
+              "Run `publisher-revenue-audit boost` (optionally --cdn cloudflare|aws|fastly) — it downloads the installer for your CDN and walks the deploy.",
               "The installer asks for your Sulvo account id (ai) shown in this workspace's dashboard.",
             ].join("\n")
           : "";
@@ -252,6 +263,8 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       return parseSignupCommand(rest);
     case "onboarding":
       return parseOnboardingCommand(rest);
+    case "boost":
+      return parseBoostCommand(rest);
     case "checklist":
     case "benchmarks":
     case "ad-unit":
@@ -282,6 +295,95 @@ const ONBOARDING_ACTIONS: Record<string, string> = {
   rollback: "rollback",
   smoke: "get_smoke_status",
 };
+
+const BOOST_CDNS = ["cloudflare", "aws", "fastly"] as const;
+const DEFAULT_BOOST_BUNDLE_BASE_URL = "https://publisher-revenue-audit.sulvo.com/boost/installers";
+
+function parseBoostCommand(args: string[]): PublicCliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  let cdn: "cloudflare" | "aws" | "fastly" | undefined;
+  let dir: string | undefined;
+  let bundleBaseUrl: string | undefined;
+  let format: SignupFormat = "markdown";
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]!;
+    if (value === "--cdn") {
+      const chosen = String(args[++index] || "").toLowerCase();
+      if (!(BOOST_CDNS as readonly string[]).includes(chosen)) {
+        throw new CliUsageError("--cdn must be cloudflare, aws, or fastly.");
+      }
+      cdn = chosen as typeof cdn;
+    } else if (value === "--dir") dir = String(args[++index] || "");
+    else if (value === "--bundle-url") bundleBaseUrl = String(args[++index] || "");
+    else if (value === "--json") format = "json";
+    else if ((BOOST_CDNS as readonly string[]).includes(value.toLowerCase())) {
+      cdn = value.toLowerCase() as typeof cdn;
+    } else throw new CliUsageError(`Unknown boost argument: ${value}`);
+  }
+  return { kind: "boost", cdn, dir, bundleBaseUrl, format };
+}
+
+async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" }>): Promise<number> {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+  const path = await import("node:path");
+  const readline = await import("node:readline");
+
+  let cdn = command.cdn;
+  if (!cdn) {
+    if (!process.stdin.isTTY) {
+      process.stderr.write("No terminal available for the CDN prompt — pass --cdn cloudflare|aws|fastly.\n");
+      return PUBLIC_CLI_EXIT.usage;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await new Promise<string>((resolve) =>
+      rl.question("Where does your site's DNS/CDN run?\n  1) Cloudflare\n  2) AWS\n  3) Fastly\nChoose 1-3: ", resolve),
+    );
+    rl.close();
+    const byNumber: Record<string, (typeof BOOST_CDNS)[number]> = { 1: "cloudflare", 2: "aws", 3: "fastly" };
+    const normalized = byNumber[answer.trim()] || (answer.trim().toLowerCase() as (typeof BOOST_CDNS)[number]);
+    if (!(BOOST_CDNS as readonly string[]).includes(normalized)) {
+      process.stderr.write("Unrecognized choice.\n");
+      return PUBLIC_CLI_EXIT.usage;
+    }
+    cdn = normalized;
+  }
+
+  const baseUrl = (command.bundleBaseUrl || process.env.SULVO_BOOST_BUNDLE_URL || DEFAULT_BOOST_BUNDLE_BASE_URL).replace(/\/+$/, "");
+  const bundleUrl = `${baseUrl}/${cdn}.tgz`;
+  const workDir = path.resolve(command.dir || `sulvo-boost-${cdn}`);
+  const run = (executable: string, runArgs: string[]) =>
+    spawnSync(executable, runArgs, { cwd: workDir, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+
+  if (existsSync(workDir)) {
+    process.stdout.write(`Reusing existing ${workDir} (delete it for a fresh copy).\n`);
+  } else {
+    process.stdout.write(`Downloading the ${cdn} Boost installer...\n`);
+    const response = await fetch(bundleUrl);
+    if (!response.ok) {
+      process.stderr.write(`Could not download ${bundleUrl} (HTTP ${response.status}).\n`);
+      return PUBLIC_CLI_EXIT.runtimeError;
+    }
+    mkdirSync(workDir, { recursive: true });
+    const archivePath = path.join(workDir, "installer.tgz");
+    writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+    // System tar ships with Windows 10+, macOS, and Linux.
+    if (!run("tar", ["-xzf", "installer.tgz"])) {
+      process.stderr.write("Could not extract the installer — is `tar` available on this machine?\n");
+      return PUBLIC_CLI_EXIT.runtimeError;
+    }
+    rmSync(archivePath, { force: true });
+    process.stdout.write(`Installer extracted to ${workDir}\n`);
+  }
+
+  process.stdout.write("Installing dependencies...\n");
+  if (!run("npm", ["install", "--no-audit", "--no-fund"])) {
+    process.stderr.write("npm install failed — fix the error above and rerun.\n");
+    return PUBLIC_CLI_EXIT.runtimeError;
+  }
+  process.stdout.write("\nStarting the Boost installer (it asks for zone, host, and your Sulvo account id)...\n");
+  return run("node", ["install.mjs"]) ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
+}
 
 function parseOnboardingCommand(args: string[]): PublicCliCommand {
   if (args.length === 0 || hasHelpFlag(args)) return { kind: "help" };
@@ -889,7 +991,10 @@ function parseSignupSharedOption(args: string[], index: number, state: SignupPar
 }
 
 async function runSignupCommand(
-  command: Exclude<PublicCliCommand, { kind: "help" } | { kind: "audit" } | { kind: "onboarding" }>,
+  command: Exclude<
+    PublicCliCommand,
+    { kind: "help" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" }
+  >,
 ): Promise<SulvoSignupResult> {
   switch (command.kind) {
     case "apply":
@@ -1044,6 +1149,7 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
     "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
     "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
+    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path]   (set up Sulvo Boost first-party serving)",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

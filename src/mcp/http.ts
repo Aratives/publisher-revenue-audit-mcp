@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import express, { type Express, type Request, type Response, type RequestHandler } from "express";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
@@ -199,6 +202,31 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
 
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok" });
+  });
+
+  // Public, unauthenticated: the Boost installer bundles the `boost` CLI command
+  // downloads. Client-side deploy tooling only — it runs in the publisher's own CDN
+  // account with the publisher's own credentials, so there is nothing to protect.
+  app.get("/boost/installers/:bundle", perIpRateLimit(30, 60_000), (req, res) => {
+    const match = /^(cloudflare|aws|fastly)\.tgz$/.exec(String(req.params.bundle));
+    if (!match) {
+      res.status(404).json({ error: "unknown_boost_bundle" });
+      return;
+    }
+    const bundlePath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "assets",
+      "boost",
+      `${match[1]}.tgz`,
+    );
+    if (!existsSync(bundlePath)) {
+      res.status(404).json({ error: "boost_bundle_not_built" });
+      return;
+    }
+    res.setHeader("Content-Type", "application/gzip");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(bundlePath);
   });
 
   app.get("/client-metadata.json", (_req, res) => {

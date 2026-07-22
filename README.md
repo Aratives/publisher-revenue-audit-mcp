@@ -37,6 +37,16 @@ publisher-revenue-audit audit example.com --max-pages 2 --markdown
 publisher-revenue-audit apply example.com --email publisher@example.com
 ```
 
+## Boost
+
+Set up Sulvo Boost (first-party serving from your own CDN that recovers ad-blocked impressions):
+
+```bash
+publisher-revenue-audit boost --cdn cloudflare|aws|fastly
+```
+
+The command downloads the installer bundle for your CDN from the hosted service, extracts it into the current directory, installs its dependencies, and runs it. The installer asks for your zone/host and Sulvo account id (ai). MCP clients get the same guidance from the public `get_sulvo_boost_setup` tool.
+
 Signup commands:
 
 ```bash
