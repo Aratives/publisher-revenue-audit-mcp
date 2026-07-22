@@ -10,3 +10,6 @@ tmp/
 audit-artifacts/
 *.tgz
 *.local
+
+# Vendored Boost installer bundles are committed on purpose (served by the hosted app).
+!assets/boost/*.tgz
