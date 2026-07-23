@@ -29,8 +29,12 @@ const placementPlanInput = z.object({
   expectedVersion: z.number().int().positive(),
   payload: z.object({
     placements: z.array(z.record(z.unknown())).min(1).max(50),
+    consentDeclaration: z.boolean().optional()
+      .describe("Attest that consent requirements are accounted for. Preflight requires true."),
+    runtimeDeclaration: z.boolean().optional()
+      .describe("Attest that runtime placement behavior has been reviewed. Preflight requires true."),
   }).passthrough(),
-}).passthrough().describe("A revision containing from 1 to 50 placements.");
+}).passthrough().describe("A revision containing from 1 to 50 placements plus the consent/runtime attestations preflight requires.");
 const idempotencyKey = z.string().min(1).max(128).optional().describe("Optional retry key. Reuse it when retrying the same mutation.");
 
 const ACTION_TOOLS = [
@@ -93,6 +97,16 @@ const ACTION_TOOLS = [
     name: "submit_sulvo_activation_workspace",
     action: "submit_for_approval",
     description: "Submit the proven revision. Input requires expectedVersion and revisionId.",
+  },
+  {
+    name: "submit_sulvo_site_for_approval",
+    action: "submit_site_for_approval",
+    description: "Retag-after-approval journeys: submit the bare site for Google approval (ads.txt ownership only, no tags). Input requires expectedVersion.",
+  },
+  {
+    name: "set_sulvo_onboarding_journey",
+    action: "set_journey",
+    description: "Set or change the journey intake answers on the workspace. Input requires expectedVersion plus at least one of mode, goal, retagTiming.",
   },
   {
     name: "rollback_sulvo_activation",
@@ -301,6 +315,7 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     submit_site_for_approval: {
       title: "Submit the bare site for Google approval (retag-after-approval journey; no tags needed yet).",
       command: `publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version ${expectedVersion}`,
+      tool: "submit_sulvo_site_for_approval",
     },
     await_google_approval: { title: "No setup action is required while Google approval is pending." },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
