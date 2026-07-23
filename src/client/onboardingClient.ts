@@ -190,7 +190,7 @@ async function requestData(
   if (!response.ok) {
     const remoteError = extractApiErrorMessage(body);
     throw new OnboardingRequestError(
-      `Sulvo onboarding returned HTTP ${response.status}${remoteError.message ? `: ${remoteError.message}` : "."}`,
+      `Sulvo onboarding returned HTTP ${response.status}${remoteError.message || remoteError.code ? `: ${remoteError.message ?? remoteError.code}` : "."}`,
       response.status,
       remoteError.code,
       parseRetryAfterSeconds(response.headers.get("retry-after")),

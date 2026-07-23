@@ -45,7 +45,9 @@ export function extractApiErrorMessage(body: unknown): { code?: string; message?
   if (isRecord(body) && isRecord(body.error)) {
     const code = typeof body.error.code === "string" ? body.error.code : undefined;
     const message = typeof body.error.message === "string" ? body.error.message : undefined;
-    if (message) return { code, message };
+    // Surge errors usually carry only a machine code; dropping it left the CLI printing
+    // a bare "returned HTTP 422" with no way to know what was wrong.
+    if (message || code) return { code, message };
   }
   if (isRecord(body)) {
     const code = typeof body.code === "string" ? body.code : undefined;

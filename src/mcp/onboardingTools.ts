@@ -285,8 +285,13 @@ function appendActionResult(lines: string[], value: unknown): void {
       lines.push("", "## Inert Loader", "```html", String((headTag as Record<string, unknown>).loaderHtml), "```");
     }
   }
-  if (typeof adsTxt === "object" && adsTxt !== null && typeof (adsTxt as Record<string, unknown>).line === "string") {
-    lines.push("", "## ads.txt", "```text", String((adsTxt as Record<string, unknown>).line), "```");
+  if (typeof adsTxt === "object" && adsTxt !== null) {
+    const requiredLines = (adsTxt as Record<string, unknown>).requiredLines;
+    if (Array.isArray(requiredLines) && requiredLines.length) {
+      lines.push("", "## ads.txt (required lines)", "```text", ...requiredLines.map(String), "```");
+    } else if (typeof (adsTxt as Record<string, unknown>).line === "string") {
+      lines.push("", "## ads.txt", "```text", String((adsTxt as Record<string, unknown>).line), "```");
+    }
   }
   if (Array.isArray(result.containers)) {
     lines.push("", "## Placement Containers");
@@ -305,6 +310,11 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
   const directions: Record<string, { title: string; command?: string; tool?: string }> = {
     connect_provider: { title: "Connect GAM or AdSense.", command: "publisher-revenue-audit onboarding connect-provider <workspace-id> --provider gam", tool: "connect_sulvo_backup_provider" },
     import_inventory: { title: "Import eligible backup units.", command: `publisher-revenue-audit onboarding import-units <workspace-id> --provider gam --expected-version ${expectedVersion}`, tool: "import_sulvo_backup_units" },
+    save_placement_plan: {
+      title: "Save the placement plan as a draft revision (required before backup mapping).",
+      command: `publisher-revenue-audit onboarding save-plan <workspace-id> --expected-version ${expectedVersion} --data-json '{"payload":{"placements":[...],"consentDeclaration":true,"runtimeDeclaration":true}}'`,
+      tool: "save_sulvo_placement_plan",
+    },
     review_recommendations: { title: "Review the imported placement recommendations, then submit accept/edit/reject decisions.", command: `publisher-revenue-audit onboarding review-recommendations <workspace-id> --expected-version ${expectedVersion} --data-json '{"decisions":[{"provider":"gam","providerId":"<provider-unit-id>","decision":"accept"}]}'`, tool: "review_sulvo_placement_recommendations" },
     map_backups: { title: "Map every placement to a compatible GAM or AdSense backup unit.", command: `publisher-revenue-audit onboarding map-backup <workspace-id> --expected-version ${expectedVersion} --stable-placement-id <placement-id> --provider gam --provider-id <provider-unit-id>`, tool: "map_sulvo_placement_backup" },
     verify_installation: { title: "Verify the stable placement containers.", command: "publisher-revenue-audit onboarding verify-installation <workspace-id>", tool: "verify_sulvo_placement_installation" },
@@ -320,13 +330,28 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     await_google_approval: { title: "No setup action is required while Google approval is pending." },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
   };
-  // Serving live = the wizard is done; the very last step is demand activation, which is
-  // dashboard-only (OAuth modals + phone verification for the Relabe special connectors).
+  const direction = directions[code];
   if (workspace.stage === "activated" || workspace.servingMode === "sulvo_live") {
+    const smoke = workspace.smoke;
+    const smokeVerified =
+      typeof smoke === "object" && smoke !== null &&
+      (smoke as Record<string, unknown>).state === "verified_live";
+    // Post-live placement edits still produce real work (e.g. map_backups) — never
+    // suppress an actionable direction just because serving is live.
+    if (direction && code !== "activation_ready" && code !== "await_google_approval") {
+      return direction;
+    }
+    if (!smokeVerified) {
+      return {
+        title:
+          "Serving is live — automatic verification is in progress; nothing to do right now.",
+      };
+    }
+    // Matches the dashboard's completion predicate (sulvo_live + verified smoke).
     return {
       title:
         "Final step — Activate demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step). This part is dashboard-only.",
     };
   }
-  return directions[code] ?? { title: `Continue with backend action: ${code}.` };
+  return direction ?? { title: `Continue with backend action: ${code}.` };
 }
