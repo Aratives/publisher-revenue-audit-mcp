@@ -305,12 +305,12 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     await_google_approval: { title: "No setup action is required while Google approval is pending." },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
   };
-  // Serving live = the wizard is done; the very last step is demand activation, which is
-  // dashboard-only (OAuth modals + phone verification for the Relabe special connectors).
+  // Serving live = fully done. Serving and the special demand connectors (the GAM
+  // demand activation) both switch on automatically at approval — no user action.
   if (workspace.stage === "activated" || workspace.servingMode === "sulvo_live") {
     return {
       title:
-        "Final step — Activate demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step). This part is dashboard-only.",
+        "All set — serving and demand connectors activated automatically at approval. Nothing left to do; watch the Sulvo dashboard for the upgraded revenue.",
     };
   }
   return directions[code] ?? { title: `Continue with backend action: ${code}.` };
