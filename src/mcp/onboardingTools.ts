@@ -327,7 +327,10 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
       command: `publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version ${expectedVersion}`,
       tool: "submit_sulvo_site_for_approval",
     },
-    await_google_approval: { title: "No setup action is required while Google approval is pending." },
+    await_google_approval: {
+      title:
+        "While Google approval is pending, activate your demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step — dashboard-only). Approval lands on its own and serving switches on automatically.",
+    },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
   };
   const direction = directions[code];
@@ -350,7 +353,7 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     // Matches the dashboard's completion predicate (sulvo_live + verified smoke).
     return {
       title:
-        "Final step — Activate demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step). This part is dashboard-only.",
+        "Setup complete — serving is live with upgraded demand. If the special demand connectors (Relabe/Amazon) were not activated during setup, connect them in the Sulvo dashboard (Revenue Setup, 'Activate demand' step).",
     };
   }
   return direction ?? { title: `Continue with backend action: ${code}.` };
