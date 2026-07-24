@@ -332,6 +332,12 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
         "While Google approval is pending, activate your demand: connect the Relabe special connectors and Amazon in the Sulvo dashboard (Revenue Setup, 'Activate demand' step — dashboard-only). Approval lands on its own and serving switches on automatically.",
     },
     activation_ready: { title: "All approval gates are clear; activation is being evaluated." },
+    // Google is done but the promotion predicate still refuses — the blocking reason
+    // codes travel with the action, so the agent can name the actual blocker.
+    activation_blocked: {
+      title:
+        "Approvals are through, but an activation check still blocks serving — resolve the blocking reason codes, then re-run status.",
+    },
   };
   const direction = directions[code];
   if (workspace.stage === "activated" || workspace.servingMode === "sulvo_live") {
