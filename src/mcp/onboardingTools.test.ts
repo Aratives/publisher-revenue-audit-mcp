@@ -57,6 +57,45 @@ test("live serving suppresses the activation_blocked direction like the other wa
   assert.doesNotMatch(markdown, /activation check still blocks serving/);
 });
 
+// Rollback sets servingMode backup_only but leaves stage "activated" and the verified_live
+// smoke untouched. Gating the live branch on stage therefore told an agent its site was
+// "Setup complete — serving is live" about a site that is NOT serving — including in the
+// reply to the agent's own rollback_sulvo_activation call.
+test("a rolled-back site is reported as paused, never as serving live", () => {
+  const markdown = formatWorkspace({
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "activated",
+    readiness: {},
+    reasonCodes: [],
+    progress: { completed: 9, total: 9 },
+    nextAction: { code: "activation_ready", href: null, blockingReasonCodes: [] },
+    version: 4,
+    servingMode: "backup_only",
+    smoke: { state: "verified_live", reasonCodes: [], checkedAt: "2026-07-24T00:00:00.000Z" },
+  });
+  assert.doesNotMatch(markdown, /Setup complete/);
+  assert.doesNotMatch(markdown, /serving is live/i);
+  assert.match(markdown, /PAUSED/);
+  assert.match(markdown, /Evaluate activation/);
+});
+
+test("a genuinely live site still reports completion", () => {
+  const markdown = formatWorkspace({
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "activated",
+    readiness: {},
+    reasonCodes: [],
+    progress: { completed: 9, total: 9 },
+    nextAction: { code: "activation_ready", href: null, blockingReasonCodes: [] },
+    version: 4,
+    servingMode: "sulvo_live",
+    smoke: { state: "verified_live", reasonCodes: [], checkedAt: "2026-07-24T00:00:00.000Z" },
+  });
+  assert.match(markdown, /Setup complete/);
+});
+
 test("onboarding MCP tools expose the guided journey and forward backend-owned actions", async () => {
   const calls: Array<{ kind: string; action?: string; input?: unknown; token?: string }> = [];
   const workspace = {

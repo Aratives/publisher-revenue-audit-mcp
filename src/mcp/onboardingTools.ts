@@ -340,7 +340,12 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     },
   };
   const direction = directions[code];
-  if (workspace.stage === "activated" || workspace.servingMode === "sulvo_live") {
+  // A site an operator or a failed smoke check took OFF Sulvo serving keeps stage
+  // "activated" and its verified_live smoke — only servingMode moves to backup_only. Gating
+  // on stage therefore told an agent "serving is live" about a site that is not serving,
+  // including in the reply to its own rollback command. Actual serving is servingMode alone,
+  // which is what the dashboard's completion predicate uses.
+  if (workspace.servingMode === "sulvo_live") {
     const smoke = workspace.smoke;
     const smokeVerified =
       typeof smoke === "object" && smoke !== null &&
@@ -360,6 +365,15 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
     return {
       title:
         "Setup complete — serving is live with upgraded demand. If the special demand connectors (Relabe/Amazon) were not activated during setup, connect them in the Sulvo dashboard (Revenue Setup, 'Activate demand' step).",
+    };
+  }
+  // Not serving, but previously activated: the site was rolled back and deliberately will
+  // NOT auto-promote again. Say that instead of reporting the pre-rollback next action, which
+  // reads as though nothing happened.
+  if (workspace.stage === "activated") {
+    return {
+      title:
+        "Sulvo serving is PAUSED for this site (rolled back to the publisher's existing setup) and will not resume on its own. Re-enable it from the Sulvo dashboard: Revenue Setup -> Approval -> Evaluate activation.",
     };
   }
   return direction ?? { title: `Continue with backend action: ${code}.` };
