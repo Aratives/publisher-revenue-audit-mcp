@@ -26,6 +26,37 @@ test("onboarding markdown renders the prioritized public audit checklist", () =>
   assert.match(markdown, /P0: Repair ads\.txt/);
 });
 
+test("onboarding markdown renders the activation_blocked direction with its blocking reason codes", () => {
+  const markdown = formatWorkspace({
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "awaiting_activation",
+    readiness: {},
+    reasonCodes: ["missing_placement_container"],
+    progress: { completed: 8, total: 8 },
+    nextAction: { code: "activation_blocked", href: null, blockingReasonCodes: ["missing_placement_container", "preflight_failed"] },
+    version: 3,
+  });
+  assert.match(markdown, /Approvals are through, but an activation check still blocks serving/);
+  assert.match(markdown, /Blocked by: missing_placement_container, preflight_failed/);
+});
+
+test("live serving suppresses the activation_blocked direction like the other wait states", () => {
+  const markdown = formatWorkspace({
+    workspaceId: "workspace-1",
+    domain: "example.com",
+    stage: "activated",
+    readiness: {},
+    reasonCodes: ["missing_placement_container"],
+    progress: { completed: 8, total: 8 },
+    nextAction: { code: "activation_blocked", href: null, blockingReasonCodes: ["missing_placement_container"] },
+    version: 3,
+    servingMode: "sulvo_live",
+  });
+  assert.match(markdown, /Serving is live — automatic verification is in progress/);
+  assert.doesNotMatch(markdown, /activation check still blocks serving/);
+});
+
 test("onboarding MCP tools expose the guided journey and forward backend-owned actions", async () => {
   const calls: Array<{ kind: string; action?: string; input?: unknown; token?: string }> = [];
   const workspace = {

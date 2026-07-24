@@ -347,7 +347,7 @@ function directionFor(code: string, workspace: ActivationWorkspaceStatus): { tit
       (smoke as Record<string, unknown>).state === "verified_live";
     // Post-live placement edits still produce real work (e.g. map_backups) — never
     // suppress an actionable direction just because serving is live.
-    if (direction && code !== "activation_ready" && code !== "await_google_approval") {
+    if (direction && code !== "activation_ready" && code !== "await_google_approval" && code !== "activation_blocked") {
       return direction;
     }
     if (!smokeVerified) {
