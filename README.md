@@ -42,10 +42,12 @@ publisher-revenue-audit apply example.com --email publisher@example.com
 Set up Sulvo Boost (first-party serving from your own CDN that recovers ad-blocked impressions):
 
 ```bash
-publisher-revenue-audit boost --cdn cloudflare|aws|fastly
+publisher-revenue-audit boost --cdn cloudflare|aws|fastly [--receiver 0xYourTreasury]
 ```
 
 The command downloads the installer bundle for your CDN from the hosted service, extracts it into the current directory, installs its dependencies, and runs it. The installer asks for your zone/host and Sulvo account id (ai). MCP clients get the same guidance from the public `get_sulvo_boost_setup` tool.
+
+`--receiver` sets the USDC treasury wallet (`STABLECOIN_RECEIVER`) for the installer, enabling x402 agent payments and wallet/QR contributions to that address. All three CDN bundles honor it: Cloudflare and Fastly include the HTML agent gate; AWS covers x402 discovery + the paid content API (its lambdas only see `{base}/*` traffic).
 
 Signup commands:
 

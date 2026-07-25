@@ -301,5 +301,9 @@ export function formatBoostSetup(cdn?: "cloudflare" | "aws" | "fastly"): string 
     lines.push(`## ${key}`, "", "```bash", `npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit boost --cdn ${key}`, "```", "", `Needs: ${BOOST_REQUIREMENTS[key]}`, "");
   }
   lines.push("The installer is fully interactive; an agent with shell access can run the command and relay its prompts to the publisher.");
+  lines.push("");
+  lines.push(
+    "Optional: add `--receiver 0x…` (a USDC treasury wallet) to enable x402 — AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions land in the same wallet. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",
+  );
   return lines.join("\n");
 }

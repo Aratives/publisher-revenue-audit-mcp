@@ -116,6 +116,7 @@ export type PublicCliCommand =
       cdn?: "cloudflare" | "aws" | "fastly";
       dir?: string;
       bundleBaseUrl?: string;
+      receiver?: string;
       format: SignupFormat;
     }
   | {
@@ -304,6 +305,7 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
   let cdn: "cloudflare" | "aws" | "fastly" | undefined;
   let dir: string | undefined;
   let bundleBaseUrl: string | undefined;
+  let receiver: string | undefined;
   let format: SignupFormat = "markdown";
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index]!;
@@ -315,12 +317,18 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
       cdn = chosen as typeof cdn;
     } else if (value === "--dir") dir = String(args[++index] || "");
     else if (value === "--bundle-url") bundleBaseUrl = String(args[++index] || "");
-    else if (value === "--json") format = "json";
+    else if (value === "--receiver") {
+      const wallet = String(args[++index] || "");
+      if (!/^0x[a-fA-F0-9]{40}$/.test(wallet)) {
+        throw new CliUsageError("--receiver must be a 0x… EVM address (your USDC treasury for x402).");
+      }
+      receiver = wallet;
+    } else if (value === "--json") format = "json";
     else if ((BOOST_CDNS as readonly string[]).includes(value.toLowerCase())) {
       cdn = value.toLowerCase() as typeof cdn;
     } else throw new CliUsageError(`Unknown boost argument: ${value}`);
   }
-  return { kind: "boost", cdn, dir, bundleBaseUrl, format };
+  return { kind: "boost", cdn, dir, bundleBaseUrl, receiver, format };
 }
 
 async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" }>): Promise<number> {
@@ -352,8 +360,13 @@ async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" 
   const baseUrl = (command.bundleBaseUrl || process.env.SULVO_BOOST_BUNDLE_URL || DEFAULT_BOOST_BUNDLE_BASE_URL).replace(/\/+$/, "");
   const bundleUrl = `${baseUrl}/${cdn}.tgz`;
   const workDir = path.resolve(command.dir || `sulvo-boost-${cdn}`);
-  const run = (executable: string, runArgs: string[]) =>
-    spawnSync(executable, runArgs, { cwd: workDir, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+  const run = (executable: string, runArgs: string[], extraEnv?: Record<string, string>) =>
+    spawnSync(executable, runArgs, {
+      cwd: workDir,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    }).status === 0;
 
   if (existsSync(workDir)) {
     process.stdout.write(`Reusing existing ${workDir} (delete it for a fresh copy).\n`);
@@ -382,7 +395,10 @@ async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" 
     return PUBLIC_CLI_EXIT.runtimeError;
   }
   process.stdout.write("\nStarting the Boost installer (it asks for zone, host, and your Sulvo account id)...\n");
-  return run("node", ["install.mjs"]) ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
+  // The installer reads STABLECOIN_RECEIVER from the environment (all CDN bundles:
+  // enables x402 agent payments + wallet contributions to that treasury).
+  const installerEnv = command.receiver ? { STABLECOIN_RECEIVER: command.receiver } : undefined;
+  return run("node", ["install.mjs"], installerEnv) ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
 }
 
 function parseOnboardingCommand(args: string[]): PublicCliCommand {
@@ -1149,7 +1165,7 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
     "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
     "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
-    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path]   (set up Sulvo Boost first-party serving)",
+    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path] [--receiver 0x…]   (set up Sulvo Boost first-party serving; --receiver = USDC treasury enabling x402 agent payments)",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

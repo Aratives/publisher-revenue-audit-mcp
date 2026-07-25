@@ -190,6 +190,17 @@ test("public CLI parses the boost command", () => {
   }
   const positional = parsePublicCliArgs(["boost", "fastly"]);
   if (positional.kind === "boost") assert.equal(positional.cdn, "fastly");
+  const withReceiver = parsePublicCliArgs([
+    "boost",
+    "--cdn",
+    "cloudflare",
+    "--receiver",
+    "0x1234567890abcdef1234567890ABCDEF12345678",
+  ]);
+  if (withReceiver.kind === "boost") {
+    assert.equal(withReceiver.receiver, "0x1234567890abcdef1234567890ABCDEF12345678");
+  }
+  assert.throws(() => parsePublicCliArgs(["boost", "--receiver", "not-a-wallet"]), /--receiver must be/);
   assert.throws(() => parsePublicCliArgs(["boost", "--cdn", "vercel"]), /--cdn must be/);
   assert.throws(() => parsePublicCliArgs(["boost", "--nope"]), /Unknown boost argument/);
 });
