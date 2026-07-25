@@ -45,7 +45,11 @@ Set up Sulvo Boost (first-party serving from your own CDN that recovers ad-block
 publisher-revenue-audit boost --cdn cloudflare|aws|fastly [--receiver 0xYourTreasury]
 ```
 
-The command downloads the installer bundle for your CDN from the hosted service, extracts it into the current directory, installs its dependencies, and runs it. The installer asks for your zone/host and Sulvo account id (ai). MCP clients get the same guidance from the public `get_sulvo_boost_setup` tool.
+The command uses the installer bundle shipped inside this package — npm has already
+integrity-checked it on install — extracts it into the current directory, installs its
+dependencies, and runs it. It falls back to downloading from the hosted service only when the
+bundle is absent or you pass `--bundle-url` / set `SULVO_BOOST_BUNDLE_URL`; that download has
+nothing to verify it against, so the packaged copy is preferred. The installer asks for your zone/host and Sulvo account id (ai). MCP clients get the same guidance from the public `get_sulvo_boost_setup` tool.
 
 `--receiver` sets the USDC treasury wallet (`STABLECOIN_RECEIVER`) for the installer, enabling x402 agent payments and wallet/QR contributions to that address. All three CDN bundles honor it: Cloudflare and Fastly include the HTML agent gate; AWS covers x402 discovery + the paid content API (its lambdas only see `{base}/*` traffic).
 
