@@ -84,7 +84,12 @@
     "dist/audit/output.d.ts",
     "README.md",
     "LICENSE",
-    "SECURITY.md"
+    "SECURITY.md",
+    "dist/assets/boost/cloudflare.tgz",
+    "dist/assets/boost/aws.tgz",
+    "dist/assets/boost/fastly.tgz",
+    "dist/eip55.js",
+    "dist/eip55.d.ts"
   ],
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",

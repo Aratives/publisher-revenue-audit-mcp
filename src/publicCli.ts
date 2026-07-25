@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatRevenueAuditReport } from "./audit/output.js";
+import { validateReceiver } from "./eip55.js";
 import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
 import {
   createActivationWorkspace,
@@ -319,10 +320,16 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
     else if (value === "--bundle-url") bundleBaseUrl = String(args[++index] || "");
     else if (value === "--receiver") {
       const wallet = String(args[++index] || "");
-      if (!/^0x[a-fA-F0-9]{40}$/.test(wallet)) {
-        throw new CliUsageError("--receiver must be a 0x… EVM address (your USDC treasury for x402).");
+      // Same EIP-55 check the installers apply, so a mistyped treasury fails here
+      // instead of after downloading and running an installer.
+      const check = validateReceiver(wallet);
+      if (!check.ok) {
+        throw new CliUsageError(
+          `--receiver must be a 0x… EVM address (your USDC treasury for x402). ${check.reason}.` +
+            (check.suggestion ? ` Did you mean: ${check.suggestion}` : ""),
+        );
       }
-      receiver = wallet;
+      receiver = check.address;
     } else if (value === "--json") format = "json";
     else if ((BOOST_CDNS as readonly string[]).includes(value.toLowerCase())) {
       cdn = value.toLowerCase() as typeof cdn;
@@ -333,7 +340,7 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
 
 async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" }>): Promise<number> {
   const { spawnSync } = await import("node:child_process");
-  const { mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+  const { mkdirSync, writeFileSync, existsSync, rmSync, copyFileSync } = await import("node:fs");
   const path = await import("node:path");
   const readline = await import("node:readline");
 
@@ -371,15 +378,32 @@ async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" 
   if (existsSync(workDir)) {
     process.stdout.write(`Reusing existing ${workDir} (delete it for a fresh copy).\n`);
   } else {
-    process.stdout.write(`Downloading the ${cdn} Boost installer...\n`);
-    const response = await fetch(bundleUrl);
-    if (!response.ok) {
-      process.stderr.write(`Could not download ${bundleUrl} (HTTP ${response.status}).\n`);
-      return PUBLIC_CLI_EXIT.runtimeError;
-    }
+    // Prefer the copy shipped inside this package: npm already integrity-checked it on
+    // install, and it matches the CLI version. The remote download has no digest to pin
+    // against, so it is a fallback (and the only path when a bundle was not shipped).
+    const localBundle = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "assets",
+      "boost",
+      `${cdn}.tgz`,
+    );
+    const useLocal = !command.bundleBaseUrl && !process.env.SULVO_BOOST_BUNDLE_URL && existsSync(localBundle);
+
     mkdirSync(workDir, { recursive: true });
     const archivePath = path.join(workDir, "installer.tgz");
-    writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+
+    if (useLocal) {
+      process.stdout.write(`Using the ${cdn} Boost installer bundled with this package...\n`);
+      copyFileSync(localBundle, archivePath);
+    } else {
+      process.stdout.write(`Downloading the ${cdn} Boost installer from ${bundleUrl}...\n`);
+      const response = await fetch(bundleUrl);
+      if (!response.ok) {
+        process.stderr.write(`Could not download ${bundleUrl} (HTTP ${response.status}).\n`);
+        return PUBLIC_CLI_EXIT.runtimeError;
+      }
+      writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+    }
     // System tar ships with Windows 10+, macOS, and Linux.
     if (!run("tar", ["-xzf", "installer.tgz"])) {
       process.stderr.write("Could not extract the installer — is `tar` available on this machine?\n");

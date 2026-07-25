@@ -190,17 +190,38 @@ test("public CLI parses the boost command", () => {
   }
   const positional = parsePublicCliArgs(["boost", "fastly"]);
   if (positional.kind === "boost") assert.equal(positional.cdn, "fastly");
+  // A real EIP-55 checksummed address; the old fixture was mixed-case with a checksum
+  // that does not verify, which the CLI now rejects the same way the installers do.
+  const CHECKSUMMED = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
   const withReceiver = parsePublicCliArgs([
     "boost",
     "--cdn",
     "cloudflare",
     "--receiver",
-    "0x1234567890abcdef1234567890ABCDEF12345678",
+    CHECKSUMMED,
   ]);
   if (withReceiver.kind === "boost") {
-    assert.equal(withReceiver.receiver, "0x1234567890abcdef1234567890ABCDEF12345678");
+    assert.equal(withReceiver.receiver, CHECKSUMMED);
+  }
+  // All-lowercase carries no checksum to verify, so it stays acceptable.
+  const lowercase = parsePublicCliArgs([
+    "boost",
+    "--receiver",
+    "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+  ]);
+  if (lowercase.kind === "boost") {
+    assert.equal(lowercase.receiver, "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed");
   }
   assert.throws(() => parsePublicCliArgs(["boost", "--receiver", "not-a-wallet"]), /--receiver must be/);
+  // A transposed character in a checksummed address must not reach the installer.
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--receiver", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAde"]),
+    /EIP-55 checksum/,
+  );
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--receiver", "0x0000000000000000000000000000000000000000"]),
+    /zero address/,
+  );
   assert.throws(() => parsePublicCliArgs(["boost", "--cdn", "vercel"]), /--cdn must be/);
   assert.throws(() => parsePublicCliArgs(["boost", "--nope"]), /Unknown boost argument/);
 });
