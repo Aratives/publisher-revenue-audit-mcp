@@ -114,8 +114,26 @@ if (missingRuntimeReferences.length > 0) {
 
 await assertImportGraphClosed(files, packageDir);
 await assertNoSensitivePublicStrings(files, packageDir);
+assertBoostBundlesPacked(files);
 
 console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
+
+/**
+ * The CLI prefers the Boost installer bundled in this package because npm has already
+ * integrity-checked it; the remote download is an unverified fallback. If a pack ships
+ * without the tarballs that preference silently inverts and every publisher installs
+ * from the network instead — which is exactly what a bare `tsc` prepack produced.
+ */
+function assertBoostBundlesPacked(packedFiles) {
+  const required = ["cloudflare", "aws", "fastly"].map(cdn => `dist/assets/boost/${cdn}.tgz`);
+  const missing = required.filter(target => !packedFiles.includes(target));
+  if (!missing.length) return;
+  throw new Error(
+    `Boost installer bundles missing from the package:\n${missing.join("\n")}\n` +
+      "The CLI would fall back to the unverified remote download. Run `npm run build` " +
+      "(or ensure prepack copies runtime assets) before packing.",
+  );
+}
 
 function assertPublicPackageManifest(packageJson) {
   const allowedDependencies = new Set(["@modelcontextprotocol/sdk", "zod"]);

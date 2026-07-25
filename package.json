@@ -103,8 +103,8 @@
     "test": "tsc -p tsconfig.json && node dist/test-runner.test.js",
     "prepare:public-package": "node scripts/prepare-public-package.mjs",
     "check:public-package": "node scripts/check-public-package.mjs",
-    "prepare": "tsc -p tsconfig.json",
-    "prepack": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json && node scripts/copy-runtime-assets.mjs",
+    "prepack": "tsc -p tsconfig.json && node scripts/copy-runtime-assets.mjs",
     "smoke:cli": "node scripts/smoke-cli.mjs",
     "smoke:mcp": "node scripts/smoke-mcp.mjs",
     "inspect": "npx @modelcontextprotocol/inspector node dist/mcp/stdio.js"
