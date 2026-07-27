@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-- New `boost` command: downloads the CDN installer bundle from the hosted service and runs it (replaces the standalone sulvo-boost package idea). Public MCP tool `get_sulvo_boost_setup` returns the same guidance. Hosted service serves the vendored bundles at /boost/installers/<cdn>.tgz.
+## 0.2.0
+
+- New `boost` command: sets up Sulvo Boost on Cloudflare, AWS or Fastly. The installer bundle ships **inside this package**, so npm's integrity check covers it; the bundle is extracted and run from there. Downloading from the hosted service is now only a fallback, used when the packaged bundle is absent or `--bundle-url` / `SULVO_BOOST_BUNDLE_URL` is given — that download has nothing to verify it against, so the packaged copy is preferred. Public MCP tool `get_sulvo_boost_setup` returns the same guidance.
+- `boost --receiver` is validated as an EIP-55 checksummed address before it is baked into an edge worker, so a mistyped treasury is refused up front rather than silently collecting nothing. A rejected address turns x402 off and says so.
 - `onboarding start` accepts `--goal demand|adblock-recovery` and `--retag now|after-approval`, recording the intake journey on the workspace (mode is always `agent` from this package). The adblock-recovery goal prints Boost setup guidance.
 - New onboarding steps: `submit-site` (retag-after-approval site submission) and `set-journey` (adjust intake answers while the workspace is in draft).
 - MCP `start_sulvo_revenue_onboarding` mirrors the goal/retagTiming fields; workspace output includes the journey.
+- `check:public-package` now asserts the Boost bundles are actually present in the published artifact, so the packaged-installer path cannot regress to an unverified download without failing the release.
 
 ## 0.1.2
 
