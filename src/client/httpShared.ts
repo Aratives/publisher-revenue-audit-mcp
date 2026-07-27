@@ -9,7 +9,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function isLoopbackHttp(url: URL): boolean {
   return (
     url.protocol === "http:" &&
-    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1")
+    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1" || url.hostname === "[::1]")
   );
 }
 
@@ -45,10 +45,32 @@ export function extractApiErrorMessage(body: unknown): { code?: string; message?
   if (isRecord(body) && isRecord(body.error)) {
     const code = typeof body.error.code === "string" ? body.error.code : undefined;
     const message = typeof body.error.message === "string" ? body.error.message : undefined;
+    // Surge errors usually carry only a machine code; dropping it left the CLI printing
+    // a bare "returned HTTP 422" with no way to know what was wrong.
+    if (message || code) return { code, message };
+  }
+  if (isRecord(body)) {
+    const code = typeof body.code === "string" ? body.code : undefined;
+    const message = typeof body.message === "string" ? body.message : undefined;
     if (message) return { code, message };
+    if (Array.isArray(body.errors)) {
+      const first = body.errors.find((entry): entry is Record<string, unknown> => isRecord(entry));
+      const nestedCode = typeof first?.code === "string" ? first.code : code;
+      const nestedMessage = typeof first?.message === "string" ? first.message : undefined;
+      if (nestedMessage) return { code: nestedCode, message: nestedMessage };
+    }
   }
   if (typeof body === "string" && body.trim()) return { message: body };
   return {};
+}
+
+export function parseRetryAfterSeconds(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const retryAt = Date.parse(value);
+  if (!Number.isFinite(retryAt)) return undefined;
+  return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
 }
 
 export interface JsonRequestConfig {

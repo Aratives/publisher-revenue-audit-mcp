@@ -469,6 +469,14 @@ test("parseCliArgs supports normal Sulvo signup start", () => {
   assert.equal(command.format, "json");
 });
 
+test("parseCliArgs delegates onboarding commands to the public adapter", () => {
+  const command = parseCliArgs(["onboarding", "status", "workspace-1", "--json"]);
+  assert.deepEqual(command, {
+    kind: "onboarding",
+    argv: ["onboarding", "status", "workspace-1", "--json"],
+  });
+});
+
 test("parseCliArgs supports signup start without traffic", () => {
   const command = parseCliArgs(["signup", "start", "example.com", "--email", "publisher@example.com"]);
 

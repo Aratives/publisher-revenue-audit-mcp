@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 export const PUBLIC_PACKAGE_DIR = ".public-package";
 
 const PUBLIC_RUNTIME_DEPENDENCIES = ["@modelcontextprotocol/sdk", "zod"];
+const PUBLIC_OPTIONAL_DEPENDENCIES = ["keytar"];
 
 export async function preparePublicPackage(options = {}) {
   const packageDir = options.packageDir ?? PUBLIC_PACKAGE_DIR;
@@ -40,6 +41,12 @@ function buildPublicPackageJson(packageJson) {
     if (!version) throw new Error(`Missing required public runtime dependency: ${name}`);
     dependencies[name] = version;
   }
+  const optionalDependencies = {};
+  for (const name of PUBLIC_OPTIONAL_DEPENDENCIES) {
+    const version = packageJson.optionalDependencies?.[name];
+    if (!version) throw new Error(`Missing required public optional dependency: ${name}`);
+    optionalDependencies[name] = version;
+  }
 
   return copyDefinedProperties({
     name: packageJson.name,
@@ -58,6 +65,7 @@ function buildPublicPackageJson(packageJson) {
     engines: packageJson.engines,
     publishConfig: { access: "public" },
     dependencies,
+    optionalDependencies,
   });
 }
 

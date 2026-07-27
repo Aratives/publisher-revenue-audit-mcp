@@ -68,6 +68,9 @@ export class RedisOAuthStore implements OAuthStore {
   async peekPending(ticket: string): Promise<PendingAuthorization | undefined> {
     return this.read<PendingAuthorization>(await this.redis.get(k.pending(ticket)));
   }
+  async consumePending(ticket: string): Promise<PendingAuthorization | undefined> {
+    return this.read<PendingAuthorization>(await this.redis.getDel(k.pending(ticket)));
+  }
   async deletePending(ticket: string): Promise<void> {
     await this.redis.del(k.pending(ticket));
   }

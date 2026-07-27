@@ -40,6 +40,57 @@ test("HTTP backend exposes health and unauthenticated audit endpoint", async () 
   }
 });
 
+test("HTTP backend issues stateless, authenticated audit artifacts", async () => {
+  const server = createAuditHttpServer({
+    runAudit: async () => ({
+      ...sampleReport,
+      findings: [{
+        status: "warn",
+        title: "Example finding",
+        evidence: "public evidence",
+        impact: "material",
+        recommendation: "fix it",
+        confidence: "high",
+      }],
+    }),
+    artifactSigningKey: "artifact-signing-test-key",
+    internalApiKey: "internal-test-key",
+    artifactTtlMs: 60_000,
+  });
+  await listen(server);
+  try {
+    const baseUrl = getBaseUrl(server);
+    const audit = await fetch(`${baseUrl}/v1/publisher-revenue-audits`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { domain: "example.com" } }),
+    });
+    const result = await audit.json() as { auditArtifactId: string };
+    assert.match(result.auditArtifactId, /^paa1\./);
+
+    const unauthorized = await fetch(`${baseUrl}/internal/audit-artifacts/${encodeURIComponent(result.auditArtifactId)}`);
+    assert.equal(unauthorized.status, 401);
+
+    const resolved = await fetch(
+      `${baseUrl}/internal/audit-artifacts/${encodeURIComponent(result.auditArtifactId)}`,
+      { headers: { "x-auth": "internal-test-key" } },
+    );
+    assert.equal(resolved.status, 200);
+    const artifact = await resolved.json() as { domain: string; findings: Array<Record<string, string>> };
+    assert.equal(artifact.domain, "example.com");
+    assert.equal(artifact.findings.length, 1);
+    assert.deepEqual(Object.keys(artifact.findings[0] ?? {}).sort(), ["code", "id", "label", "severity"]);
+
+    const tampered = `${result.auditArtifactId.slice(0, -1)}x`;
+    const invalid = await fetch(`${baseUrl}/internal/audit-artifacts/${encodeURIComponent(tampered)}`, {
+      headers: { "x-auth": "internal-test-key" },
+    });
+    assert.equal(invalid.status, 410);
+  } finally {
+    await close(server);
+  }
+});
+
 test("HTTP backend returns stable error envelopes", async () => {
   const server = createAuditHttpServer({ maxBodyBytes: 10, runAudit: async () => sampleReport });
   await listen(server);

@@ -5,14 +5,24 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
-import { createMcpHttpApp, dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit } from "./http.js";
-import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore } from "./oauthStore.js";
+import { createMcpHttpApp, dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit, requiredScopeForMcpRequest } from "./http.js";
+import { ACCESS_TOKEN_PREFIX, encryptSecret, InMemoryOAuthStore, nowSeconds } from "./oauthStore.js";
 import { sulvoApiKeyForRequest } from "./server.js";
 import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
 import type { RevenueAuditReport } from "../audit/types.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
   return { token: "t", clientId, scopes: [], extra: sulvoApiKey ? { sulvoApiKey } : {} };
+}
+
+function testProvider(store = new InMemoryOAuthStore()): SulvoOAuthProvider {
+  return new SulvoOAuthProvider({
+    store,
+    connectorAuthorizationServerUrl: new URL("http://localhost:9090/connector/oauth"),
+    connectorClientId: "https://mcp.sulvo.com/client-metadata.json",
+    connectorRedirectUrl: new URL("http://localhost/oauth/callback"),
+    fetchImpl: async () => Response.json({ error: "unused" }, { status: 400 }),
+  });
 }
 
 test("ownerSubject binds a session to (clientId, key) and resists boundary collisions", () => {
@@ -24,6 +34,17 @@ test("ownerSubject binds a session to (clientId, key) and resists boundary colli
   // A missing/empty principal is stable but distinct from a real one.
   assert.equal(ownerSubject(undefined), ownerSubject(auth("")));
   assert.notEqual(ownerSubject(undefined), ownerSubject(auth("c1", "k1")));
+});
+
+test("ownerSubject binds connector sessions to subject and account, not the rotating connector token", () => {
+  const connector = (token: string, accountId = "account-1"): AuthInfo => ({
+    token: "mcp-token",
+    clientId: "client-1",
+    scopes: ["onboarding:read"],
+    extra: { connectorToken: token, connectorSubject: "user-1", connectorAccountId: accountId },
+  });
+  assert.equal(ownerSubject(connector("connector-1")), ownerSubject(connector("connector-2")));
+  assert.notEqual(ownerSubject(connector("connector-1")), ownerSubject(connector("connector-1", "account-2")));
 });
 
 test("perIpRateLimit allows N per window, then 429s, with an independent bucket per IP", () => {
@@ -113,10 +134,7 @@ test("sulvoApiKeyForRequest prefers the per-request auth key, else the env", () 
 });
 
 test("createMcpHttpApp mounts the unauthenticated audit POST route on the branded host app", async () => {
-  const provider = new SulvoOAuthProvider({
-    store: new InMemoryOAuthStore(),
-    validateSulvoApiKey: async () => true,
-  });
+  const provider = testProvider();
   const app = createMcpHttpApp({
     provider,
     issuerUrl: new URL("http://localhost"),
@@ -140,6 +158,11 @@ test("createMcpHttpApp mounts the unauthenticated audit POST route on the brande
     assert.equal(response.status, 200);
     const body = await response.json() as { report?: RevenueAuditReport };
     assert.equal(body.report?.domain, "example.com");
+    const metadataResponse = await fetch(`http://127.0.0.1:${address.port}/client-metadata.json`);
+    assert.equal(metadataResponse.status, 200);
+    const metadata = await metadataResponse.json() as { client_id?: string; redirect_uris?: string[] };
+    assert.equal(metadata.client_id, "http://localhost/client-metadata.json");
+    assert.deepEqual(metadata.redirect_uris, ["http://localhost/oauth/callback"]);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
@@ -148,7 +171,7 @@ test("createMcpHttpApp mounts the unauthenticated audit POST route on the brande
 });
 
 test("createMcpHttpApp allows UNAUTHENTICATED MCP connections (audit/signup public; report tools self-gate)", async () => {
-  const provider = new SulvoOAuthProvider({ store: new InMemoryOAuthStore(), validateSulvoApiKey: async () => true });
+  const provider = testProvider();
   const app = createMcpHttpApp({
     provider,
     issuerUrl: new URL("http://localhost"),
@@ -182,6 +205,107 @@ test("createMcpHttpApp allows UNAUTHENTICATED MCP connections (audit/signup publ
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
+});
+
+test("hosted MCP keeps public discovery/calls anonymous, challenges protected tools, then upgrades the same session", async () => {
+  const store = new InMemoryOAuthStore();
+  const provider = testProvider(store);
+  const makeServer = () => {
+    const server = new McpServer({ name: "scope-test", version: "0.1.0" });
+    server.tool("run_publisher_revenue_audit", "public", {}, async () => ({ content: [{ type: "text", text: "public" }] }));
+    server.tool("start_sulvo_revenue_onboarding", "protected", {}, async () => ({ content: [{ type: "text", text: "protected" }] }));
+    return server;
+  };
+  const app = createMcpHttpApp({ provider, issuerUrl: new URL("http://localhost"), makeServer, audit: false });
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+    const baseHeaders = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const initialize = await fetch(endpoint, {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+      }),
+    });
+    assert.equal(initialize.status, 200);
+    const sessionId = initialize.headers.get("mcp-session-id");
+    assert.ok(sessionId);
+    const sessionHeaders = { ...baseHeaders, "mcp-session-id": sessionId };
+
+    const list = await fetch(endpoint, {
+      method: "POST",
+      headers: sessionHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    assert.equal(list.status, 200, "tool listing must remain anonymous");
+
+    const publicCall = await fetch(endpoint, {
+      method: "POST",
+      headers: sessionHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "run_publisher_revenue_audit", arguments: {} } }),
+    });
+    assert.equal(publicCall.status, 200, "public tools must dispatch without a bearer");
+
+    const protectedCallBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "start_sulvo_revenue_onboarding", arguments: {} },
+    });
+    const challenged = await fetch(endpoint, { method: "POST", headers: sessionHeaders, body: protectedCallBody });
+    assert.equal(challenged.status, 401);
+    const challenge = challenged.headers.get("www-authenticate") ?? "";
+    assert.match(challenge, /scope="onboarding:write"/);
+    assert.match(challenge, /resource_metadata=/);
+
+    const mcpToken = ACCESS_TOKEN_PREFIX + "step-up";
+    await store.saveAccessToken(mcpToken, {
+      clientId: "mcp-client",
+      scopes: ["onboarding:read", "onboarding:write"],
+      expiresAt: nowSeconds() + 600,
+      credential: {
+        encryptedConnectorToken: encryptSecret("surge-connector-token"),
+        connectorSubject: "user-1",
+        connectorAccountId: "account-1",
+        connectorExpiresAt: nowSeconds() + 600,
+      },
+    });
+    const authorized = await fetch(endpoint, {
+      method: "POST",
+      headers: { ...sessionHeaders, authorization: `Bearer ${mcpToken}` },
+      body: protectedCallBody,
+    });
+    assert.equal(authorized.status, 200, "the existing anonymous session must accept step-up and retry");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
+test("protected onboarding tool scope mapping distinguishes reads from mutations", () => {
+  const call = (name: string) => requiredScopeForMcpRequest({ method: "tools/call", params: { name } });
+  assert.equal(call("get_sulvo_revenue_onboarding_status"), "onboarding:read");
+  assert.equal(call("start_sulvo_revenue_onboarding"), "onboarding:write");
+  assert.equal(call("review_sulvo_placement_recommendations"), "onboarding:write");
+  assert.equal(call("verify_sulvo_placement_installation"), "onboarding:write");
+  assert.equal(call("lock_sulvo_placement_revision"), "onboarding:write");
+  assert.equal(call("run_publisher_revenue_audit"), undefined);
+  assert.equal(requiredScopeForMcpRequest({ method: "tools/list" }), undefined);
+
+  // A JSON-RPC batch (array) must be gated by the HIGHEST scope among its protected tool calls, so a
+  // write tool can't be smuggled past optional auth by wrapping it in a one-element array.
+  const batchCall = (...names: string[]) =>
+    requiredScopeForMcpRequest(names.map((name) => ({ method: "tools/call", params: { name } })));
+  assert.equal(batchCall("submit_sulvo_activation_workspace"), "onboarding:write");
+  assert.equal(batchCall("get_sulvo_revenue_onboarding_status"), "onboarding:read");
+  assert.equal(batchCall("get_sulvo_revenue_onboarding_status", "rollback_sulvo_activation"), "onboarding:write");
+  assert.equal(batchCall("run_publisher_revenue_audit"), undefined);
+  assert.equal(requiredScopeForMcpRequest([]), undefined);
 });
 
 test("makeSulvoApiKeyValidator is fail-closed: only a fully-approved key passes", async () => {

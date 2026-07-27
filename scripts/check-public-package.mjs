@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { preparePublicPackage } from "./prepare-public-package.mjs";
@@ -37,8 +38,13 @@ const requiredFiles = [
   "dist/client/remote.js",
   "dist/client/responseBody.js",
   "dist/client/httpShared.js",
+  "dist/client/onboardingClient.js",
+  "dist/client/connectorAuth.js",
+  "dist/client/connectorCredentials.js",
+  "dist/contracts/onboardingV1.js",
   "dist/signup/accountApplication.js",
   "dist/mcp/publicServer.js",
+  "dist/mcp/onboardingTools.js",
   "dist/mcp/stdio.js",
   "dist/audit/output.js",
   "README.md",
@@ -108,8 +114,26 @@ if (missingRuntimeReferences.length > 0) {
 
 await assertImportGraphClosed(files, packageDir);
 await assertNoSensitivePublicStrings(files, packageDir);
+assertBoostBundlesPacked(files);
 
 console.log(`Public package check passed. ${files.length} files included, private engine omitted.`);
+
+/**
+ * The CLI prefers the Boost installer bundled in this package because npm has already
+ * integrity-checked it; the remote download is an unverified fallback. If a pack ships
+ * without the tarballs that preference silently inverts and every publisher installs
+ * from the network instead — which is exactly what a bare `tsc` prepack produced.
+ */
+function assertBoostBundlesPacked(packedFiles) {
+  const required = ["cloudflare", "aws", "fastly"].map(cdn => `dist/assets/boost/${cdn}.tgz`);
+  const missing = required.filter(target => !packedFiles.includes(target));
+  if (!missing.length) return;
+  throw new Error(
+    `Boost installer bundles missing from the package:\n${missing.join("\n")}\n` +
+      "The CLI would fall back to the unverified remote download. Run `npm run build` " +
+      "(or ensure prepack copies runtime assets) before packing.",
+  );
+}
 
 function assertPublicPackageManifest(packageJson) {
   const allowedDependencies = new Set(["@modelcontextprotocol/sdk", "zod"]);
@@ -119,7 +143,13 @@ function assertPublicPackageManifest(packageJson) {
     throw new Error(`Public package declares non-adapter runtime dependencies:\n${forbiddenDependencies.join("\n")}`);
   }
 
-  const forbiddenTopLevelFields = ["devDependencies", "optionalDependencies", "scripts"];
+  const allowedOptionalDependencies = new Set(["keytar"]);
+  const optionalDependencies = Object.keys(packageJson.optionalDependencies ?? {});
+  const forbiddenOptionalDependencies = optionalDependencies.filter((dependency) => !allowedOptionalDependencies.has(dependency));
+  if (forbiddenOptionalDependencies.length > 0) {
+    throw new Error(`Public package declares unsupported optional dependencies:\n${forbiddenOptionalDependencies.join("\n")}`);
+  }
+  const forbiddenTopLevelFields = ["devDependencies", "scripts"];
   const presentForbiddenFields = forbiddenTopLevelFields.filter((field) => packageJson[field] !== undefined);
   if (presentForbiddenFields.length > 0) {
     throw new Error(`Public package manifest includes consumer-unnecessary fields:\n${presentForbiddenFields.join("\n")}`);
@@ -180,7 +210,6 @@ async function assertNoSensitivePublicStrings(packedFiles, packageDir) {
     /railway/i,
     /up\.railway\.app/i,
     /publisher-revenue-audit-mcp-production/i,
-    /surge\.sulvo\.com\/api/i,
     /SULVO_API_KEY/i,
     /SULVO_API_URL/i,
     /github\.com\/Aratives\/publisher-revenue-audit-mcp/i,
@@ -306,10 +335,19 @@ function runSelfTest() {
 
 async function runNpm(args) {
   const npmCli = process.env.npm_execpath;
-  if (npmCli) {
+  if (npmCli && /(?:^|[\\/])npm-cli\.js$/i.test(npmCli)) {
     if (/\.(?:cmd|bat|ps1)$/i.test(npmCli)) return run(npmCli, args, true);
     return run(process.execPath, [npmCli, ...args], false);
   }
+  // `pnpm run` sets npm_execpath to pnpm itself. Its pack command interleaves
+  // lifecycle output with --json, so prefer Node's colocated npm CLI when present.
+  const bundledNpmCli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  if (existsSync(bundledNpmCli)) return run(process.execPath, [bundledNpmCli, ...args], false);
+  const pathNpmCli = (process.env.PATH ?? "")
+    .split(delimiter)
+    .map((entry) => join(entry, "node_modules", "npm", "bin", "npm-cli.js"))
+    .find(existsSync);
+  if (pathNpmCli) return run(process.execPath, [pathNpmCli, ...args], false);
   try {
     return await run("npm", args, true);
   } catch (error) {

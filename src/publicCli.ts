@@ -5,7 +5,26 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatRevenueAuditReport } from "./audit/output.js";
+import { validateReceiver } from "./eip55.js";
 import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
+import {
+  createActivationWorkspace,
+  getActivationWorkspace,
+  invokeActivationWorkspaceAction,
+  type ActivationWorkspaceStatus,
+  type OnboardingClientOptions,
+} from "./client/onboardingClient.js";
+import { formatWorkspace } from "./mcp/onboardingTools.js";
+import {
+  beginConnectorDeviceAuthorization,
+  loginWithConnectorBrowserAuthorization,
+  pollConnectorDeviceAuthorization,
+} from "./client/connectorAuth.js";
+import {
+  createStoredConnectorAccessTokenProvider,
+  deleteConnectorCredentials,
+  saveConnectorCredentials,
+} from "./client/connectorCredentials.js";
 import {
   applyForSulvoAccount,
   createSulvoSignupAccount,
@@ -41,7 +60,7 @@ export const PUBLIC_CLI_EXIT = {
 
 type SignupFormat = "markdown" | "json";
 
-type PublicCliCommand =
+export type PublicCliCommand =
   | { kind: "help" }
   | {
       kind: "audit";
@@ -92,6 +111,28 @@ type PublicCliCommand =
       options: SulvoAccountApplicationOptions;
       format: SignupFormat;
       outputPath?: string;
+    }
+  | {
+      kind: "boost";
+      cdn?: "cloudflare" | "aws" | "fastly";
+      dir?: string;
+      bundleBaseUrl?: string;
+      receiver?: string;
+      format: SignupFormat;
+    }
+  | {
+      kind: "onboarding";
+      operation: "login" | "logout" | "start" | "status" | "action";
+      domain?: string;
+      workspaceId?: string;
+      action?: string;
+      input: Record<string, unknown>;
+      options: OnboardingClientOptions;
+      authorizationServerUrl?: string;
+      credentialPath?: string;
+      headless?: boolean;
+      format: SignupFormat;
+      outputPath?: string;
     };
 
 class CliUsageError extends Error {
@@ -116,6 +157,81 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
       });
       await writeOutput(formatRevenueAuditReport(report, command.format, { compact: command.compact }), command.outputPath);
       return exitForAuditReport(report);
+    }
+
+    if (command.kind === "boost") {
+      return runBoostSetup(command);
+    }
+
+    if (command.kind === "onboarding") {
+      if (command.operation === "login") {
+        const tokens = command.headless
+          ? await loginWithDeviceAuthorization(command.authorizationServerUrl)
+          : await loginWithConnectorBrowserAuthorization({}, { authorizationServerUrl: command.authorizationServerUrl });
+        const savedAt = await saveConnectorCredentials(tokens, command.credentialPath);
+        await writeOutput(
+          command.format === "json"
+            ? JSON.stringify({ status: "connected", credentialPath: savedAt, scopes: tokens.scopes, expiresAt: tokens.expiresAt }, null, 2)
+            : `Sulvo onboarding connected. Credentials saved to ${savedAt}.`,
+          command.outputPath,
+        );
+        return PUBLIC_CLI_EXIT.success;
+      }
+      if (command.operation === "logout") {
+        const removed = await deleteConnectorCredentials(command.credentialPath);
+        await writeOutput(
+          command.format === "json" ? JSON.stringify({ status: "disconnected", removed }, null, 2) : "Sulvo onboarding disconnected.",
+          command.outputPath,
+        );
+        return PUBLIC_CLI_EXIT.success;
+      }
+      const requestOptions = await withStoredConnectorToken(
+        command.options,
+        command.credentialPath,
+        command.authorizationServerUrl,
+      );
+      let result: ActivationWorkspaceStatus;
+      if (command.operation === "start") {
+        result = await createActivationWorkspace(
+          {
+            domain: command.domain!,
+            auditArtifactId: stringValue(command.input.auditArtifactId),
+            journey: {
+              mode: "agent",
+              ...(command.input.goal ? { goal: command.input.goal as "demand" | "adblock_recovery" } : {}),
+              ...(command.input.retagTiming
+                ? { retagTiming: command.input.retagTiming as "now" | "after_approval" }
+                : {}),
+            },
+          },
+          requestOptions,
+        );
+      } else if (command.operation === "status") {
+        result = await getActivationWorkspace(command.workspaceId!, requestOptions);
+      } else {
+        result = await invokeActivationWorkspaceAction(
+          command.workspaceId!,
+          command.action!,
+          command.input,
+          requestOptions,
+        );
+      }
+      const boostNote =
+        command.operation === "start" && command.input.goal === "adblock_recovery"
+          ? [
+              "",
+              "",
+              "## Boost setup",
+              "Your goal is recovering ad-blocked impressions — that is Sulvo Boost (first-party serving from your own CDN).",
+              "Run `publisher-revenue-audit boost` (optionally --cdn cloudflare|aws|fastly) — it downloads the installer for your CDN and walks the deploy.",
+              "The installer asks for your Sulvo account id (ai) shown in this workspace's dashboard.",
+            ].join("\n")
+          : "";
+      await writeOutput(
+        command.format === "json" ? JSON.stringify(result, null, 2) : formatWorkspace(result) + boostNote,
+        command.outputPath,
+      );
+      return PUBLIC_CLI_EXIT.success;
     }
 
     const result = await runSignupCommand(command);
@@ -147,6 +263,10 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       return parseApplyCommand(rest);
     case "signup":
       return parseSignupCommand(rest);
+    case "onboarding":
+      return parseOnboardingCommand(rest);
+    case "boost":
+      return parseBoostCommand(rest);
     case "checklist":
     case "benchmarks":
     case "ad-unit":
@@ -157,6 +277,341 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       if (command?.startsWith("-")) throw new CliUsageError(`Unknown option: ${command}`);
       return parseAuditCommand(argv);
   }
+}
+
+const ONBOARDING_ACTIONS: Record<string, string> = {
+  "attach-audit": "attach_audit",
+  "connect-provider": "request_provider_connection",
+  "import-units": "import_provider_units",
+  "save-plan": "save_placement_plan",
+  "review-recommendations": "review_recommendations",
+  "map-backup": "map_placement_backup",
+  installation: "get_installation",
+  "verify-installation": "verify_installation",
+  lock: "lock_revision",
+  preflight: "run_preflight",
+  "verify-ownership": "verify_ownership",
+  submit: "submit_for_approval",
+  "submit-site": "submit_site_for_approval",
+  "set-journey": "set_journey",
+  rollback: "rollback",
+  smoke: "get_smoke_status",
+};
+
+const BOOST_CDNS = ["cloudflare", "aws", "fastly"] as const;
+const DEFAULT_BOOST_BUNDLE_BASE_URL = "https://publisher-revenue-audit.sulvo.com/boost/installers";
+
+function parseBoostCommand(args: string[]): PublicCliCommand {
+  if (hasHelpFlag(args)) return { kind: "help" };
+  let cdn: "cloudflare" | "aws" | "fastly" | undefined;
+  let dir: string | undefined;
+  let bundleBaseUrl: string | undefined;
+  let receiver: string | undefined;
+  let format: SignupFormat = "markdown";
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]!;
+    if (value === "--cdn") {
+      const chosen = String(args[++index] || "").toLowerCase();
+      if (!(BOOST_CDNS as readonly string[]).includes(chosen)) {
+        throw new CliUsageError("--cdn must be cloudflare, aws, or fastly.");
+      }
+      cdn = chosen as typeof cdn;
+    } else if (value === "--dir") dir = String(args[++index] || "");
+    else if (value === "--bundle-url") bundleBaseUrl = String(args[++index] || "");
+    else if (value === "--receiver") {
+      const wallet = String(args[++index] || "");
+      // Same EIP-55 check the installers apply, so a mistyped treasury fails here
+      // instead of after downloading and running an installer.
+      const check = validateReceiver(wallet);
+      if (!check.ok) {
+        throw new CliUsageError(
+          `--receiver must be a 0x… EVM address (your USDC treasury for x402). ${check.reason}.` +
+            (check.suggestion ? ` Did you mean: ${check.suggestion}` : ""),
+        );
+      }
+      receiver = check.address;
+    } else if (value === "--json") format = "json";
+    else if ((BOOST_CDNS as readonly string[]).includes(value.toLowerCase())) {
+      cdn = value.toLowerCase() as typeof cdn;
+    } else throw new CliUsageError(`Unknown boost argument: ${value}`);
+  }
+  return { kind: "boost", cdn, dir, bundleBaseUrl, receiver, format };
+}
+
+async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" }>): Promise<number> {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, writeFileSync, existsSync, rmSync, copyFileSync } = await import("node:fs");
+  const path = await import("node:path");
+  const readline = await import("node:readline");
+
+  let cdn = command.cdn;
+  if (!cdn) {
+    if (!process.stdin.isTTY) {
+      process.stderr.write("No terminal available for the CDN prompt — pass --cdn cloudflare|aws|fastly.\n");
+      return PUBLIC_CLI_EXIT.usage;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await new Promise<string>((resolve) =>
+      rl.question("Where does your site's DNS/CDN run?\n  1) Cloudflare\n  2) AWS\n  3) Fastly\nChoose 1-3: ", resolve),
+    );
+    rl.close();
+    const byNumber: Record<string, (typeof BOOST_CDNS)[number]> = { 1: "cloudflare", 2: "aws", 3: "fastly" };
+    const normalized = byNumber[answer.trim()] || (answer.trim().toLowerCase() as (typeof BOOST_CDNS)[number]);
+    if (!(BOOST_CDNS as readonly string[]).includes(normalized)) {
+      process.stderr.write("Unrecognized choice.\n");
+      return PUBLIC_CLI_EXIT.usage;
+    }
+    cdn = normalized;
+  }
+
+  const baseUrl = (command.bundleBaseUrl || process.env.SULVO_BOOST_BUNDLE_URL || DEFAULT_BOOST_BUNDLE_BASE_URL).replace(/\/+$/, "");
+  const bundleUrl = `${baseUrl}/${cdn}.tgz`;
+  const workDir = path.resolve(command.dir || `sulvo-boost-${cdn}`);
+  const run = (executable: string, runArgs: string[], extraEnv?: Record<string, string>) =>
+    spawnSync(executable, runArgs, {
+      cwd: workDir,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    }).status === 0;
+
+  if (existsSync(workDir)) {
+    process.stdout.write(`Reusing existing ${workDir} (delete it for a fresh copy).\n`);
+  } else {
+    // Prefer the copy shipped inside this package: npm already integrity-checked it on
+    // install, and it matches the CLI version. The remote download has no digest to pin
+    // against, so it is a fallback (and the only path when a bundle was not shipped).
+    const localBundle = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "assets",
+      "boost",
+      `${cdn}.tgz`,
+    );
+    const useLocal = !command.bundleBaseUrl && !process.env.SULVO_BOOST_BUNDLE_URL && existsSync(localBundle);
+
+    mkdirSync(workDir, { recursive: true });
+    const archivePath = path.join(workDir, "installer.tgz");
+
+    if (useLocal) {
+      process.stdout.write(`Using the ${cdn} Boost installer bundled with this package...\n`);
+      copyFileSync(localBundle, archivePath);
+    } else {
+      process.stdout.write(`Downloading the ${cdn} Boost installer from ${bundleUrl}...\n`);
+      const response = await fetch(bundleUrl);
+      if (!response.ok) {
+        process.stderr.write(`Could not download ${bundleUrl} (HTTP ${response.status}).\n`);
+        return PUBLIC_CLI_EXIT.runtimeError;
+      }
+      writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+    }
+    // System tar ships with Windows 10+, macOS, and Linux.
+    if (!run("tar", ["-xzf", "installer.tgz"])) {
+      process.stderr.write("Could not extract the installer — is `tar` available on this machine?\n");
+      return PUBLIC_CLI_EXIT.runtimeError;
+    }
+    rmSync(archivePath, { force: true });
+    process.stdout.write(`Installer extracted to ${workDir}\n`);
+  }
+
+  process.stdout.write("Installing dependencies...\n");
+  if (!run("npm", ["install", "--no-audit", "--no-fund"])) {
+    process.stderr.write("npm install failed — fix the error above and rerun.\n");
+    return PUBLIC_CLI_EXIT.runtimeError;
+  }
+  process.stdout.write("\nStarting the Boost installer (it asks for zone, host, and your Sulvo account id)...\n");
+  // The installer reads STABLECOIN_RECEIVER from the environment (all CDN bundles:
+  // enables x402 agent payments + wallet contributions to that treasury).
+  const installerEnv = command.receiver ? { STABLECOIN_RECEIVER: command.receiver } : undefined;
+  return run("node", ["install.mjs"], installerEnv) ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
+}
+
+function parseOnboardingCommand(args: string[]): PublicCliCommand {
+  if (args.length === 0 || hasHelpFlag(args)) return { kind: "help" };
+  const operationName = args[0]!;
+  const positionals: string[] = [];
+  const input: Record<string, unknown> = {};
+  const options: OnboardingClientOptions = {};
+  let format: SignupFormat = "markdown";
+  let outputPath: string | undefined;
+  let authorizationServerUrl: string | undefined;
+  let credentialPath: string | undefined;
+  let headless = false;
+
+  for (let index = 1; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    switch (arg) {
+      case "--audit-artifact-id":
+        input.auditArtifactId = readValue(args, ++index, arg);
+        break;
+      case "--goal": {
+        const goal = readValue(args, ++index, arg);
+        if (goal !== "demand" && goal !== "adblock-recovery") {
+          throw new CliUsageError("--goal must be demand or adblock-recovery.");
+        }
+        input.goal = goal === "adblock-recovery" ? "adblock_recovery" : goal;
+        break;
+      }
+      case "--retag": {
+        const retag = readValue(args, ++index, arg);
+        if (retag !== "now" && retag !== "after-approval") {
+          throw new CliUsageError("--retag must be now or after-approval.");
+        }
+        input.retagTiming = retag === "after-approval" ? "after_approval" : retag;
+        break;
+      }
+      case "--provider": {
+        const provider = readValue(args, ++index, arg);
+        if (provider !== "gam" && provider !== "adsense") throw new CliUsageError("--provider must be gam or adsense.");
+        input.provider = provider;
+        break;
+      }
+      case "--expected-version":
+        input.expectedVersion = parseInteger(readValue(args, ++index, arg), arg, 1, Number.MAX_SAFE_INTEGER);
+        break;
+      case "--revision-id":
+        input.revisionId = readValue(args, ++index, arg);
+        break;
+      case "--stable-placement-id":
+        input.stablePlacementId = readValue(args, ++index, arg);
+        break;
+      case "--provider-id":
+        input.providerId = readValue(args, ++index, arg);
+        break;
+      case "--reason":
+        input.reason = readValue(args, ++index, arg);
+        break;
+      case "--data-json": {
+        const value = readValue(args, ++index, arg);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          throw new CliUsageError("--data-json must contain a valid JSON object.");
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new CliUsageError("--data-json must contain a JSON object.");
+        }
+        Object.assign(input, parsed);
+        break;
+      }
+      case "--idempotency-key":
+        options.idempotencyKey = readValue(args, ++index, arg);
+        break;
+      case "--onboarding-api-url":
+        options.apiUrl = readValue(args, ++index, arg);
+        break;
+      case "--onboarding-timeout-ms":
+        options.timeoutMs = parseInteger(readValue(args, ++index, arg), arg, 1_000, 120_000);
+        break;
+      case "--auth-url":
+        authorizationServerUrl = readValue(args, ++index, arg);
+        break;
+      case "--credentials":
+        credentialPath = readValue(args, ++index, arg);
+        break;
+      case "--credential-profile":
+        credentialPath = readValue(args, ++index, arg);
+        break;
+      case "--headless":
+        headless = true;
+        break;
+      case "--token-env": {
+        const name = readValue(args, ++index, arg);
+        const token = process.env[name]?.trim();
+        if (!token) throw new CliUsageError(`Environment variable ${name} is not set.`);
+        options.accessToken = token;
+        break;
+      }
+      case "--json":
+        format = "json";
+        break;
+      case "--markdown":
+        format = "markdown";
+        break;
+      case "--out":
+        outputPath = readValue(args, ++index, arg);
+        break;
+      default:
+        throw new CliUsageError(`Unknown onboarding option: ${arg}`);
+    }
+  }
+
+  if (operationName === "login" || operationName === "logout") {
+    if (positionals.length !== 0) throw new CliUsageError(`onboarding ${operationName} does not accept a positional value.`);
+    return {
+      kind: "onboarding",
+      operation: operationName,
+      input,
+      options,
+      authorizationServerUrl,
+      credentialPath,
+      headless,
+      format,
+      outputPath,
+    };
+  }
+
+  if (input.retagTiming !== undefined && input.goal !== "demand") {
+    throw new CliUsageError("--retag requires --goal demand.");
+  }
+  if (operationName === "start") {
+    if (positionals.length !== 1) throw new CliUsageError("onboarding start requires one publisher domain.");
+    return { kind: "onboarding", operation: "start", domain: positionals[0], input, options, authorizationServerUrl, credentialPath, format, outputPath };
+  }
+  if (operationName === "status") {
+    if (positionals.length !== 1) throw new CliUsageError("onboarding status requires one workspace id.");
+    return { kind: "onboarding", operation: "status", workspaceId: positionals[0], input, options, authorizationServerUrl, credentialPath, format, outputPath };
+  }
+  const action = ONBOARDING_ACTIONS[operationName];
+  if (!action) throw new CliUsageError(`Unknown onboarding step: ${operationName}`);
+  if (positionals.length !== 1) throw new CliUsageError(`onboarding ${operationName} requires one workspace id.`);
+  if (operationName === "attach-audit" && typeof input.auditArtifactId !== "string") {
+    throw new CliUsageError("onboarding attach-audit requires --audit-artifact-id.");
+  }
+  if (operationName === "connect-provider" && typeof input.provider !== "string") {
+    throw new CliUsageError("onboarding connect-provider requires --provider gam|adsense.");
+  }
+  if (["attach-audit", "import-units", "review-recommendations", "save-plan", "map-backup", "lock", "submit", "submit-site", "set-journey"].includes(operationName)) {
+    if (!Number.isInteger(input.expectedVersion)) {
+      throw new CliUsageError(`onboarding ${operationName} requires --expected-version.`);
+    }
+  }
+  if (operationName === "import-units" && typeof input.provider !== "string") {
+    throw new CliUsageError("onboarding import-units requires --provider gam|adsense.");
+  }
+  if (operationName === "save-plan" && (typeof input.payload !== "object" || input.payload === null)) {
+    throw new CliUsageError("onboarding save-plan requires payload in --data-json.");
+  }
+  if (
+    operationName === "map-backup" &&
+    (typeof input.stablePlacementId !== "string" ||
+      typeof input.provider !== "string" ||
+      typeof input.providerId !== "string")
+  ) {
+    throw new CliUsageError(
+      "onboarding map-backup requires --stable-placement-id, --provider, and --provider-id.",
+    );
+  }
+  if (["lock", "submit"].includes(operationName) && typeof input.revisionId !== "string") {
+    throw new CliUsageError(`onboarding ${operationName} requires --revision-id.`);
+  }
+  return {
+    kind: "onboarding",
+    operation: "action",
+    workspaceId: positionals[0],
+    action,
+    input,
+    options,
+    authorizationServerUrl,
+    credentialPath,
+    headless,
+    format,
+    outputPath,
+  };
 }
 
 function parseAuditCommand(args: string[]): PublicCliCommand {
@@ -575,7 +1030,12 @@ function parseSignupSharedOption(args: string[], index: number, state: SignupPar
   }
 }
 
-async function runSignupCommand(command: Exclude<PublicCliCommand, { kind: "help" | "audit" }>): Promise<SulvoSignupResult> {
+async function runSignupCommand(
+  command: Exclude<
+    PublicCliCommand,
+    { kind: "help" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" }
+  >,
+): Promise<SulvoSignupResult> {
   switch (command.kind) {
     case "apply":
       return applyForSulvoAccount(command.input, command.options);
@@ -646,6 +1106,30 @@ function parseInteger(value: string, flag: string, min: number, max: number): nu
   return parsed;
 }
 
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+async function withStoredConnectorToken(
+  options: OnboardingClientOptions,
+  credentialPath?: string,
+  authorizationServerUrl?: string,
+): Promise<OnboardingClientOptions> {
+  if (options.accessToken || process.env.SULVO_CONNECTOR_TOKEN?.trim()) return options;
+  return {
+    ...options,
+    accessTokenProvider: createStoredConnectorAccessTokenProvider(credentialPath, { authorizationServerUrl }),
+  };
+}
+
+async function loginWithDeviceAuthorization(authorizationServerUrl?: string) {
+  const grant = await beginConnectorDeviceAuthorization({}, { authorizationServerUrl });
+  await writeToStderr(
+    `Open ${grant.verificationUriComplete ?? grant.verificationUri} and confirm code ${grant.userCode}. Waiting for approval...\n`,
+  );
+  return pollConnectorDeviceAuthorization(grant);
+}
+
 function readValue(args: string[], index: number, flag: string): string {
   const value = args[index];
   if (!value || value.startsWith("-")) throw new CliUsageError(`${flag} requires a value.`);
@@ -698,6 +1182,14 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit signup verify-ads-txt --user-id value",
     "  publisher-revenue-audit signup status --user-id value",
     "  publisher-revenue-audit signup documents --user-id value --adsense-file path --earnings-file path --create-tagless-unit true|false",
+    "  publisher-revenue-audit onboarding login | logout",
+    "  publisher-revenue-audit onboarding start <domain> [--audit-artifact-id value] [--goal demand|adblock-recovery] [--retag now|after-approval]",
+    "  publisher-revenue-audit onboarding status <workspace-id>",
+    "  publisher-revenue-audit onboarding connect-provider <workspace-id> --provider gam|adsense",
+    "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
+    "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
+    "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
+    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path] [--receiver 0x…]   (set up Sulvo Boost first-party serving; --receiver = USDC treasury enabling x402 agent payments)",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",
@@ -713,6 +1205,22 @@ export function publicUsageText(): string {
     "  --signup-api-url URL",
     "  --signup-timeout-ms MS",
     "  --out path",
+    "",
+    "Onboarding options:",
+    "  --token-env ENV (defaults to SULVO_CONNECTOR_TOKEN)",
+    "  --expected-version N",
+    "  --revision-id value",
+    "  --stable-placement-id value",
+    "  --provider gam|adsense",
+    "  --provider-id value",
+    "  --reason value",
+    "  --data-json '{...}'",
+    "  --idempotency-key value",
+    "  --onboarding-api-url URL",
+    "  --onboarding-timeout-ms MS",
+    "  --auth-url URL | --credential-profile NAME",
+    "  --headless (use device authorization instead of the default loopback browser login)",
+    "  --json | --markdown | --out path",
   ].join("\n");
 }
 

@@ -30,6 +30,7 @@ import {
 } from "./account/reports.js";
 import { PACKAGE_VERSION } from "./version.js";
 import { isLoopbackHttp } from "./client/httpShared.js";
+import { runPublicCli } from "./publicCli.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AuditExecutionOptions } from "./client/auditExecutor.js";
@@ -79,6 +80,7 @@ export const CLI_EXIT = {
 export type CliCommand =
   | { kind: "help" }
   | { kind: "version" }
+  | { kind: "onboarding"; argv: string[] }
   | { kind: "checklist"; outputPath?: string }
   | { kind: "benchmarks"; vertical: PublisherVertical; format: "markdown" | "json"; outputPath?: string }
   | {
@@ -221,6 +223,9 @@ export function parseCliArgs(argv: string[]): CliCommand {
   if (command === "signup") {
     return parseSignupCommand(rest);
   }
+  if (command === "onboarding") {
+    return { kind: "onboarding", argv: ["onboarding", ...rest] };
+  }
   if (command === "ad-unit" || command === "ad-units") {
     return parseAdUnitCommand(rest);
   }
@@ -270,6 +275,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       await writeOutput(renderCommandOutput(command), command.outputPath);
       return CLI_EXIT.success;
     }
+    if (command.kind === "onboarding") return runPublicCli(command.argv);
     if (command.kind === "apply") {
       const result = await applyForSulvoAccount(command.input, command.options);
       await writeOutput(formatSulvoAccountApplicationResult(result, command.format), command.outputPath);
@@ -482,7 +488,7 @@ function parseAuditCommand(args: string[]): CliCommand {
 
 function isNamedCommand(
   value: string,
-): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" | "ad-unit" | "ad-units" | "report" | "reports" {
+): value is "audit" | "checklist" | "benchmarks" | "apply" | "apply-account" | "account-application" | "signup" | "onboarding" | "ad-unit" | "ad-units" | "report" | "reports" {
   return (
     value === "audit" ||
     value === "checklist" ||
@@ -491,6 +497,7 @@ function isNamedCommand(
     value === "apply-account" ||
     value === "account-application" ||
     value === "signup" ||
+    value === "onboarding" ||
     value === "ad-unit" ||
     value === "ad-units" ||
     value === "report" ||
@@ -1890,6 +1897,7 @@ export function usageText(): string {
     "  publisher-revenue-audit audit <domain> [options]",
     "  publisher-revenue-audit apply <domain> --email person@example.com [options]",
     "  publisher-revenue-audit signup start <domain> --email person@example.com [--monthly-pageviews 100000]",
+    "  publisher-revenue-audit onboarding <start|status|connect-provider|import-units|save-plan|map-backup|installation|preflight|verify-ownership|submit|rollback|smoke> ...",
     "  publisher-revenue-audit signup create-account <domain> --email person@example.com --first-name Jane --last-name Doe --password-env SULVO_SIGNUP_PASSWORD --monthly-pageviews 100000",
     "  publisher-revenue-audit signup company --user-id value [company options]",
     "  publisher-revenue-audit signup ads-txt --user-id value",

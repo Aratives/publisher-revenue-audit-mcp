@@ -5,6 +5,7 @@ import {
   firstNonEmpty,
   isLoopbackHttp,
   isRecord,
+  parseRetryAfterSeconds,
   validateTimeoutMs,
 } from "./httpShared.js";
 import type { RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
@@ -154,18 +155,12 @@ export function resolveRemoteTimeoutMs(value?: number): number {
 
 export function extractRevenueAuditReport(value: unknown): RevenueAuditReport {
   if (isRevenueAuditReport(value)) return value;
-  if (isRecord(value) && isRevenueAuditReport(value.report)) return value.report;
+  if (isRecord(value) && isRevenueAuditReport(value.report)) {
+    return typeof value.auditArtifactId === "string"
+      ? { ...value.report, auditArtifactId: value.auditArtifactId }
+      : value.report;
+  }
   throw new RemoteAuditRequestError("Remote Sulvo audit response did not include a valid revenue audit report.");
-}
-
-function parseRetryAfterSeconds(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
-
-  const retryAt = Date.parse(value);
-  if (!Number.isFinite(retryAt)) return undefined;
-  return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
 }
 
 function buildHeaders(): HeadersInit {

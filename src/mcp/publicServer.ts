@@ -15,6 +15,9 @@ import {
   verifySulvoSignupAdsTxt,
 } from "../signup/accountApplication.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { OnboardingConfigurationError } from "../client/onboardingClient.js";
+import { registerOnboardingTools } from "./onboardingTools.js";
+import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
 import type { RevenueAuditInput } from "../publicTypes.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 
@@ -88,6 +91,7 @@ export interface PublisherRevenuePublicMcpDependencies {
   getSignupAdsTxt?: typeof getSulvoSignupAdsTxt;
   verifySignupAdsTxt?: typeof verifySulvoSignupAdsTxt;
   getSignupStatus?: typeof getSulvoSignupStatus;
+  connectorAccessToken?: () => string | undefined | Promise<string | undefined>;
 }
 
 export function createPublicServer(dependencies: PublisherRevenuePublicMcpDependencies = {}): McpServer {
@@ -104,6 +108,40 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     name: "publisher-revenue-screen",
     version: PACKAGE_VERSION,
   });
+
+  registerOnboardingTools(server, {
+    requestOptionsForRequest: async () => {
+      const environmentToken = process.env.SULVO_CONNECTOR_TOKEN?.trim();
+      if (environmentToken) return { accessToken: environmentToken };
+      if (dependencies.connectorAccessToken) {
+        const token = await dependencies.connectorAccessToken();
+        if (token) return { accessToken: token };
+      }
+      return { accessTokenProvider: createStoredConnectorAccessTokenProvider() };
+    },
+    accessTokenForRequest: async () => {
+      const token = process.env.SULVO_CONNECTOR_TOKEN?.trim()
+        || await (dependencies.connectorAccessToken ?? (() => loadConnectorAccessToken()))();
+      if (!token) {
+        throw new OnboardingConfigurationError(
+          "This onboarding tool requires connector authorization. Run the CLI login flow or set SULVO_CONNECTOR_TOKEN, then retry. Public audit and signup tools remain available without authentication.",
+        );
+      }
+      return token;
+    },
+  });
+
+  server.tool(
+    "get_sulvo_boost_setup",
+    "Instructions for setting up Sulvo Boost: first-party serving from the publisher's own CDN that recovers ad-blocked impressions.",
+    {
+      cdn: z.enum(["cloudflare", "aws", "fastly"]).optional()
+        .describe("The CDN fronting the site; omit to get all three options."),
+    },
+    async (input) => ({
+      content: [{ type: "text", text: formatBoostSetup(input.cdn) }],
+    }),
+  );
 
   server.tool(
     "run_publisher_revenue_audit",
@@ -241,4 +279,31 @@ function publicAuditInput(input: z.infer<z.ZodObject<typeof publicAuditInputSche
 
 function signupOptionsFrom(): SulvoAccountApplicationOptions {
   return {};
+}
+
+const BOOST_REQUIREMENTS: Record<string, string> = {
+  cloudflare: "Node 18+, the site proxied through Cloudflare (orange cloud), and a Wrangler login or API token.",
+  aws: "Node 18+ and AWS credentials able to deploy the provided CloudFormation template.",
+  fastly: "Node 18+ and a Fastly API token for the service fronting the site.",
+};
+
+export function formatBoostSetup(cdn?: "cloudflare" | "aws" | "fastly"): string {
+  const cdns = cdn ? [cdn] : (Object.keys(BOOST_REQUIREMENTS) as Array<keyof typeof BOOST_REQUIREMENTS>);
+  const lines = [
+    "# Sulvo Boost setup",
+    "",
+    "Boost deploys a small worker into the publisher's OWN CDN account so Sulvo serves first-party — recovering impressions lost to ad blockers and speeding up ad delivery. Everything runs in the publisher's account; they control it and can remove it any time.",
+    "",
+    "Run the guided installer (downloads itself, then asks for zone, host, and the Sulvo account id `ai` — shown in the Surge dashboard under Recover > Boost):",
+    "",
+  ];
+  for (const key of cdns) {
+    lines.push(`## ${key}`, "", "```bash", `npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit boost --cdn ${key}`, "```", "", `Needs: ${BOOST_REQUIREMENTS[key]}`, "");
+  }
+  lines.push("The installer is fully interactive; an agent with shell access can run the command and relay its prompts to the publisher.");
+  lines.push("");
+  lines.push(
+    "Optional: add `--receiver 0x…` (a USDC treasury wallet) to enable x402 — AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions land in the same wallet. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",
+  );
+  return lines.join("\n");
 }

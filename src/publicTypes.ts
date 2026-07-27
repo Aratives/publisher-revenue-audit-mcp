@@ -58,6 +58,7 @@ export interface RevenueAuditArtifact {
 }
 
 export interface RevenueAuditReport {
+  auditArtifactId?: string;
   domain: string;
   generatedAt: string;
   status: "completed" | "partial" | "failed";

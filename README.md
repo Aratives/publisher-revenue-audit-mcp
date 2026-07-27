@@ -1,6 +1,6 @@
 # Publisher Revenue Audit MCP
 
-Public CLI and stdio MCP adapter for running a hosted publisher revenue-readiness screen and starting the Sulvo signup flow.
+Public CLI and MCP adapter for running a hosted publisher revenue-readiness screen, completing Sulvo signup, and preparing a verified site for activation while Google approval is pending.
 
 The npm package is intentionally thin. The hosted audit service performs the private analysis server-side; this package ships only the adapter code, output formatting, remote client, and unauthenticated signup helpers.
 
@@ -37,6 +37,22 @@ publisher-revenue-audit audit example.com --max-pages 2 --markdown
 publisher-revenue-audit apply example.com --email publisher@example.com
 ```
 
+## Boost
+
+Set up Sulvo Boost (first-party serving from your own CDN that recovers ad-blocked impressions):
+
+```bash
+publisher-revenue-audit boost --cdn cloudflare|aws|fastly [--receiver 0xYourTreasury]
+```
+
+The command uses the installer bundle shipped inside this package — npm has already
+integrity-checked it on install — extracts it into the current directory, installs its
+dependencies, and runs it. It falls back to downloading from the hosted service only when the
+bundle is absent or you pass `--bundle-url` / set `SULVO_BOOST_BUNDLE_URL`; that download has
+nothing to verify it against, so the packaged copy is preferred. The installer asks for your zone/host and Sulvo account id (ai). MCP clients get the same guidance from the public `get_sulvo_boost_setup` tool.
+
+`--receiver` sets the USDC treasury wallet (`STABLECOIN_RECEIVER`) for the installer, enabling x402 agent payments and wallet/QR contributions to that address. All three CDN bundles honor it: Cloudflare and Fastly include the HTML agent gate; AWS covers x402 discovery + the paid content API (its lambdas only see `{base}/*` traffic).
+
 Signup commands:
 
 ```bash
@@ -54,6 +70,33 @@ publisher-revenue-audit signup verify-ads-txt --user-id returned-user-id
 publisher-revenue-audit signup status --user-id returned-user-id
 publisher-revenue-audit signup documents --user-id returned-user-id --adsense-file ./policy-center.png --earnings-file ./earnings.pdf --create-tagless-unit false
 ```
+
+After signup and email verification, start the resumable setup journey:
+
+```bash
+publisher-revenue-audit onboarding login
+publisher-revenue-audit onboarding start example.com --audit-artifact-id returned-audit-id --goal demand --retag after-approval
+publisher-revenue-audit onboarding status returned-workspace-id
+publisher-revenue-audit onboarding connect-provider returned-workspace-id --provider gam
+publisher-revenue-audit onboarding import-units returned-workspace-id --provider gam --expected-version 1
+publisher-revenue-audit onboarding review-recommendations returned-workspace-id --expected-version 2 --data-json '{"decisions":[]}'
+publisher-revenue-audit onboarding save-plan returned-workspace-id --expected-version 3 --data-json '{"payload":{"placements":[{"key":"hero","sizes":[[300,250]]}]}}'
+publisher-revenue-audit onboarding map-backup returned-workspace-id --expected-version 4 --stable-placement-id placement-1 --provider gam --provider-id unit-1
+publisher-revenue-audit onboarding lock returned-workspace-id --expected-version 5 --revision-id revision-id
+publisher-revenue-audit onboarding installation returned-workspace-id
+publisher-revenue-audit onboarding verify-installation returned-workspace-id
+publisher-revenue-audit onboarding preflight returned-workspace-id
+publisher-revenue-audit onboarding verify-ownership returned-workspace-id
+publisher-revenue-audit onboarding submit returned-workspace-id --expected-version 6 --revision-id revision-id
+```
+
+The `--goal` flag records the publisher's #1 goal (`demand` for higher CPMs, `adblock-recovery` for Boost first-party recovery). With the demand goal, `--retag now` runs the full passback wizard immediately, while `--retag after-approval` submits the bare site for approval first (`onboarding submit-site` after a tag-free `verify-ownership`) and defers tagging until demand partners approve. Use `onboarding set-journey` to adjust the answers while the workspace is still in draft.
+
+`onboarding login` uses browser authorization-code PKCE with a local loopback callback. Use `--headless` only when a browser callback is unavailable; it starts the device flow explicitly. The scoped refreshable grant is stored only in the operating system credential store, never in a plaintext file. If secure storage is unavailable, set `SULVO_CONNECTOR_TOKEN` for that process or install the optional `keytar` dependency. The CLI and local stdio MCP adapter reuse the grant, refresh it 30 seconds before expiry, and retry one unauthorized request with the same idempotency key. They do not collect or store the Sulvo password.
+
+While Google approval is pending, the journey's demand-activation step (Relabe special connectors + Amazon) happens in the Sulvo dashboard under Revenue Setup → Activate demand; the CLI and MCP direct you there. Approval is the passive final gate — serving switches on automatically when it lands.
+
+Every onboarding mutation returns its retry key. Reuse it with `--idempotency-key` after a timeout or disconnected client so the backend can return the original result instead of duplicating the operation.
 
 Audit options:
 
@@ -85,6 +128,9 @@ The public stdio MCP server exposes:
 - `verify_sulvo_signup_ads_txt`
 - `get_sulvo_signup_status`
 - `submit_sulvo_signup_documents`
+- `start_sulvo_revenue_onboarding`
+- `get_sulvo_revenue_onboarding_status`
+- guided provider, placement, installation, preflight, ownership, submission, rollback, and smoke-status tools
 
 The public MCP server does not read arbitrary local files. Document review from MCP returns dashboard instructions. The CLI document command reads only explicit paths supplied by the operator and enforces file-count and byte limits before upload.
 
@@ -92,7 +138,7 @@ The public MCP server does not read arbitrary local files. Document review from 
 
 The npm package does not include the private local audit engine, private analysis modules, hosted HTTP backend, authenticated account/report clients, source maps, tests, or private docs.
 
-Public installs call the hosted audit endpoint. Current audit and signup-application flows do not require API keys, OAuth, or a Sulvo login. Account approval remains a separate Sulvo review process before any production inventory work.
+Public installs call hosted Sulvo APIs. Audits, checklists, benchmarks, account applications, and signup remain unauthenticated. Saving site configuration requires a verified Sulvo account and narrow `onboarding:read`/`onboarding:write` consent. Production inventory and Sulvo demand remain disabled until the account, MCM relationship, and site are approved.
 
 ## Development
 
