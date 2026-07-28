@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.sulvo.publisher-revenue-audit/audit",
-  "description": "Directional publisher revenue-readiness screen for websites: ads.txt and ad-stack checks, monetization findings, Sulvo signup and guided revenue onboarding, and Boost ad-block recovery setup.",
+  "description": "Publisher revenue audit: ads.txt and ad-stack checks, Sulvo onboarding, and Boost ad-block recovery",
   "websiteUrl": "https://sulvo.com",
   "version": "0.2.1",
   "remotes": [
