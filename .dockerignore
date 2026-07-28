@@ -3,5 +3,6 @@ dist
 .git
 .env
 *.tgz
+!assets/boost/*.tgz
 npm-debug.log
 .DS_Store

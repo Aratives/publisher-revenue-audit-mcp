@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.1
+
+- Fixed the hosted Docker image build broken in 0.2.0: the build stage never copied `scripts/` (the build script's `copy-runtime-assets.mjs` step failed with MODULE_NOT_FOUND) or `assets/`, and `.dockerignore`'s blanket `*.tgz` rule silently excluded the Boost installer bundles from the image, which would have 404'd `/boost/installers/*`.
+- Added `GET /.well-known/mcp-registry-auth` to the hosted MCP app: serves the official MCP Registry domain-ownership proof from `MCP_REGISTRY_DOMAIN_PROOF` (404 when unset). The proof line is a public key; the matching private key stays offline.
+- Added `mcpName` (`com.sulvo.publisher-revenue-audit/audit`) to the package manifest and carried it into the staged public npm manifest so registry package validation can match the published artifact. Added `server.json` registry metadata and `docs/runbooks/mcp-registry-publication.md`.
+
 ## 0.2.0
 
 - New `boost` command: sets up Sulvo Boost on Cloudflare, AWS or Fastly. The installer bundle ships **inside this package**, so npm's integrity check covers it; the bundle is extracted and run from there. Downloading from the hosted service is now only a fallback, used when the packaged bundle is absent or `--bundle-url` / `SULVO_BOOST_BUNDLE_URL` is given — that download has nothing to verify it against, so the packaged copy is preferred. Public MCP tool `get_sulvo_boost_setup` returns the same guidance.

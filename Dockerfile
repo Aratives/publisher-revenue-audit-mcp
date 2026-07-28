@@ -7,6 +7,8 @@ RUN npm ci --include=optional --ignore-scripts
 
 FROM deps AS build
 COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY assets ./assets
 COPY src ./src
 RUN npm run build
 RUN npm prune --omit=dev

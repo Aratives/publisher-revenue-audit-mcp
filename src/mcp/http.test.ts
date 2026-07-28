@@ -170,6 +170,42 @@ test("createMcpHttpApp mounts the unauthenticated audit POST route on the brande
   }
 });
 
+test("createMcpHttpApp serves the MCP Registry domain proof only when configured", async () => {
+  const provider = testProvider();
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => new McpServer({ name: "test", version: "0.1.0" }),
+    audit: false,
+  });
+  const server = app.listen(0);
+  const previousProof = process.env.MCP_REGISTRY_DOMAIN_PROOF;
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const url = `http://127.0.0.1:${address.port}/.well-known/mcp-registry-auth`;
+
+    delete process.env.MCP_REGISTRY_DOMAIN_PROOF;
+    const unconfigured = await fetch(url);
+    assert.equal(unconfigured.status, 404);
+
+    process.env.MCP_REGISTRY_DOMAIN_PROOF = "v=MCPv1; k=ed25519; p=test-public-key\n";
+    const configured = await fetch(url);
+    assert.equal(configured.status, 200);
+    assert.match(configured.headers.get("content-type") ?? "", /text\/plain/);
+    assert.equal(await configured.text(), "v=MCPv1; k=ed25519; p=test-public-key");
+  } finally {
+    if (previousProof === undefined) {
+      delete process.env.MCP_REGISTRY_DOMAIN_PROOF;
+    } else {
+      process.env.MCP_REGISTRY_DOMAIN_PROOF = previousProof;
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
 test("createMcpHttpApp allows UNAUTHENTICATED MCP connections (audit/signup public; report tools self-gate)", async () => {
   const provider = testProvider();
   const app = createMcpHttpApp({

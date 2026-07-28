@@ -204,6 +204,19 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     res.json({ status: "ok" });
   });
 
+  // Public, unauthenticated: domain-ownership proof for the official MCP Registry.
+  // Serves only when MCP_REGISTRY_DOMAIN_PROOF is set (a "v=MCPv1; k=ed25519; p=..."
+  // public-key line — nothing secret; the matching private key stays offline).
+  app.get("/.well-known/mcp-registry-auth", (_req, res) => {
+    const proof = process.env.MCP_REGISTRY_DOMAIN_PROOF?.trim();
+    if (!proof) {
+      res.status(404).json({ error: "registry_proof_not_configured" });
+      return;
+    }
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.type("text/plain").send(proof);
+  });
+
   // Public, unauthenticated: the Boost installer bundles the `boost` CLI command
   // downloads. Client-side deploy tooling only — it runs in the publisher's own CDN
   // account with the publisher's own credentials, so there is nothing to protect.

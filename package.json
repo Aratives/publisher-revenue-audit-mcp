@@ -1,6 +1,7 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "mcpName": "com.sulvo.publisher-revenue-audit/audit",
   "description": "MCP server for directional public publisher revenue-readiness screening.",
   "type": "module",
   "main": "./dist/index.js",

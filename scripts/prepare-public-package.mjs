@@ -51,6 +51,7 @@ function buildPublicPackageJson(packageJson) {
   return copyDefinedProperties({
     name: packageJson.name,
     version: packageJson.version,
+    mcpName: packageJson.mcpName,
     description: packageJson.description,
     type: packageJson.type,
     main: packageJson.main,
