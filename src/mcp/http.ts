@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -221,25 +221,72 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   // downloads. Client-side deploy tooling only — it runs in the publisher's own CDN
   // account with the publisher's own credentials, so there is nothing to protect.
   app.get("/boost/installers/:bundle", perIpRateLimit(30, 60_000), (req, res) => {
-    const match = /^(cloudflare|aws|fastly)\.tgz$/.exec(String(req.params.bundle));
+    // The CDN installers are tarballs the CLI extracts; WordPress is a zip because that is
+    // the only thing Plugins -> Add New -> Upload accepts, and it is downloaded by hand
+    // rather than by the CLI. Matching the full filename (not just the stem) keeps the
+    // extension authoritative — a wordpress.tgz or cloudflare.zip is a 404, not a mystery.
+    const bundle = String(req.params.bundle);
+    const match = /^(cloudflare|aws|fastly)\.tgz$/.exec(bundle) ?? /^(wordpress)\.zip$/.exec(bundle);
     if (!match) {
       res.status(404).json({ error: "unknown_boost_bundle" });
       return;
     }
+    const isZip = bundle.endsWith(".zip");
     const bundlePath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       "..",
       "assets",
       "boost",
-      `${match[1]}.tgz`,
+      bundle,
     );
     if (!existsSync(bundlePath)) {
       res.status(404).json({ error: "boost_bundle_not_built" });
       return;
     }
-    res.setHeader("Content-Type", "application/gzip");
-    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Content-Type", isZip ? "application/zip" : "application/gzip");
+    if (isZip) {
+      // Named download: browsers otherwise save it as "wordpress.zip" from the URL anyway,
+      // but WordPress users are told to upload "unblocker-boost.zip" — match the instruction.
+      res.setHeader("Content-Disposition", 'attachment; filename="unblocker-boost.zip"');
+    }
+    // The WordPress zip is cached no longer than the update feed that vouches for it. The two
+    // used to be an hour and 15 minutes apart, which left a window where the feed advertised a
+    // new version and digest while an intermediary still served the previous bytes — and now
+    // that the plugin verifies the digest and fails closed, that window turns a legitimate
+    // update into a hard error rather than a silent mismatch. The feed's download_url also
+    // carries ?v=<version>, so a new release is a new URL and cannot be served from a warm
+    // cache entry at all. CDN tarballs are unversioned and keep the longer cache.
+    res.setHeader("Cache-Control", isZip ? "public, max-age=900" : "public, max-age=3600");
     res.sendFile(bundlePath);
+  });
+
+  // Update channel for the self-hosted WordPress plugin. The plugin vendors the edge worker
+  // sources inside itself, so a publisher frozen on the version they happened to download is
+  // also frozen on that worker — a fix to worker.js would never reach them. This is the
+  // standard self-hosted update feed: WP polls it and offers the update in wp-admin.
+  app.get("/boost/installers/wordpress/version.json", perIpRateLimit(60, 60_000), (_req, res) => {
+    const metaPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "assets",
+      "boost",
+      "wordpress.version.json",
+    );
+    if (!existsSync(metaPath)) {
+      res.status(404).json({ error: "boost_bundle_not_built" });
+      return;
+    }
+    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+    // The download URL is derived from the incoming request rather than stored in the file:
+    // the same build is served from Railway and from any self-hosted deployment, and a baked-in
+    // host would send every publisher to whichever one built it.
+    res.setHeader("Cache-Control", "public, max-age=900");
+    const download = new URL("/boost/installers/wordpress.zip", config.issuerUrl);
+    // Version-stamped so each release is a distinct cache key end to end. The route ignores
+    // the parameter; it exists purely so a warm cache entry for the previous release can never
+    // be handed to a plugin that is verifying this release's digest.
+    if (typeof meta.version === "string") download.searchParams.set("v", meta.version);
+    res.json({ ...meta, download_url: download.href });
   });
 
   app.get("/client-metadata.json", (_req, res) => {
