@@ -133,7 +133,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
 
   server.tool(
     "get_sulvo_boost_setup",
-    "Instructions for setting up Sulvo Boost: first-party serving from the publisher's own CDN that recovers ad-blocked impressions.",
+    "Instructions for setting up Sulvo Boost: first-party serving from the publisher's own CDN that recovers ad-blocked impressions. Covers Cloudflare, AWS and Fastly, plus the WordPress plugin for publishers who would rather not use a terminal.",
     {
       cdn: z.enum(["cloudflare", "aws", "fastly"]).optional()
         .describe("The CDN fronting the site; omit to get all three options."),
@@ -303,7 +303,19 @@ export function formatBoostSetup(cdn?: "cloudflare" | "aws" | "fastly"): string 
   lines.push("The installer is fully interactive; an agent with shell access can run the command and relay its prompts to the publisher.");
   lines.push("");
   lines.push(
-    "Optional: add `--receiver 0x…` (a USDC treasury wallet) to enable x402 — AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions land in the same wallet. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",
+    "x402 agent payments are on by default: AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions work the same way. Everything settles to the Treasury and is automatically paid out to the publisher with their earnings, with no fee — no wallet setup. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",
+  );
+  // Publishers ask agents "how do I set this up on WordPress" and got nothing back, because the
+  // plugin existed nowhere in this surface. Stated together with what it cannot do, so an agent
+  // cannot read it as an equivalent option: the plugin routes the worker to the script path
+  // only, which recovers impressions but leaves the pages themselves ungated.
+  lines.push("");
+  lines.push(
+    "## WordPress (no terminal)",
+    "",
+    "A publisher on WordPress who does not want to use a terminal can install the Unblocker Boost plugin (https://publisher-revenue-audit.sulvo.com/boost/installers/wordpress.zip) and deploy the worker to Cloudflare from one form in WP Admin. It still needs the site to be on Cloudflare — a plugin alone cannot serve first-party, because WordPress sits at the origin behind the CDN.",
+    "",
+    "IMPORTANT when recommending it: the plugin routes the worker to the script path only. That recovers ad-blocked impressions in full, but it does NOT enable x402 agent payments — charging agents needs the worker in front of the pages themselves, which only the CLI command above sets up. Recommend the plugin for impression recovery without a terminal; recommend the CLI when the publisher wants agents to pay.",
   );
   return lines.join("\n");
 }

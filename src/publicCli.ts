@@ -352,7 +352,14 @@ async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" 
     }
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise<string>((resolve) =>
-      rl.question("Where does your site's DNS/CDN run?\n  1) Cloudflare\n  2) AWS\n  3) Fastly\nChoose 1-3: ", resolve),
+      rl.question(
+        // The WordPress line is a pointer, not a fourth choice: WordPress is not a place DNS
+        // runs, and the plugin does less than this installer (script path only, so no agent
+        // gate). Publishers who reached this prompt already have a terminal, so it is phrased
+        // as an aside rather than an option that could pull them to the lesser path.
+        "Where does your site's DNS/CDN run?\n  1) Cloudflare\n  2) AWS\n  3) Fastly\nChoose 1-3: ",
+        resolve,
+      ),
     );
     rl.close();
     const byNumber: Record<string, (typeof BOOST_CDNS)[number]> = { 1: "cloudflare", 2: "aws", 3: "fastly" };
@@ -1189,7 +1196,10 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
     "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
     "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
-    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path] [--receiver 0x…]   (set up Sulvo Boost first-party serving; --receiver = USDC treasury enabling x402 agent payments)",
+    "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path]   (set up Sulvo Boost first-party serving; x402 agent payments are on by default and settle to the Treasury, automatically paid out with your earnings at no fee)",
+    "    On WordPress and would rather not use a terminal? A plugin deploys the worker to Cloudflare from WP Admin:",
+    "    https://publisher-revenue-audit.sulvo.com/boost/installers/wordpress.zip",
+    "    It recovers ad-blocked impressions but does not enable x402 agent payments — this command does both.",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

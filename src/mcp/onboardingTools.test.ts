@@ -181,3 +181,14 @@ test("formatBoostSetup covers all CDNs or a single one", () => {
   assert.ok(!single.includes("boost --cdn cloudflare"));
   assert.ok(single.includes("Recover > Boost"));
 });
+
+test("formatBoostSetup offers WordPress without implying x402 parity", () => {
+  // An agent asked "how do I install this on WordPress" used to get no answer at all. It now
+  // gets one — but the capability caveat has to travel with it, or the agent will present the
+  // plugin as an equivalent path and the publisher will believe agents are being charged when
+  // the plugin never routes their pages through the worker.
+  for (const text of [formatBoostSetup(), formatBoostSetup("cloudflare")]) {
+    assert.ok(text.includes("wordpress.zip"), "WordPress plugin must be discoverable");
+    assert.ok(/does NOT enable x402/.test(text), "the agent-gate limitation must be stated");
+  }
+});
