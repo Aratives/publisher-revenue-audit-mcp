@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { parsePublicCliArgs, publicUsageText } from "./publicCli.js";
+import { formatBoostAdvancedSettingsNote, parsePublicCliArgs, publicUsageText } from "./publicCli.js";
 
 test("public CLI parses onboarding start and preserves opaque audit artifact id", () => {
   const command = parsePublicCliArgs([
@@ -224,4 +224,119 @@ test("public CLI parses the boost command", () => {
   );
   assert.throws(() => parsePublicCliArgs(["boost", "--cdn", "vercel"]), /--cdn must be/);
   assert.throws(() => parsePublicCliArgs(["boost", "--nope"]), /Unknown boost argument/);
+});
+
+test("public CLI parses the Boost advanced settings flags", () => {
+  const command = parsePublicCliArgs([
+    "boost",
+    "--cdn",
+    "cloudflare",
+    "--contribution",
+    "paid-subscription",
+    "--product-name",
+    "The Daily",
+    "--publisher-redirect-url",
+    "https://example.com/subscribe",
+  ]);
+  assert.equal(command.kind, "boost");
+  if (command.kind !== "boost") return;
+  assert.deepEqual(command.advancedSettings, {
+    contributionOption: "paid-subscription",
+    productName: "The Daily",
+    publisherRedirectUrl: "https://example.com/subscribe",
+  });
+
+  // Each setting stands alone; only paid-subscription drags a second flag in with it.
+  const contributionOnly = parsePublicCliArgs(["boost", "--contribution", "email-capture"]);
+  if (contributionOnly.kind === "boost") {
+    assert.deepEqual(contributionOnly.advancedSettings, { contributionOption: "email-capture" });
+  }
+  const micropayment = parsePublicCliArgs(["boost", "--contribution", "MICROPAYMENT"]);
+  if (micropayment.kind === "boost") {
+    assert.deepEqual(micropayment.advancedSettings, { contributionOption: "micropayment" });
+  }
+  const productOnly = parsePublicCliArgs(["boost", "--product-name", "The Daily"]);
+  if (productOnly.kind === "boost") {
+    assert.deepEqual(productOnly.advancedSettings, { productName: "The Daily" });
+  }
+  // A redirect URL without paid-subscription is still a valid thing to store.
+  const redirectOnly = parsePublicCliArgs(["boost", "--publisher-redirect-url", "http://example.com/join"]);
+  if (redirectOnly.kind === "boost") {
+    assert.deepEqual(redirectOnly.advancedSettings, { publisherRedirectUrl: "http://example.com/join" });
+  }
+  // Nothing passed means nothing to tell the publisher about afterwards.
+  const bare = parsePublicCliArgs(["boost", "--cdn", "aws"]);
+  if (bare.kind === "boost") assert.equal(bare.advancedSettings, undefined);
+});
+
+test("public CLI rejects bad Boost advanced settings values", () => {
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--contribution", "donation"]),
+    /--contribution must be micropayment, paid-subscription, or email-capture/,
+  );
+  assert.throws(() => parsePublicCliArgs(["boost", "--contribution"]), /--contribution requires a value/);
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--publisher-redirect-url", "example.com/subscribe"]),
+    /--publisher-redirect-url must be a full http:\/\/ or https:\/\/ URL/,
+  );
+  // A parseable URL on a scheme the mural cannot navigate to must not slip through.
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--publisher-redirect-url", "ftp://example.com/subscribe"]),
+    /--publisher-redirect-url must be a full http:\/\/ or https:\/\/ URL/,
+  );
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--product-name", "x".repeat(61)]),
+    /--product-name must be at most 60 characters/,
+  );
+  const atLimit = parsePublicCliArgs(["boost", "--product-name", "x".repeat(60)]);
+  if (atLimit.kind === "boost") assert.equal(atLimit.advancedSettings?.productName?.length, 60);
+});
+
+test("public CLI refuses paid-subscription without a publisher redirect URL", () => {
+  // The whole reason the panel exists: with no redirect target the mural silently falls
+  // through to the pay button, so this has to fail at parse time — before an install runs.
+  assert.throws(
+    () => parsePublicCliArgs(["boost", "--cdn", "cloudflare", "--contribution", "paid-subscription"]),
+    /--contribution paid-subscription requires --publisher-redirect-url/,
+  );
+  assert.throws(
+    () =>
+      parsePublicCliArgs([
+        "boost",
+        "--contribution",
+        "paid-subscription",
+        "--product-name",
+        "The Daily",
+      ]),
+    /publisherRedirectUrl/,
+  );
+});
+
+test("Boost advanced settings note states plainly that nothing was applied", () => {
+  const note = formatBoostAdvancedSettingsNote({
+    contributionOption: "paid-subscription",
+    productName: "The Daily",
+    publisherRedirectUrl: "https://example.com/subscribe",
+  });
+  assert.match(note, /NOT applied by this command/);
+  assert.match(note, /have NOT been stored/);
+  // The publisher must be able to act on it without guessing where to go.
+  assert.match(note, /Recover > Boost > choose the domain > Advanced settings/);
+  for (const value of ["paid-subscription", "The Daily", "https://example.com/subscribe"]) {
+    assert.ok(note.includes(value), `note must echo ${value}`);
+  }
+  // Only the settings the publisher actually passed are listed.
+  const partial = formatBoostAdvancedSettingsNote({ contributionOption: "email-capture" });
+  assert.ok(partial.includes("email-capture"));
+  assert.ok(!partial.includes("Product name"));
+  assert.ok(!partial.includes("Publisher redirect URL"));
+});
+
+test("public CLI help documents the Boost advanced settings and their dashboard-only limit", () => {
+  const usage = publicUsageText();
+  assert.match(usage, /--contribution micropayment\|paid-subscription\|email-capture/);
+  assert.match(usage, /--product-name NAME/);
+  assert.match(usage, /--publisher-redirect-url URL/);
+  assert.match(usage, /REQUIRED with --contribution paid-subscription/);
+  assert.match(usage, /cannot and does not save them for you/);
 });

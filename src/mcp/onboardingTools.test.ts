@@ -182,6 +182,18 @@ test("formatBoostSetup covers all CDNs or a single one", () => {
   assert.ok(single.includes("Recover > Boost"));
 });
 
+test("formatBoostSetup documents the advanced settings as dashboard-only", () => {
+  // An agent that reads "the CLI takes --contribution" and stops there will run the command
+  // and report the mural as configured. Nothing would have been written, so the limitation
+  // has to travel in the same block as the flags.
+  for (const text of [formatBoostSetup(), formatBoostSetup("aws")]) {
+    assert.ok(text.includes("--contribution"), "the contribution flag must be discoverable");
+    assert.ok(text.includes("--publisher-redirect-url"), "the redirect flag must be discoverable");
+    assert.ok(/does NOT apply them/.test(text), "the dashboard-only limitation must be stated");
+    assert.ok(text.includes("Advanced settings"), "the dashboard location must be named");
+  }
+});
+
 test("formatBoostSetup offers WordPress without implying x402 parity", () => {
   // An agent asked "how do I install this on WordPress" used to get no answer at all. It now
   // gets one — but the capability caveat has to travel with it, or the agent will present the
