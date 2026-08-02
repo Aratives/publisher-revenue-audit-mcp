@@ -118,6 +118,7 @@ export type PublicCliCommand =
       dir?: string;
       bundleBaseUrl?: string;
       receiver?: string;
+      advancedSettings?: BoostAdvancedSettings;
       format: SignupFormat;
     }
   | {
@@ -299,7 +300,22 @@ const ONBOARDING_ACTIONS: Record<string, string> = {
 };
 
 const BOOST_CDNS = ["cloudflare", "aws", "fastly"] as const;
+const BOOST_CONTRIBUTION_OPTIONS = ["micropayment", "paid-subscription", "email-capture"] as const;
+const BOOST_PRODUCT_NAME_MAX_LENGTH = 60;
 const DEFAULT_BOOST_BUNDLE_BASE_URL = "https://publisher-revenue-audit.sulvo.com/boost/installers";
+
+export type BoostContributionOption = (typeof BOOST_CONTRIBUTION_OPTIONS)[number];
+
+/**
+ * The settings the Boost mural is shaped by. They are stored per DOMAIN on the publisher's
+ * Sulvo account and read by the worker at runtime — they are not installer/wrangler values,
+ * so this CLI can validate them but cannot save them. See formatBoostAdvancedSettingsNote.
+ */
+export interface BoostAdvancedSettings {
+  contributionOption?: BoostContributionOption;
+  productName?: string;
+  publisherRedirectUrl?: string;
+}
 
 function parseBoostCommand(args: string[]): PublicCliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
@@ -307,6 +323,9 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
   let dir: string | undefined;
   let bundleBaseUrl: string | undefined;
   let receiver: string | undefined;
+  let contributionOption: BoostContributionOption | undefined;
+  let productName: string | undefined;
+  let publisherRedirectUrl: string | undefined;
   let format: SignupFormat = "markdown";
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index]!;
@@ -330,12 +349,100 @@ function parseBoostCommand(args: string[]): PublicCliCommand {
         );
       }
       receiver = check.address;
+    } else if (value === "--contribution") {
+      const chosen = readValue(args, ++index, value).toLowerCase();
+      if (!(BOOST_CONTRIBUTION_OPTIONS as readonly string[]).includes(chosen)) {
+        throw new CliUsageError("--contribution must be micropayment, paid-subscription, or email-capture.");
+      }
+      contributionOption = chosen as BoostContributionOption;
+    } else if (value === "--product-name") {
+      const chosen = readValue(args, ++index, value);
+      if (chosen.length > BOOST_PRODUCT_NAME_MAX_LENGTH) {
+        throw new CliUsageError(`--product-name must be at most ${BOOST_PRODUCT_NAME_MAX_LENGTH} characters.`);
+      }
+      productName = chosen;
+    } else if (value === "--publisher-redirect-url") {
+      publisherRedirectUrl = parseBoostRedirectUrl(readValue(args, ++index, value));
     } else if (value === "--json") format = "json";
     else if ((BOOST_CDNS as readonly string[]).includes(value.toLowerCase())) {
       cdn = value.toLowerCase() as typeof cdn;
     } else throw new CliUsageError(`Unknown boost argument: ${value}`);
   }
-  return { kind: "boost", cdn, dir, bundleBaseUrl, receiver, format };
+  // Fail here rather than after an install: a paid-subscription mural with no redirect target
+  // falls through to the pay button, so the setting pair is only ever valid together. The
+  // dashboard rejects the same combination server-side.
+  if (contributionOption === "paid-subscription" && !publisherRedirectUrl) {
+    throw new CliUsageError(
+      "--contribution paid-subscription requires --publisher-redirect-url: without a publisherRedirectUrl " +
+        "the unblock mural silently falls through to the pay button instead of your subscribe page.",
+    );
+  }
+  const advancedSettings: BoostAdvancedSettings = {
+    ...(contributionOption ? { contributionOption } : {}),
+    ...(productName ? { productName } : {}),
+    ...(publisherRedirectUrl ? { publisherRedirectUrl } : {}),
+  };
+  return {
+    kind: "boost",
+    cdn,
+    dir,
+    bundleBaseUrl,
+    receiver,
+    ...(Object.keys(advancedSettings).length > 0 ? { advancedSettings } : {}),
+    format,
+  };
+}
+
+function parseBoostRedirectUrl(value: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new CliUsageError(
+      "--publisher-redirect-url must be a full http:// or https:// URL, for example https://example.com/subscribe.",
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new CliUsageError(
+      "--publisher-redirect-url must be a full http:// or https:// URL, for example https://example.com/subscribe.",
+    );
+  }
+  // Echoed back verbatim for the publisher to paste into the dashboard, so keep their text.
+  return value;
+}
+
+/**
+ * These three flags describe SERVER-side per-domain settings, and there is no path from this
+ * package to write them: saving them needs a signed-in Sulvo dashboard session, and the only
+ * authenticated client shipped here is the onboarding connector grant, which is scoped to the
+ * activation-workspace API and cannot reach the Boost settings route. Rather than silently
+ * dropping the values (or worse, implying they took effect), the CLI validates them and hands
+ * the publisher the exact place and values to enter.
+ */
+export function formatBoostAdvancedSettingsNote(settings: BoostAdvancedSettings): string {
+  const rows: string[] = [];
+  if (settings.contributionOption) rows.push(`  Contribution option      ${settings.contributionOption}`);
+  if (settings.productName) rows.push(`  Product name             ${settings.productName}`);
+  if (settings.publisherRedirectUrl) rows.push(`  Publisher redirect URL   ${settings.publisherRedirectUrl}`);
+  return [
+    "Advanced Boost settings: NOT applied by this command.",
+    "",
+    "--contribution, --product-name and --publisher-redirect-url are per-domain Sulvo settings,",
+    "not installer or CDN values: the Boost worker reads them from your Sulvo account at runtime.",
+    "Saving them requires a signed-in Sulvo dashboard session, which this CLI does not hold, so",
+    "your values were checked for validity and nothing else. They have NOT been stored.",
+    "",
+    // Kept on ONE line: a wrapped path is harder to follow and impossible to grep for.
+    "Set them yourself, per domain, in the Sulvo dashboard:",
+    "  Recover > Boost > choose the domain > Advanced settings",
+    "",
+    "Enter exactly:",
+    "",
+    ...rows,
+    "",
+    "With paid-subscription the redirect URL is where the mural sends readers; leave it empty and",
+    "the mural falls through to the pay button instead.",
+  ].join("\n");
 }
 
 async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" }>): Promise<number> {
@@ -427,9 +534,16 @@ async function runBoostSetup(command: Extract<PublicCliCommand, { kind: "boost" 
   }
   process.stdout.write("\nStarting the Boost installer (it asks for zone, host, and your Sulvo account id)...\n");
   // The installer reads STABLECOIN_RECEIVER from the environment (all CDN bundles:
-  // enables x402 agent payments + wallet contributions to that treasury).
+  // enables x402 agent payments + wallet contributions to that treasury). The advanced
+  // settings deliberately do NOT go here — they are account-side, not worker config.
   const installerEnv = command.receiver ? { STABLECOIN_RECEIVER: command.receiver } : undefined;
-  return run("node", ["install.mjs"], installerEnv) ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
+  const installed = run("node", ["install.mjs"], installerEnv);
+  // Printed whether or not the install succeeded: the settings are independent of the deploy,
+  // and a publisher who typed them must never be left thinking the CLI saved them.
+  if (command.advancedSettings) {
+    process.stdout.write(`\n${formatBoostAdvancedSettingsNote(command.advancedSettings)}\n`);
+  }
+  return installed ? PUBLIC_CLI_EXIT.success : PUBLIC_CLI_EXIT.failed;
 }
 
 function parseOnboardingCommand(args: string[]): PublicCliCommand {
@@ -1200,6 +1314,18 @@ export function publicUsageText(): string {
     "    On WordPress and would rather not use a terminal? A plugin deploys the worker to Cloudflare from WP Admin:",
     "    https://publisher-revenue-audit.sulvo.com/boost/installers/wordpress.zip",
     "    It recovers ad-blocked impressions but does not enable x402 agent payments — this command does both.",
+    "",
+    "Boost options:",
+    "  --cdn cloudflare|aws|fastly",
+    "  --dir path",
+    "  --bundle-url URL",
+    "  --receiver 0x… (your USDC treasury for x402 agent payments and wallet contributions)",
+    "  --contribution micropayment|paid-subscription|email-capture (what the unblock mural asks a reader for)",
+    "  --product-name NAME (max 60 characters; named in the paid-subscription sign-in prompt)",
+    "  --publisher-redirect-url URL (http/https subscribe page; REQUIRED with --contribution paid-subscription)",
+    "  The last three are per-domain Sulvo account settings, not installer values. This command",
+    "  validates them and then prints exactly where to enter them — Sulvo dashboard: Recover >",
+    "  Boost > choose the domain > Advanced settings. It cannot and does not save them for you.",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

@@ -305,6 +305,27 @@ export function formatBoostSetup(cdn?: "cloudflare" | "aws" | "fastly"): string 
   lines.push(
     "x402 agent payments are on by default: AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions work the same way. Everything settles to the Treasury and is automatically paid out to the publisher with their earnings, with no fee — no wallet setup. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",
   );
+  // A publisher scripting a fleet of sites asks an agent for these by name. The CLI accepts
+  // them so the values are validated in one place, but it CANNOT save them — they are stored
+  // per domain on the Sulvo account and writing them needs a dashboard session. Saying so
+  // here keeps an agent from reporting "configured" when nothing was written.
+  lines.push("");
+  lines.push(
+    "## Advanced Boost settings (dashboard-only)",
+    "",
+    "What the unblock mural asks a reader for is a per-domain setting on the publisher's Sulvo account: the contribution option (`micropayment`, `paid-subscription`, or `email-capture`), the product name shown in the sign-in prompt, and the redirect URL a paid-subscription mural sends readers to.",
+    "",
+    "The CLI accepts them as flags and validates them:",
+    "",
+    "```bash",
+    `npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit boost --cdn ${cdns[0]} \\`,
+    "  --contribution paid-subscription \\",
+    "  --product-name \"The Daily\" \\",
+    "  --publisher-redirect-url https://example.com/subscribe",
+    "```",
+    "",
+    "IMPORTANT: the CLI does NOT apply them. There is no public API for these settings — saving them requires a signed-in Sulvo dashboard session, which neither the CLI nor this MCP server holds. The command checks the values (and refuses `paid-subscription` without a redirect URL, because that combination makes the mural fall through to the pay button) and then prints where to enter them. Tell the publisher to set them in the Sulvo dashboard: Recover > Boost > choose the domain > Advanced settings. Never report them as configured from a CLI run.",
+  );
   // Publishers ask agents "how do I set this up on WordPress" and got nothing back, because the
   // plugin existed nowhere in this surface. Stated together with what it cannot do, so an agent
   // cannot read it as an equivalent option: the plugin routes the worker to the script path

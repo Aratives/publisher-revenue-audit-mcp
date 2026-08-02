@@ -53,6 +53,36 @@ nothing to verify it against, so the packaged copy is preferred. The installer a
 
 x402 agent payments and wallet/QR contributions are on by default and settle to the Treasury, automatically paid out to the publisher with their earnings at no fee — no wallet setup is needed. All three CDN bundles participate: Cloudflare and Fastly include the HTML agent gate; AWS covers x402 discovery + the paid content API (its lambdas only see `{base}/*` traffic).
 
+Boost options:
+
+- `--cdn cloudflare|aws|fastly`
+- `--dir path`
+- `--bundle-url URL`
+- `--receiver 0x…` — your USDC treasury for x402 agent payments and wallet contributions
+- `--contribution micropayment|paid-subscription|email-capture` — what the unblock mural asks a reader for
+- `--product-name NAME` — max 60 characters, named in the paid-subscription sign-in prompt
+- `--publisher-redirect-url URL` — http/https subscribe page; **required** with `--contribution paid-subscription`
+
+### Advanced settings are dashboard settings
+
+`--contribution`, `--product-name`, and `--publisher-redirect-url` are per-domain settings on
+your Sulvo account, not installer or CDN values — the Boost worker reads them at runtime.
+Saving them requires a signed-in Sulvo dashboard session, which the CLI does not hold, so
+**the CLI validates these values and does not apply them.** It checks each one (and refuses
+`paid-subscription` without a redirect URL, because that combination makes the mural fall
+through to the pay button), then prints the exact values to enter:
+
+```bash
+publisher-revenue-audit boost --cdn cloudflare \
+  --contribution paid-subscription \
+  --product-name "The Daily" \
+  --publisher-redirect-url https://example.com/subscribe
+```
+
+Enter them per domain in the Sulvo dashboard: Recover → Boost → choose the domain → Advanced
+settings. Scripting a fleet of sites? Run the command per site to catch bad values early, then
+apply the printed settings once per domain in the dashboard.
+
 Signup commands:
 
 ```bash
