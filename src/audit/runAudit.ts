@@ -1,3 +1,6 @@
+import { checkAgenticReadiness } from "../issues/agenticReadiness.js";
+import { checkCrawlerBlocks } from "../issues/crawlerBlocks.js";
+import { checkHttpsCertificate } from "../issues/httpsCertificate.js";
 import { evaluateAdsTxt } from "./checks/adsTxt.js";
 import { runBrowserDiagnostics } from "./checks/browser.js";
 import { analyzeHtml } from "./checks/html.js";
@@ -139,6 +142,100 @@ export async function runPublisherRevenueAudit(
         impact: "The screen cannot rely on static homepage evidence when the fetched page is an error, redirect failure, or empty response.",
         recommendation: "Confirm the public homepage is reachable over HTTPS before interpreting monetization, consent, or layout findings.",
         confidence: "high",
+      });
+    }
+
+    try {
+      const httpsReport = await limit(() => checkHttpsCertificate(domain));
+      checksRun.push({
+        name: "HTTPS / certificate",
+        status: httpsReport.skipped ? "info" : httpsReport.rows.some((row) => row.severity === "fail") ? "fail" : httpsReport.rows.length ? "warn" : "pass",
+        evidence: httpsReport.skipped
+          ? "Both HTTP and HTTPS were unreachable; not classified as an HTTPS config issue."
+          : httpsReport.rows.length
+            ? httpsReport.rows.map((row) => `${row.code} on ${row.domain}`).join("; ")
+            : "HTTPS reachable with a valid certificate and HTTP upgrades to HTTPS.",
+      });
+      for (const row of httpsReport.rows) {
+        findings.push({
+          status: row.severity === "warn" ? "warn" : "fail",
+          title: `HTTPS / certificate: ${row.code}`,
+          evidence: `${row.domain}: ${row.meaning}${row.cert_expiry ? ` (expires ${row.cert_expiry})` : ""}.`,
+          impact: "Browser certificate warnings and missing HTTP-to-HTTPS upgrades suppress pageviews before ads load.",
+          recommendation: row.fix,
+          confidence: "high",
+        });
+      }
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
+      status = "partial";
+      checksRun.push({
+        name: "HTTPS / certificate",
+        status: "manual_review",
+        evidence: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      const crawlerReport = await limit(() => checkCrawlerBlocks(domain));
+      const hardFails = crawlerReport.rows.filter((row) => row.layer === "robots");
+      checksRun.push({
+        name: "crawler blocks",
+        status: hardFails.length ? "fail" : crawlerReport.rows.length ? "warn" : "pass",
+        evidence: crawlerReport.rows.length
+          ? crawlerReport.rows.map((row) => `${row.code} (${row.layer})`).join("; ")
+          : "robots.txt and live AmazonAdBot/Googlebot probes did not block ad crawlers.",
+      });
+      for (const row of crawlerReport.rows) {
+        findings.push({
+          status: row.layer === "robots" ? "fail" : "warn",
+          title: `Crawler block: ${row.code}`,
+          evidence: `${row.domain} ${row.crawler}: ${row.meaning}${row.robots_excerpt ? ` — ${row.robots_excerpt}` : ""}.`,
+          impact:
+            row.layer === "probe"
+              ? "A WAF can 403 our scanner and still allow the real AmazonAdBot. Confirm before treating this as a hard fail."
+              : "Blocked ad crawlers stop Amazon/Google from reading the page for brand safety and targeting.",
+          recommendation: row.fix,
+          confidence: row.confidence,
+        });
+      }
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
+      status = "partial";
+      checksRun.push({
+        name: "crawler blocks",
+        status: "manual_review",
+        evidence: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      const agentic = await limit(() => checkAgenticReadiness(domain));
+      checksRun.push({
+        name: "agentic readiness",
+        status: agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
+        evidence: agentic.summary,
+      });
+      findings.push({
+        status: agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
+        title: "Agentic readiness",
+        evidence: `${agentic.question} ${agentic.summary}`,
+        impact:
+          agentic.answer === "yes"
+            ? "A buyer agent can discover authorized sellers and something to buy from public files."
+            : "Buyer agents that only read public files cannot complete a buy on this publisher.",
+        recommendation:
+          agentic.checks.find((check) => check.status !== "pass")?.fix ||
+          "Keep adagents.json, taxonomy, audience signals, and the product/placement catalog current.",
+        confidence: "medium",
+      });
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
+      status = "partial";
+      checksRun.push({
+        name: "agentic readiness",
+        status: "manual_review",
+        evidence: error instanceof Error ? error.message : String(error),
       });
     }
 

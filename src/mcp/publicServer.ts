@@ -16,6 +16,7 @@ import {
 } from "../signup/accountApplication.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { OnboardingConfigurationError } from "../client/onboardingClient.js";
+import { registerIssueTools } from "../issues/register.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
 import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
 import type { RevenueAuditInput } from "../publicTypes.js";
@@ -109,6 +110,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     version: PACKAGE_VERSION,
   });
 
+  registerIssueTools(server);
   registerOnboardingTools(server, {
     requestOptionsForRequest: async () => {
       const environmentToken = process.env.SULVO_CONNECTOR_TOKEN?.trim();

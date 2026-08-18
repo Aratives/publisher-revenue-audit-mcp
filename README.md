@@ -34,6 +34,9 @@ For private/internal MCP deployments that should not be reachable from the publi
 ```bash
 publisher-revenue-audit example.com --json
 publisher-revenue-audit audit example.com --max-pages 2 --markdown
+publisher-revenue-audit issues https example.com --csv
+publisher-revenue-audit issues crawler example.com --json
+publisher-revenue-audit agentic example.com --json
 publisher-revenue-audit apply example.com --email publisher@example.com
 ```
 
@@ -150,6 +153,9 @@ Signup options:
 The public stdio MCP server exposes:
 
 - `run_publisher_revenue_audit`
+- `check_https_certificate`
+- `check_crawler_blocks`
+- `run_agentic_readiness_audit`
 - `apply_for_sulvo_account`
 - `start_sulvo_signup`
 - `create_sulvo_signup_account`

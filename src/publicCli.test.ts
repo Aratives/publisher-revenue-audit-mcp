@@ -332,6 +332,44 @@ test("Boost advanced settings note states plainly that nothing was applied", () 
   assert.ok(!partial.includes("Publisher redirect URL"));
 });
 
+test("public CLI parses issues https and crawler commands", () => {
+  const https = parsePublicCliArgs(["issues", "https", "example.com", "--csv"]);
+  assert.equal(https.kind, "issues");
+  if (https.kind === "issues") {
+    assert.equal(https.check, "https");
+    assert.equal(https.domain, "example.com");
+    assert.equal(https.format, "csv");
+  }
+
+  const crawler = parsePublicCliArgs(["issues", "crawler", "example.com", "--json", "--out", "out.json"]);
+  assert.equal(crawler.kind, "issues");
+  if (crawler.kind === "issues") {
+    assert.equal(crawler.check, "crawler");
+    assert.equal(crawler.format, "json");
+    assert.equal(crawler.outputPath, "out.json");
+  }
+});
+
+test("public CLI help documents issues https and crawler", () => {
+  const usage = publicUsageText();
+  assert.match(usage, /issues https/);
+  assert.match(usage, /issues crawler/);
+  assert.match(usage, /issues agentic/);
+  assert.match(usage, /publisher-revenue-audit agentic/);
+});
+
+test("public CLI parses the agentic readiness command", () => {
+  const viaIssues = parsePublicCliArgs(["issues", "agentic", "example.com", "--json"]);
+  assert.equal(viaIssues.kind, "issues");
+  if (viaIssues.kind === "issues") {
+    assert.equal(viaIssues.check, "agentic");
+    assert.equal(viaIssues.format, "json");
+  }
+  const topLevel = parsePublicCliArgs(["agentic", "example.com"]);
+  assert.equal(topLevel.kind, "issues");
+  if (topLevel.kind === "issues") assert.equal(topLevel.check, "agentic");
+});
+
 test("public CLI help documents the Boost advanced settings and their dashboard-only limit", () => {
   const usage = publicUsageText();
   assert.match(usage, /--contribution micropayment\|paid-subscription\|email-capture/);

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatRevenueAuditReport } from "./audit/output.js";
+import { parseIssuesCommand, runIssuesCommand, type IssuesCommand } from "./issues/cli.js";
 import { validateReceiver } from "./eip55.js";
 import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
 import {
@@ -134,7 +135,8 @@ export type PublicCliCommand =
       headless?: boolean;
       format: SignupFormat;
       outputPath?: string;
-    };
+    }
+  | IssuesCommand;
 
 class CliUsageError extends Error {
   constructor(message: string) {
@@ -162,6 +164,12 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
 
     if (command.kind === "boost") {
       return runBoostSetup(command);
+    }
+
+    if (command.kind === "issues") {
+      const result = await runIssuesCommand(command);
+      await writeOutput(result.text, command.outputPath);
+      return result.failed ? PUBLIC_CLI_EXIT.failed : PUBLIC_CLI_EXIT.success;
     }
 
     if (command.kind === "onboarding") {
@@ -268,6 +276,10 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       return parseOnboardingCommand(rest);
     case "boost":
       return parseBoostCommand(rest);
+    case "issues":
+      return parseIssuesCommand(rest, CliUsageError);
+    case "agentic":
+      return parseIssuesCommand(["agentic", ...rest], CliUsageError);
     case "checklist":
     case "benchmarks":
     case "ad-unit":
@@ -1154,7 +1166,7 @@ function parseSignupSharedOption(args: string[], index: number, state: SignupPar
 async function runSignupCommand(
   command: Exclude<
     PublicCliCommand,
-    { kind: "help" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" }
+    { kind: "help" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" } | { kind: "issues" }
   >,
 ): Promise<SulvoSignupResult> {
   switch (command.kind) {
@@ -1310,6 +1322,10 @@ export function publicUsageText(): string {
     "  publisher-revenue-audit onboarding import-units|review-recommendations|save-plan|map-backup|installation|verify-installation|preflight|verify-ownership|lock|submit|rollback|smoke <workspace-id>",
     "  publisher-revenue-audit onboarding submit-site <workspace-id> --expected-version value   (retag-after-approval journeys)",
     "  publisher-revenue-audit onboarding set-journey <workspace-id> --expected-version value [--goal ...] [--retag ...]",
+    "  publisher-revenue-audit issues https <domain> [--json|--csv|--markdown]",
+    "  publisher-revenue-audit issues crawler <domain> [--json|--csv|--markdown]",
+    "  publisher-revenue-audit issues agentic <domain> [--json|--csv|--markdown]",
+    "  publisher-revenue-audit agentic <domain> [--json|--csv|--markdown]",
     "  publisher-revenue-audit boost [--cdn cloudflare|aws|fastly] [--dir path]   (set up Sulvo Boost first-party serving; x402 agent payments are on by default and settle to the Treasury, automatically paid out with your earnings at no fee)",
     "    On WordPress and would rather not use a terminal? A plugin deploys the worker to Cloudflare from WP Admin:",
     "    https://publisher-revenue-audit.sulvo.com/boost/installers/wordpress.zip",
@@ -1326,6 +1342,14 @@ export function publicUsageText(): string {
     "  The last three are per-domain Sulvo account settings, not installer values. This command",
     "  validates them and then prints exactly where to enter them — Sulvo dashboard: Recover >",
     "  Boost > choose the domain > Advanced settings. It cannot and does not save them for you.",
+    "",
+    "Issues options:",
+    "  issues https     Certificate expiry, hostname, trust, HTTPS down, HTTP upgrade, 14-day warn",
+    "  issues crawler   robots.txt + live AmazonAdBot/Googlebot probe (WAF rows need verification)",
+    "  issues agentic   Could a buyer agent find and buy you? adagents.json, taxonomy, audiences, catalog",
+    "  agentic          Same as issues agentic",
+    "  --json | --csv | --markdown",
+    "  --out path",
     "",
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",

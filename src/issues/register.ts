@@ -1,0 +1,60 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import { checkAgenticReadiness } from "./agenticReadiness.js";
+import { checkCrawlerBlocks } from "./crawlerBlocks.js";
+import { checkHttpsCertificate } from "./httpsCertificate.js";
+import {
+  formatAgenticReadinessReport,
+  formatCrawlerBlockReport,
+  formatHttpsCertificateReport,
+  type IssueOutputFormat,
+} from "./output.js";
+
+const domainSchema = {
+  domain: z.string().min(1).describe("Publisher domain, for example example.com."),
+  outputFormat: z.enum(["markdown", "json", "csv"]).default("markdown").optional(),
+};
+
+export function registerIssueTools(server: McpServer): void {
+  server.tool(
+    "check_https_certificate",
+    "Check a publisher domain for HTTPS and certificate issues: expired/untrusted/hostname-mismatch certs, HTTPS down, HTTP that does not upgrade, and certs expiring within 14 days. Does not write a finding when both HTTP and HTTPS are unreachable.",
+    domainSchema,
+    async (input) => {
+      const report = await checkHttpsCertificate(input.domain);
+      return {
+        content: [{ type: "text", text: formatHttpsCertificateReport(report, formatOf(input.outputFormat)) }],
+      };
+    },
+  );
+
+  server.tool(
+    "run_agentic_readiness_audit",
+    "Free top-of-funnel scan: could a buyer agent find and buy this publisher? Checks adagents.json, standardized taxonomy tagging, audience segments in a readable schema, and a product/deals catalog. Returns what a buyer agent would see and what it cannot.",
+    domainSchema,
+    async (input) => {
+      const report = await checkAgenticReadiness(input.domain);
+      return {
+        content: [{ type: "text", text: formatAgenticReadinessReport(report, formatOf(input.outputFormat)) }],
+      };
+    },
+  );
+
+  server.tool(
+    "check_crawler_blocks",
+    "Check whether robots.txt or a live probe blocks AmazonAdBot / Google ad crawlers. robots.txt Disallow and Amazon Crawl-delay are high-confidence fails. A WAF 403 against our scanner is a medium-confidence warn that needs verification.",
+    domainSchema,
+    async (input) => {
+      const report = await checkCrawlerBlocks(input.domain);
+      return {
+        content: [{ type: "text", text: formatCrawlerBlockReport(report, formatOf(input.outputFormat)) }],
+      };
+    },
+  );
+}
+
+function formatOf(value: string | undefined): IssueOutputFormat {
+  if (value === "json" || value === "csv") return value;
+  return "markdown";
+}

@@ -37,6 +37,7 @@ import {
 } from "../account/reports.js";
 import { assertSulvoAccountApproved } from "../account/approval.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { registerIssueTools } from "../issues/register.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
@@ -253,6 +254,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     version: PACKAGE_VERSION,
   });
 
+  registerIssueTools(server);
   registerOnboardingTools(server, {
     accessTokenForRequest: (extra) => connectorTokenForRequest(extra, requireAuthInfoKey),
   });
