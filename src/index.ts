@@ -1,3 +1,7 @@
+export { checkAgenticReadiness } from "./issues/agenticReadiness.js";
+export { checkCrawlerBlocks } from "./issues/crawlerBlocks.js";
+export { checkHttpsCertificate } from "./issues/httpsCertificate.js";
+export { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "./issues/output.js";
 export { formatRevenueAuditReport } from "./audit/output.js";
 export { executePublisherRevenueAudit, resolveAuditExecutionMode } from "./client/auditExecutor.js";
 export {

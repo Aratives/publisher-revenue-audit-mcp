@@ -47,6 +47,12 @@ const requiredFiles = [
   "dist/mcp/onboardingTools.js",
   "dist/mcp/stdio.js",
   "dist/audit/output.js",
+  "dist/issues/httpsCertificate.js",
+  "dist/issues/crawlerBlocks.js",
+  "dist/issues/agenticReadiness.js",
+  "dist/issues/output.js",
+  "dist/issues/cli.js",
+  "dist/issues/register.js",
   "README.md",
   "package.json",
 ];

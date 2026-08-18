@@ -469,6 +469,23 @@ test("parseCliArgs supports normal Sulvo signup start", () => {
   assert.equal(command.format, "json");
 });
 
+test("parseCliArgs parses issues https and crawler", () => {
+  const https = parseCliArgs(["issues", "https", "example.com", "--csv"]);
+  assert.equal(https.kind, "issues");
+  if (https.kind === "issues") {
+    assert.equal(https.check, "https");
+    assert.equal(https.format, "csv");
+  }
+  const crawler = parseCliArgs(["issues", "crawler", "example.com"]);
+  assert.equal(crawler.kind, "issues");
+  if (crawler.kind === "issues") {
+    assert.equal(crawler.check, "crawler");
+  }
+  const agentic = parseCliArgs(["agentic", "example.com", "--json"]);
+  assert.equal(agentic.kind, "issues");
+  if (agentic.kind === "issues") assert.equal(agentic.check, "agentic");
+});
+
 test("parseCliArgs delegates onboarding commands to the public adapter", () => {
   const command = parseCliArgs(["onboarding", "status", "workspace-1", "--json"]);
   assert.deepEqual(command, {
