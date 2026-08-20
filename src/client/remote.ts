@@ -18,12 +18,11 @@ const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
  * This mirrors the signup adapter's DEFAULT_SIGNUP_API_URL so that installing
  * the package does not push publishers to obtain any URL or key before running
  * an audit. Runtime overrides still win via SULVO_AUDIT_API_URL / --api-url.
- * Swap this for a branded custom domain (e.g. https://auditapi.relabe.com/...)
- * once one fronts the Railway service. If this is ever set back to "", a public
+ * Uses the branded Sulvo hosted audit API. If this is ever set back to "", a public
  * install with no configured URL and no local engine returns manual-review
  * guidance instead of failing (see auditExecutor.ts).
  */
-export const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit-mcp-production.up.railway.app/v1/publisher-revenue-audits";
+export const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit.sulvo.com/v1/publisher-revenue-audits";
 
 /**
  * Single source of truth for the audit backend URL precedence:

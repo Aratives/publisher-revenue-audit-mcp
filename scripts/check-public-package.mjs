@@ -3,6 +3,9 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
 const forbiddenPatterns = [
+  /^dist\/account\//,
+  /^dist\/audit\/benchmarks\./,
+  /^dist\/audit\/checklist\./,
   /^dist\/audit\/runAudit\./,
   /^dist\/audit\/artifacts\./,
   /^dist\/audit\/domain\./,
@@ -10,7 +13,10 @@ const forbiddenPatterns = [
   /^dist\/audit\/limit\./,
   /^dist\/audit\/report\./,
   /^dist\/audit\/checks\//,
+  /^dist\/cli\./,
   /^dist\/http\./,
+  /^dist\/mcp\/server\./,
+  /^docs\//,
   /\.map$/,
   /\.test\./,
 ];
@@ -19,21 +25,22 @@ const forbiddenCommandPatterns = forbiddenPatterns.filter(
 );
 
 const requiredFiles = [
-  "dist/cli.js",
+  "dist/publicCli.js",
   "dist/index.js",
   "dist/version.js",
+  "dist/publicTypes.js",
   "dist/client/auditExecutor.js",
   "dist/client/remote.js",
   "dist/client/responseBody.js",
   "dist/client/httpShared.js",
+  "dist/adFixer/workflow.js",
   "dist/signup/accountApplication.js",
-  "dist/account/adUnits.js",
-  "dist/mcp/server.js",
+  "dist/mcp/publicServer.js",
   "dist/mcp/stdio.js",
-  "dist/audit/benchmarks.js",
-  "dist/audit/checklist.js",
   "dist/audit/output.js",
   "README.md",
+  "LICENSE",
+  "SECURITY.md",
   "package.json",
 ];
 

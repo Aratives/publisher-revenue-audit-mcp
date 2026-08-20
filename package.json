@@ -1,7 +1,7 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.1.0",
-  "description": "MCP server for directional public publisher revenue-readiness screening.",
+  "version": "0.1.2",
+  "description": "Free publisher revenue audit CLI + MCP server — scan any site for Google Ad Manager / AdSense / ads.txt / CMP / viewability issues. Public, no login required.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,21 +10,13 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./audit/benchmarks": {
-      "types": "./dist/audit/benchmarks.d.ts",
-      "import": "./dist/audit/benchmarks.js"
-    },
-    "./audit/checklist": {
-      "types": "./dist/audit/checklist.d.ts",
-      "import": "./dist/audit/checklist.js"
+    "./ad-fixer": {
+      "types": "./dist/adFixer/workflow.d.ts",
+      "import": "./dist/adFixer/workflow.js"
     },
     "./audit/output": {
       "types": "./dist/audit/output.d.ts",
       "import": "./dist/audit/output.js"
-    },
-    "./audit/types": {
-      "types": "./dist/audit/types.d.ts",
-      "import": "./dist/audit/types.js"
     },
     "./client/auditExecutor": {
       "types": "./dist/client/auditExecutor.d.ts",
@@ -35,8 +27,12 @@
       "import": "./dist/client/remote.js"
     },
     "./mcp/server": {
-      "types": "./dist/mcp/server.d.ts",
-      "import": "./dist/mcp/server.js"
+      "types": "./dist/mcp/publicServer.d.ts",
+      "import": "./dist/mcp/publicServer.js"
+    },
+    "./public-types": {
+      "types": "./dist/publicTypes.d.ts",
+      "import": "./dist/publicTypes.js"
     },
     "./signup/accountApplication": {
       "types": "./dist/signup/accountApplication.d.ts",
@@ -44,14 +40,16 @@
     }
   },
   "bin": {
-    "publisher-revenue-audit": "dist/cli.js",
+    "publisher-revenue-audit": "dist/publicCli.js",
     "publisher-revenue-audit-mcp": "dist/mcp/stdio.js"
   },
   "files": [
     "dist/index.js",
     "dist/index.d.ts",
-    "dist/cli.js",
-    "dist/cli.d.ts",
+    "dist/publicCli.js",
+    "dist/publicCli.d.ts",
+    "dist/publicTypes.js",
+    "dist/publicTypes.d.ts",
     "dist/version.js",
     "dist/version.d.ts",
     "dist/client/auditExecutor.js",
@@ -62,23 +60,16 @@
     "dist/client/responseBody.d.ts",
     "dist/client/httpShared.js",
     "dist/client/httpShared.d.ts",
+    "dist/adFixer/workflow.js",
+    "dist/adFixer/workflow.d.ts",
     "dist/signup/accountApplication.js",
     "dist/signup/accountApplication.d.ts",
-    "dist/account/adUnits.js",
-    "dist/account/adUnits.d.ts",
-    "dist/mcp/server.js",
-    "dist/mcp/server.d.ts",
+    "dist/mcp/publicServer.js",
+    "dist/mcp/publicServer.d.ts",
     "dist/mcp/stdio.js",
     "dist/mcp/stdio.d.ts",
-    "dist/audit/benchmarks.js",
-    "dist/audit/benchmarks.d.ts",
-    "dist/audit/checklist.js",
-    "dist/audit/checklist.d.ts",
     "dist/audit/output.js",
     "dist/audit/output.d.ts",
-    "dist/audit/types.js",
-    "dist/audit/types.d.ts",
-    "docs",
     "README.md",
     "LICENSE",
     "SECURITY.md"
@@ -98,12 +89,25 @@
   },
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "publisher",
     "adtech",
     "ads-txt",
     "viewability",
-    "revenue-audit"
+    "revenue-audit",
+    "google-ad-manager",
+    "ad-manager",
+    "adsense",
+    "prebid",
+    "ad-revenue",
+    "publisher-monetization",
+    "ad-ops",
+    "adops",
+    "cmp",
+    "gdpr",
+    "adblock-recovery",
+    "cli"
   ],
   "author": "Sulvo",
   "license": "MIT",
@@ -114,7 +118,7 @@
   "bugs": {
     "url": "https://github.com/Aratives/publisher-revenue-audit-mcp/issues"
   },
-  "homepage": "https://github.com/Aratives/publisher-revenue-audit-mcp#readme",
+  "homepage": "https://sulvo.com",
   "engines": {
     "node": ">=20"
   },
@@ -122,13 +126,11 @@
     "@modelcontextprotocol/sdk": "^1.0.0",
     "zod": "^3.25.0"
   },
-  "optionalDependencies": {
-    "playwright": "^1.60.0"
-  },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "tsx": "^4.22.4",
-    "typescript": "^5.0.0"
+    "typescript": "^5.0.0",
+    "playwright": "^1.60.0"
   },
   "publishConfig": {
     "access": "public"

@@ -1,5 +1,15 @@
-export { getPublisherMonetizationBenchmarks, isPublisherVertical } from "./audit/benchmarks.js";
-export { getAuditChecklist } from "./audit/checklist.js";
+export {
+  DEFAULT_AD_FIXER_URL,
+  REQUIRED_AD_FIXER_ADS_TXT_LINES,
+  buildAdFixerLaunch,
+  formatAdFixerAdsTxtVerification,
+  formatAdFixerDeploymentPlan,
+  formatAdFixerLaunch,
+  planAdFixerDeployment,
+  requiredAdsTxtLines,
+  selectedUnitsFromJson,
+  verifyAdFixerAdsTxt,
+} from "./adFixer/workflow.js";
 export { formatRevenueAuditReport } from "./audit/output.js";
 export { executePublisherRevenueAudit, resolveAuditExecutionMode } from "./client/auditExecutor.js";
 export {
@@ -10,7 +20,7 @@ export {
   resolveRemoteTimeoutMs,
   runRemotePublisherRevenueAudit,
 } from "./client/remote.js";
-export { createServer } from "./mcp/server.js";
+export { createPublicServer, createServer } from "./mcp/publicServer.js";
 export {
   SulvoAccountApplicationError,
   applyForSulvoAccount,
@@ -27,10 +37,10 @@ export {
   verifySulvoSignupAdsTxt,
 } from "./signup/accountApplication.js";
 
-export type { PublisherVertical, RevenueAuditFormat, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "./audit/types.js";
+export type { PublisherVertical, RevenueAuditFormat, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "./publicTypes.js";
 export type { AuditExecutionMode, AuditExecutionOptions } from "./client/auditExecutor.js";
 export type { RemoteAuditClientOptions } from "./client/remote.js";
-export type { PublisherRevenueMcpDependencies } from "./mcp/server.js";
+export type { PublisherRevenuePublicMcpDependencies } from "./mcp/publicServer.js";
 export type {
   SulvoAccountApplicationInput,
   SulvoAccountApplicationOptions,

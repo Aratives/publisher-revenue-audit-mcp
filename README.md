@@ -1,132 +1,59 @@
-# Publisher Public Revenue Screen MCP
+# Publisher Revenue Audit MCP
 
-An MCP server that checks public publisher website evidence for directional monetization-readiness signals. It is built for publishers, ad operations teams, revenue teams, and agencies that want a safe first look before validating details in GAM, analytics, consent tooling, and browser diagnostics.
+[![npm version](https://img.shields.io/npm/v/publisher-revenue-audit-mcp)](https://www.npmjs.com/package/publisher-revenue-audit-mcp)
+[![npm downloads](https://img.shields.io/npm/dm/publisher-revenue-audit-mcp)](https://www.npmjs.com/package/publisher-revenue-audit-mcp)
+[![MCP server](https://img.shields.io/badge/MCP-server-blue)](https://publisher-revenue-audit.sulvo.com/mcp)
 
-This is not a revenue-lift, revenue-loss, fill-rate, CPM/RPM, IAB-viewability, Better Ads, policy, or compliance certification tool. It only reports what public crawling and optional caller-supplied metrics can support.
+Free, no-login CLI and MCP server that audits any publisher site for the issues that cost ad revenue: Google Ad Manager / AdSense tag problems, ads.txt hygiene, CMP/consent gaps, viewability and layout risks, broken slots, and monetization blockers — with evidence, not guesses.
 
-## First Run
+**Keywords:** google ad manager audit, ads.txt validator, ad revenue audit, publisher monetization, prebid check, adsense checker, CMP consent check, MCP server for adops.
 
-Required input:
+Public CLI and stdio MCP adapter for running a hosted publisher revenue-readiness screen and starting the Sulvo signup flow.
 
-- A public publisher domain, for example `example.com`
+The npm package is intentionally thin. The hosted audit service performs the private analysis server-side; this package ships only the adapter code, output formatting, remote client, and unauthenticated signup helpers.
 
-Optional inputs:
+## Install
 
-- Publisher vertical
-- Caller-supplied dashboard metrics such as impressions/session, pageviews/session, dashboard viewability, fill rate, CPM, or revenue/session
-- Optional diagnostics for Playwright browser rendering, provider-aware ad request/console errors, selected provider privacy-review signals, and PageSpeed
+```bash
+npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit example.com
+```
 
-Expected first result:
-
-- A Markdown or JSON report with public signals, manual-review questions, checks run, limitations, and next validation steps
-
-After npm publication:
+For MCP desktop clients that use stdio:
 
 ```json
 {
   "mcpServers": {
-    "publisher-revenue-screen": {
+    "publisher-revenue-audit": {
       "command": "npx",
-      "args": ["-y", "publisher-revenue-audit-mcp"],
-      "env": {
-        "SULVO_AUDIT_API_URL": "https://your-sulvo-audit-service.example/v1/publisher-revenue-audits"
-      }
+      "args": ["-y", "-p", "publisher-revenue-audit-mcp", "publisher-revenue-audit-mcp"]
     }
   }
 }
 ```
 
-Before npm publication, build locally:
+Clients that support hosted MCP can connect directly to:
 
-```bash
-npm install
-npm run build
-```
-
-Then point your MCP client at:
-
-```json
-{
-  "mcpServers": {
-    "publisher-revenue-screen": {
-      "command": "node",
-      "args": ["/absolute/path/to/publisher-revenue-audit-mcp/dist/mcp/stdio.js"]
-    }
-  }
-}
-```
-
-## Distribution Model
-
-The npm package is designed to be a public adapter: it exposes the CLI, stdio MCP server, checklist, benchmarks, output formatting, and hosted-backend client. The package tarball intentionally omits the private local audit engine and provider-detection internals.
-
-There is no API key or OAuth step anywhere in this package. Installing it and running the signup/account, checklist, and benchmarks tools requires zero configuration — the signup tools default to the public Sulvo signup API. The audit tool is the only feature that benefits from a backend, and it degrades gracefully when none is present.
-
-Execution modes:
-
-- Hosted/public installs: audits are sent to the hosted Sulvo backend without API-key or OAuth gating. A default backend URL is baked in so installs work with no configuration once the hosted backend is deployed; until then, set `SULVO_AUDIT_API_URL` to point at one. `SULVO_AUDIT_API_URL` always overrides the default.
-- No backend configured: in auto mode, if no backend URL is resolvable and this build does not include the private local engine, the audit returns a `partial` manual-review report (the public checklist plus next steps) instead of erroring. Installing the package never forces the user to obtain a backend URL or key first.
-- Private development builds: use `SULVO_AUDIT_MODE=local` or `--local` to run the local engine from this repository. Explicit `--local` fails loudly if the engine is absent rather than falling back to guidance.
-- Auto mode: if a backend URL is resolvable (explicit, env, or baked-in default), hosted execution is used; otherwise the private local engine is used when available, and finally the manual-review fallback.
-- Sulvo signup: the CLI/MCP can submit the lead step and continue the normal signup path without website navigation. Audit features stay unauthenticated; account creation still follows the current Sulvo signup requirements and ad-unit generation should stay disabled until Sulvo approves the account. The current signup API does not expose a public approval-status endpoint, so CLI/MCP status checks report that limitation instead of guessing.
-
-## Private Backend Hosting
-
-For Railway or another Node host, run the private HTTP backend:
-
-```bash
-npm run build
-node dist/http.js
-```
-
-The backend listens on `PORT`, serves `GET /healthz`, and accepts unauthenticated `POST /v1/publisher-revenue-audits` requests from the public CLI/MCP adapter. `railway.json` points Railway at this HTTP entrypoint.
-
-Set `SULVO_AUDIT_MAX_CONCURRENT` to cap active hosted audits and `SULVO_AUDIT_TIMEOUT_MS` to bound each hosted audit. Saturated backends return `503` with `Retry-After`; timed-out audits return `504`.
+`https://publisher-revenue-audit.sulvo.com/mcp`
 
 ## CLI
 
-The package also ships a direct CLI for shells, automation, and agents that do not need an MCP client.
-
-After npm publication:
-
 ```bash
-SULVO_AUDIT_API_URL=https://your-sulvo-audit-service.example/v1/publisher-revenue-audits \
-  npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit example.com --json
-```
-
-After a local build:
-
-```bash
-node dist/cli.js example.com --format markdown
-node dist/cli.js example.com --compact --max-pages 1
-node dist/cli.js apply example.com --email publisher@example.com
-node dist/cli.js signup start example.com --email publisher@example.com
-SULVO_SIGNUP_PASSWORD="choose-a-strong-password" node dist/cli.js signup create-account example.com --email publisher@example.com --first-name Jane --last-name Doe --password-env SULVO_SIGNUP_PASSWORD --monthly-pageviews 125000
-node dist/cli.js signup ads-txt --user-id returned-user-id
-node dist/cli.js checklist
-node dist/cli.js benchmarks --vertical technology --json
-```
-
-Useful audit flags:
-
-- `--json`, `--markdown`, or `--format markdown_and_json`
-- `--compact` for a smaller JSON payload with counts, top findings, impact rows, artifacts, and limitations
-- `--remote`, `--api-url`, and `--api-timeout-ms` for hosted backend execution
-- `--local` for private builds that include the local audit engine
-- `--browser`, `--pagespeed`, and `--screenshots` for optional diagnostics
-- `--no-evidence` to redact evidence snippets
-- `--average-cpm`, `--monthly-pageviews`, `--monthly-sessions`, and related metric flags for directional scenario modeling
-- `--out path` to write the report to a file
-
-CLI exit codes are typed for automation: `0` completed, `2` partial, `3` failed target validation/fetch, `4` runtime error, and `64` usage error.
-
-Useful Sulvo signup commands:
-
-```bash
+publisher-revenue-audit example.com --json
+publisher-revenue-audit audit example.com --max-pages 2 --markdown
 publisher-revenue-audit apply example.com --email publisher@example.com
+```
+
+Signup commands:
+
+```bash
 publisher-revenue-audit signup start example.com --email publisher@example.com
 SULVO_SIGNUP_PASSWORD="choose-a-strong-password" \
-  publisher-revenue-audit signup create-account example.com --email publisher@example.com --first-name Jane --last-name Doe --password-env SULVO_SIGNUP_PASSWORD --monthly-pageviews 125000
+  publisher-revenue-audit signup create-account example.com \
+  --email publisher@example.com \
+  --first-name Jane \
+  --last-name Doe \
+  --password-env SULVO_SIGNUP_PASSWORD \
+  --monthly-pageviews 125000
 publisher-revenue-audit signup company --user-id returned-user-id --website example.com --country "United States"
 publisher-revenue-audit signup ads-txt --user-id returned-user-id
 publisher-revenue-audit signup verify-ads-txt --user-id returned-user-id
@@ -134,133 +61,51 @@ publisher-revenue-audit signup status --user-id returned-user-id
 publisher-revenue-audit signup documents --user-id returned-user-id --adsense-file ./policy-center.png --earnings-file ./earnings.pdf --create-tagless-unit false
 ```
 
-`apply` and `signup start` check the same signup domain availability endpoint used by the Sulvo signup UI, then submit the current `/v0/signup` lead record with `platform=sulvo`. They do not require an API key, OAuth, or a Sulvo login. The signup UI collects expected traffic on step 1 but stores traffic on the account-creation API call; the CLI/MCP therefore keep `--monthly-pageviews` optional on `signup start` and require it on `signup create-account`.
+Audit options:
 
-The normal `signup create-account` step mirrors the current UI requirement to set a password before ads.txt and review can continue. Prefer `--password-env` over `--password` so the password is not written directly into shell history. The CLI `signup documents` step reads only the explicit local paths supplied with `--adsense-file` and `--earnings-file`; each file is capped at 15 MB, each evidence category accepts at most 5 files, and the upload batch is capped at 30 MB total. Use `--signup-api-url` only for CLI staging/testing overrides.
+- `--json`, `--markdown`, or `--markdown-and-json`
+- `--compact`
+- `--max-pages 1..5`
+- `--include-evidence` or `--no-evidence`
+- `--api-url URL`
+- `--api-timeout-ms MS`
+- `--out path`
 
-## Ad Units (authenticated, approved accounts)
+Signup options:
 
-Once a Sulvo account is approved, the CLI can create ad units directly against the authenticated dashboard API (`POST /api/sessions` for login, then `PUT /api/inventory/unit`). This is distinct from the unauthenticated audit/signup paths: it requires the publisher's dashboard email and password, and the Sulvo backend rejects accounts that are not approved (`Account must be upgraded in order to create ads`), which the CLI surfaces as a clear error.
+- `--json` or `--markdown`
+- `--signup-api-url URL`
+- `--signup-timeout-ms MS`
+- `--out path`
 
-```bash
-# Create a 300x250 display unit (password read from an env var, never argv)
-SULVO_PASSWORD="dashboard-password" \
-  publisher-revenue-audit ad-unit create example.com --type display --width 300 --height 250 \
-  --email publisher@example.com --password-env SULVO_PASSWORD --json
+## MCP Tools
 
-# Batch helpers
-publisher-revenue-audit ad-unit interstitial example.com --ad-type interstitial_desktop --ad-type interstitial_mobile --email publisher@example.com --password-env SULVO_PASSWORD
-publisher-revenue-audit ad-unit auto-sticky example.com --ad-type sticky_display --ad-type sticky_mobile --email publisher@example.com --password-env SULVO_PASSWORD
-```
+The public stdio MCP server exposes:
 
-`SULVO_API_URL` overrides the API base (defaults to `https://surge.sulvo.com/api`; point at `https://staging.sulvo.com/api` to test). The create response includes the unit `_id` and container `root` used to build the on-page tag. CLI exit codes: `0` created, `2` account not yet approved, `3` auth/API error, `64` usage error.
+- `run_publisher_revenue_audit`
+- `apply_for_sulvo_account`
+- `start_sulvo_signup`
+- `create_sulvo_signup_account`
+- `update_sulvo_signup_company`
+- `get_sulvo_signup_ads_txt`
+- `verify_sulvo_signup_ads_txt`
+- `get_sulvo_signup_status`
+- `submit_sulvo_signup_documents`
 
-The MCP equivalents — `create_sulvo_ad_unit`, `create_sulvo_interstitial_units`, `create_sulvo_auto_sticky_units` — read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server's environment rather than accepting a password as a tool argument, so credentials stay out of the model context and transcript.
+The public MCP server does not read arbitrary local files. Document review from MCP returns dashboard instructions. The CLI document command reads only explicit paths supplied by the operator and enforces file-count and byte limits before upload.
 
-## Tools
+## Distribution Boundary
 
-### `run_publisher_revenue_audit`
+The npm package does not include the private local audit engine, private analysis modules, hosted HTTP backend, authenticated account/report clients, source maps, tests, or private docs.
 
-Runs a public external revenue-readiness screen for a publisher domain.
+Public installs call the hosted audit endpoint. Current audit and signup-application flows do not require API keys, OAuth, or a Sulvo login. Account approval remains a separate Sulvo review process before any production inventory work.
 
-Inputs:
-
-- `domain` required, for example `example.com`
-- `vertical` optional, for example `news`, `sports`, `entertainment`, `technology`, `education`, or `gaming`. Drives the CPM multiplier and lift percentage in the yield simulator.
-- `metrics` optional, caller-supplied dashboard values used only for directional interpretation:
-  - `impressionsPerPageview` - average ad impressions per pageview
-  - `impressionsPerSession` - average ad impressions per session
-  - `pageviewsPerSession` - average pageviews per session
-  - `dashboardViewabilityRate` - dashboard viewability percentage (0-100)
-  - `fillRate` - fill rate percentage (0-100)
-  - `averageCpm` - current average CPM in USD. When provided, activates the directional yield scenario model with dynamic USD projections.
-  - `revenuePerSession` - revenue per session in USD
-  - `monthlyPageviews` - actual monthly pageview volume. When provided, the yield simulator uses this scale instead of the standard 100k baseline.
-  - `monthlySessions` - actual monthly session count. Used with `pageviewsPerSession` to derive scale when `monthlyPageviews` is not supplied directly.
-- `options` optional:
-  - `format` - output format: `markdown`, `json`, or `markdown_and_json`
-  - `compact` - when `true` with JSON output, returns the smaller agent-oriented report shape
-  - `maxPages` - max pages to sample (1-5, default 2)
-  - `concurrency` - max concurrent requests (1-5, default 2)
-  - `includeEvidence` - when `false`, replaces structured evidence snippets with placeholders and suppresses evidence lines in Markdown
-  - `enableBrowser` - run Playwright browser diagnostics
-  - `enablePageSpeed` - run PageSpeed/Core Web Vitals diagnostics
-  - `includeScreenshots` - capture full-page screenshots during browser diagnostics
-  - `whiteLabel` - when `true`, strips all "Sulvo" branding from the report, replacing it with generic "Premium Ad Units". Designed for consultants and agencies presenting audits under their own brand.
-  - `partnerId` - partner referral ID threaded into non-white-label CTA/onboarding URLs
-  - `artifactsDir` - relative directory for generated artifacts; absolute paths, current-directory output, and parent traversal are rejected
-  - `pageSpeedStrategy` - `mobile` or `desktop`
-
-### `get_publisher_revenue_audit_checklist`
-
-Returns the checklist and interpretation notes used by the screen.
-
-### `get_publisher_monetization_benchmarks`
-
-Returns vertical-specific industry monetization benchmarks including CPM ranges, yield lift factors, and the multiplier table used by the invoice simulator. Takes an optional `vertical` parameter.
-
-### `apply_for_sulvo_account`
-
-Submits a Sulvo account application lead without sending the user to the website.
-
-Inputs:
-
-- `domain` required, for example `example.com`
-- `email` required
-- `outputFormat` optional: `markdown` or `json`
-
-The tool checks domain availability through the signup API and submits the same unauthenticated `/v0/signup` record the signup UI creates at the start of the flow. Audit tools remain usable without auth; generating ad units should be enabled only after Sulvo account approval.
-
-### Normal Sulvo Signup Tools
-
-These MCP tools expose the same signup path as the Sulvo UI, while keeping public audit tools unauthenticated:
-
-- `start_sulvo_signup`: verify the domain and submit the initial lead with email and domain. `monthlyPageviews` is optional here and required later on account creation.
-- `create_sulvo_signup_account`: create the pending Sulvo user/account with email, name, password, domain, and traffic.
-- `update_sulvo_signup_company`: save optional company information for the pending user.
-- `get_sulvo_signup_ads_txt`: fetch the ads.txt lines the publisher must publish.
-- `verify_sulvo_signup_ads_txt`: verify whether those ads.txt lines are live.
-- `get_sulvo_signup_status`: report that the current signup API has no public approval-status endpoint. This avoids guessing pending/approved state.
-- `submit_sulvo_signup_documents`: upload explicit local AdSense policy-center and earnings proof file paths for review. Requires `confirmUpload: true` and `SULVO_SIGNUP_UPLOAD_ROOT`; MCP file paths must be relative image/PDF paths inside that configured upload root.
-
-The signup tools can create a pending account and submit review material, but they do not approve accounts or create ad units.
-
-### Authenticated Ad-Unit Tools
-
-For approved accounts, these tools create real inventory against the authenticated dashboard API. They read `SULVO_EMAIL` and `SULVO_PASSWORD` from the MCP server environment (never as tool arguments), and the Sulvo backend rejects unapproved accounts:
-
-- `create_sulvo_ad_unit`: create one ad unit (`domain`, `type`, optional `size`/`placement`/`custom`/`focusedAd`). Returns the unit id and container root.
-- `create_sulvo_interstitial_units`: create interstitial units for one or more `adTypes`.
-- `create_sulvo_auto_sticky_units`: create auto-sticky units for one or more `adTypes`.
-
-## Optional Diagnostics
-
-Live browser diagnostics require Chromium:
+## Development
 
 ```bash
-npx playwright install chromium
+npm run build
+npm test
+npm run smoke:cli
+npm run smoke:mcp
+npm run check:public-package
 ```
-
-PageSpeed can run without an API key, but public quota is more reliable with `PAGESPEED_API_KEY`.
-
-## Documentation
-
-- [MCP tool contract](docs/tool-contract.md)
-- [Client configuration](docs/client-configuration.md)
-- [Report format](docs/report-format.md)
-- [Safety model](docs/safety-model.md)
-- [Audit engine status](docs/engine-status.md)
-- [Testing](docs/testing.md)
-- [Troubleshooting](docs/troubleshooting.md)
-- [Sample report](docs/sample-report.md)
-- [Verification log](docs/verification-log.md)
-- [Release guide](docs/release.md)
-- [Publication checklist](docs/publication-checklist.md)
-
-## Public Safety Goals
-
-- No private data sources are used by default.
-- Audit tools require no customer/account data. Signup tools submit only the applicant-provided signup fields needed for Sulvo review, and document uploads require explicit file paths.
-- Public-domain inputs only; localhost, private networks, raw IPs, internal hosts, and non-standard ports are rejected.
-- Browser diagnostics route HTTP(S) resources through the same public-network guard, block Service Workers, close WebSockets, include customer-facing ad-provider error/privacy-review summaries, avoid raw DevTools dumps, and return only relative artifact paths.
-- Results are directional and should be validated against publisher-side systems before operational or commercial decisions.

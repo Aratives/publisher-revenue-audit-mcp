@@ -10,7 +10,7 @@ const transport = new StdioClientTransport({
 });
 
 const client = new Client(
-  { name: "publisher-revenue-audit-smoke", version: "0.1.0" },
+  { name: "publisher-revenue-audit-smoke", version: "0.1.2" },
   { capabilities: {} },
 );
 
@@ -18,49 +18,39 @@ try {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
-  assert(names.includes("apply_for_sulvo_account"), "Sulvo account application tool missing");
-  assert(names.includes("create_sulvo_signup_account"), "Sulvo account creation tool missing");
-  assert(names.includes("get_publisher_monetization_benchmarks"), "benchmark tool missing");
-  assert(names.includes("get_publisher_revenue_audit_checklist"), "checklist tool missing");
-  assert(names.includes("get_sulvo_signup_ads_txt"), "Sulvo ads.txt retrieval tool missing");
-  assert(names.includes("get_sulvo_signup_status"), "Sulvo signup status tool missing");
-  assert(names.includes("run_publisher_revenue_audit"), "screen tool missing");
-  assert(names.includes("start_sulvo_signup"), "Sulvo signup start tool missing");
-  assert(names.includes("submit_sulvo_signup_documents"), "Sulvo document upload tool missing");
-  assert(names.includes("update_sulvo_signup_company"), "Sulvo company update tool missing");
-  assert(names.includes("verify_sulvo_signup_ads_txt"), "Sulvo ads.txt verification tool missing");
+  assertDeepEqual(names, [
+    "apply_for_sulvo_account",
+    "create_sulvo_signup_account",
+    "get_sulvo_signup_ads_txt",
+    "get_sulvo_signup_status",
+    "launch_ad_fixer",
+    "plan_ad_fixer_deployment",
+    "run_publisher_revenue_audit",
+    "start_sulvo_signup",
+    "submit_sulvo_signup_documents",
+    "update_sulvo_signup_company",
+    "verify_ad_fixer_ads_txt",
+    "verify_sulvo_signup_ads_txt",
+  ]);
 
-  const checklist = await client.callTool({ name: "get_publisher_revenue_audit_checklist", arguments: {} });
-  assertTextIncludes(checklist, "Publisher Public Revenue Screen Checklist");
-
-  const jsonResult = await client.callTool({
-    name: "run_publisher_revenue_audit",
-    arguments: {
-      domain: "localhost",
-      options: { format: "json", maxPages: 1 },
-    },
+  const launch = await client.callTool({
+    name: "launch_ad_fixer",
+    arguments: { domain: "example.com", outputFormat: "json" },
   });
-  const jsonText = getText(jsonResult);
-  const parsed = JSON.parse(jsonText);
-  assert(parsed.status === "failed", "localhost safety screen should fail");
-  assert(parsed.findings?.[0]?.title === "Audit target failed validation or fetch", "unexpected safety finding");
+  const parsedLaunch = JSON.parse(getText(launch));
+  assert(parsedLaunch.launchUrl.includes("sulvo-website-visualizer.netlify.app"), "launch_ad_fixer should return the visualizer URL");
 
-  const benchmarks = await client.callTool({
-    name: "get_publisher_monetization_benchmarks",
-    arguments: {},
+  const status = await client.callTool({
+    name: "get_sulvo_signup_status",
+    arguments: { userId: "abc123", outputFormat: "json" },
   });
-  assertTextIncludes(benchmarks, "Industry Monetization Benchmarks: OTHER");
+  const parsedStatus = JSON.parse(getText(status));
+  assert(parsedStatus.status === "status_unavailable", "signup status should be the documented public limitation");
 
-  const markdownResult = await client.callTool({
-    name: "run_publisher_revenue_audit",
-    arguments: {
-      domain: "example.com",
-      options: { format: "markdown", maxPages: 1 },
-    },
-  });
-  assertTextIncludes(markdownResult, "# Publisher Public Revenue Screen: example.com");
+  const documents = await client.callTool({ name: "submit_sulvo_signup_documents", arguments: {} });
+  assertTextIncludes(documents, "cannot read local files");
 
-  console.log(`MCP smoke passed. Tools: ${names.join(", ")}`);
+  console.log(`Public MCP smoke passed. Tools: ${names.join(", ")}`);
 } finally {
   await client.close();
 }
@@ -75,6 +65,10 @@ function getText(result) {
 function assertTextIncludes(result, expected) {
   const text = getText(result);
   assert(text.includes(expected), `expected MCP text to include: ${expected}`);
+}
+
+function assertDeepEqual(actual, expected) {
+  assert(JSON.stringify(actual) === JSON.stringify(expected), `expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
 }
 
 function assert(condition, message) {

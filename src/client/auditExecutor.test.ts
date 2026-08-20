@@ -6,7 +6,7 @@ import {
   executePublisherRevenueAudit,
   resolveAuditExecutionMode,
 } from "./auditExecutor.js";
-import { DEFAULT_AUDIT_API_URL, hasConfiguredAuditApiUrl } from "./remote.js";
+import { DEFAULT_AUDIT_API_URL, RemoteAuditRequestError, hasConfiguredAuditApiUrl } from "./remote.js";
 import type { RevenueAuditReport } from "../audit/types.js";
 
 const SAMPLE: RevenueAuditReport = {
@@ -34,9 +34,9 @@ test("resolveAuditExecutionMode validates and normalizes mode values", () => {
   assert.equal(resolveAuditExecutionMode("auto"), "auto");
   assert.equal(resolveAuditExecutionMode("remote"), "remote");
   assert.equal(resolveAuditExecutionMode("local"), "local");
-  assert.equal(resolveAuditExecutionMode(""), "auto"); // blank -> auto, not an error
-  assert.equal(resolveAuditExecutionMode("  "), "auto"); // whitespace -> auto
-  assert.equal(resolveAuditExecutionMode(" local "), "local"); // trimmed
+  assert.equal(resolveAuditExecutionMode(""), "auto");
+  assert.equal(resolveAuditExecutionMode("  "), "auto");
+  assert.equal(resolveAuditExecutionMode(" local "), "local");
   assert.throws(() => resolveAuditExecutionMode("bogus"));
 });
 
@@ -46,8 +46,7 @@ test("blank SULVO_AUDIT_MODE env resolves to auto instead of throwing", () => {
   try {
     assert.equal(resolveAuditExecutionMode(), "auto");
   } finally {
-    if (original === undefined) delete process.env.SULVO_AUDIT_MODE;
-    else process.env.SULVO_AUDIT_MODE = original;
+    restoreEnv("SULVO_AUDIT_MODE", original);
   }
 });
 
@@ -59,7 +58,6 @@ test("hasConfiguredAuditApiUrl reflects explicit, env, and baked-in default", ()
   try {
     assert.equal(hasConfiguredAuditApiUrl(), Boolean(DEFAULT_AUDIT_API_URL));
     assert.equal(hasConfiguredAuditApiUrl("https://audit.example/v1/publisher-revenue-audits"), true);
-    // A set-but-blank env var must NOT count as configured (firstNonEmpty, not ??).
     process.env.SULVO_AUDIT_API_URL = "   ";
     assert.equal(hasConfiguredAuditApiUrl(), Boolean(DEFAULT_AUDIT_API_URL));
     process.env.SULVO_AUDIT_API_URL = "https://audit.example/v1/publisher-revenue-audits";
@@ -71,8 +69,6 @@ test("hasConfiguredAuditApiUrl reflects explicit, env, and baked-in default", ()
 });
 
 test("auto mode prefers the local engine over the baked-in default backend", async () => {
-  // A private/dev build has the engine: auto + no explicit URL must run locally and
-  // never hit the hosted default.
   const originalUrl = process.env.SULVO_AUDIT_API_URL;
   delete process.env.SULVO_AUDIT_API_URL;
   let remoteCalled = false;
@@ -93,7 +89,6 @@ test("auto mode prefers the local engine over the baked-in default backend", asy
 });
 
 test("auto mode falls through to the baked-in default backend when the local engine is absent", async () => {
-  // A public install (no engine): auto + no explicit URL falls back to the hosted default.
   const originalUrl = process.env.SULVO_AUDIT_API_URL;
   delete process.env.SULVO_AUDIT_API_URL;
   let remoteCalled = false;
@@ -113,10 +108,38 @@ test("auto mode falls through to the baked-in default backend when the local eng
   }
 });
 
+test("default hosted backend 404 falls back to setup guidance", async () => {
+  const originalUrl = process.env.SULVO_AUDIT_API_URL;
+  delete process.env.SULVO_AUDIT_API_URL;
+  try {
+    const report = await executePublisherRevenueAudit(
+      { domain: "example.com" },
+      {},
+      {
+        runRemote: async () => { throw new RemoteAuditRequestError("missing", 404); },
+        loadLocalEngine: async () => { throw missingEngineError(); },
+      },
+    );
+    assert.equal(report.status, "partial");
+    assert.match(report.summary, /setup guidance/);
+  } finally {
+    restoreEnv("SULVO_AUDIT_API_URL", originalUrl);
+  }
+});
+
+test("explicit hosted backend 404 is reported instead of hidden", async () => {
+  await assert.rejects(
+    () =>
+      executePublisherRevenueAudit(
+        { domain: "example.com" },
+        { mode: "remote", apiUrl: "https://audit.example/v1/publisher-revenue-audits" },
+        { runRemote: async () => { throw new RemoteAuditRequestError("missing", 404); } },
+      ),
+    /missing/,
+  );
+});
+
 test("buildNoBackendGuidanceReport remains the documented no-URL safety net", () => {
-  // The guidance fallback is unreachable through the executor while a default URL
-  // is baked in, but the builder is still exercised directly so the safety net for
-  // empty-default (fork/pre-deploy) builds keeps working.
   const report = buildNoBackendGuidanceReport({ domain: "example.com" });
   assert.equal(report.status, "partial");
   assert.match(report.summary, /No automated audit backend/);
@@ -180,12 +203,12 @@ test("local engine output is returned unchanged when present", async () => {
   }
 });
 
-test("buildNoBackendGuidanceReport returns partial manual-review guidance with a single H1", () => {
+test("buildNoBackendGuidanceReport returns partial setup guidance with a single H1", () => {
   const report = buildNoBackendGuidanceReport({ domain: "example.com" });
   assert.equal(report.status, "partial");
   assert.equal(report.domain, "example.com");
   assert.match(report.markdown, /Publisher Public Revenue Screen: example\.com/);
-  assert.match(report.markdown, /Checklist/);
+  assert.match(report.markdown, /Next Steps/);
   assert.ok(report.findings.some((finding) => finding.status === "manual_review"));
   assert.ok(report.limitations.length > 0);
   assert.equal(report.revenueImpactMatrix.length, 0);
@@ -197,14 +220,6 @@ test("buildNoBackendGuidanceReport redacts findings AND checks when includeEvide
   const report = buildNoBackendGuidanceReport({ domain: "example.com", options: { includeEvidence: false } });
   assert.ok(report.findings.every((finding) => finding.evidence === REDACTED));
   assert.ok(report.checksRun.every((check) => check.evidence === REDACTED));
-});
-
-test("white-label guidance omits Sulvo branding across the entire serialized report", () => {
-  const report = buildNoBackendGuidanceReport({ domain: "example.com", options: { whiteLabel: true } });
-  const json = JSON.stringify(report);
-  assert.ok(!/Sulvo/i.test(json), "white-label report must not mention Sulvo anywhere");
-  assert.ok(!json.includes("SULVO_AUDIT_API_URL"), "white-label report must not leak the Sulvo env var");
-  assert.equal(report.whiteLabel, true);
 });
 
 function restoreEnv(name: string, value: string | undefined): void {

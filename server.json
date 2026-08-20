@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.aratives/publisher-revenue-audit-mcp",
+  "description": "Free publisher revenue audit — scan any site for Google Ad Manager / AdSense / ads.txt / CMP / viewability issues. No login required.",
+  "version": "0.1.2",
+  "repository": {
+    "url": "https://github.com/Aratives/publisher-revenue-audit-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "publisher-revenue-audit-mcp",
+      "version": "0.1.2",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://publisher-revenue-audit.sulvo.com/mcp"
+    }
+  ]
+}
