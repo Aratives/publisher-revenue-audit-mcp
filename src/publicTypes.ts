@@ -10,7 +10,20 @@ export type PublisherVertical =
 export interface RevenueAuditInput {
   domain: string;
   vertical?: PublisherVertical;
+  metrics?: PublisherRevenueMetrics;
   options?: RevenueAuditOptions;
+}
+
+export interface PublisherRevenueMetrics {
+  impressionsPerPageview?: number;
+  impressionsPerSession?: number;
+  pageviewsPerSession?: number;
+  dashboardViewabilityRate?: number;
+  fillRate?: number;
+  averageCpm?: number;
+  revenuePerSession?: number;
+  monthlyPageviews?: number;
+  monthlySessions?: number;
 }
 
 export type RevenueAuditFormat = "markdown" | "json" | "markdown_and_json";

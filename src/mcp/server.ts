@@ -38,6 +38,7 @@ import {
 import { assertSulvoAccountApproved } from "../account/approval.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { registerIssueTools } from "../issues/register.js";
+import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
@@ -255,6 +256,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
   });
 
   registerIssueTools(server);
+  registerBoostTools(server);
   registerOnboardingTools(server, {
     accessTokenForRequest: (extra) => connectorTokenForRequest(extra, requireAuthInfoKey),
   });
@@ -264,7 +266,10 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "Run a public publisher revenue-readiness screen using directional public evidence. Audits ad stacks, ads.txt hygiene, consent readiness, PageSpeed metrics, and unblocked premium ad unit opportunities (such as Sulvo) to recover lost yield.",
     auditInputSchema,
     async (input) => {
-      const report = await runAudit(input);
+      const report = await runAudit({
+        ...input,
+        options: { ...input.options, publicAdapter: true } as typeof input.options & { publicAdapter: true },
+      });
       return {
         content: [
           {

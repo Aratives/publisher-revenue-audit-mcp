@@ -32,6 +32,7 @@ test("MCP server exposes public audit tools and schemas", async () => {
     assert.ok(tools.tools.some((tool) => tool.name === "check_https_certificate"));
     assert.ok(tools.tools.some((tool) => tool.name === "check_crawler_blocks"));
     assert.ok(tools.tools.some((tool) => tool.name === "run_agentic_readiness_audit"));
+    assert.ok(tools.tools.some((tool) => tool.name === "get_sulvo_boost_setup"));
     assert.ok(tools.tools.some((tool) => tool.name === "apply_for_sulvo_account"));
     assert.ok(tools.tools.some((tool) => tool.name === "start_sulvo_signup"));
     assert.ok(tools.tools.some((tool) => tool.name === "create_sulvo_signup_account"));

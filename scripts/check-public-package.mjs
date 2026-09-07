@@ -44,6 +44,7 @@ const requiredFiles = [
   "dist/contracts/onboardingV1.js",
   "dist/signup/accountApplication.js",
   "dist/mcp/publicServer.js",
+  "dist/mcp/boostSetup.js",
   "dist/mcp/onboardingTools.js",
   "dist/mcp/stdio.js",
   "dist/audit/output.js",

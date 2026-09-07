@@ -156,6 +156,7 @@ The public stdio MCP server exposes:
 - `check_https_certificate`
 - `check_crawler_blocks`
 - `run_agentic_readiness_audit`
+- `get_sulvo_boost_setup`
 - `apply_for_sulvo_account`
 - `start_sulvo_signup`
 - `create_sulvo_signup_account`
