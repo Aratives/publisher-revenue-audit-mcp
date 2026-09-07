@@ -39,7 +39,13 @@ import {
   verifySulvoSignupAdsTxt,
 } from "./signup/accountApplication.js";
 import type { AuditExecutionOptions } from "./client/auditExecutor.js";
-import type { RevenueAuditFormat, RevenueAuditInput, RevenueAuditOptions, RevenueAuditReport } from "./publicTypes.js";
+import type {
+  PublisherVertical,
+  RevenueAuditFormat,
+  RevenueAuditInput,
+  RevenueAuditOptions,
+  RevenueAuditReport,
+} from "./publicTypes.js";
 import type {
   SulvoAccountApplicationInput,
   SulvoAccountApplicationOptions,
@@ -747,6 +753,16 @@ function parseOnboardingCommand(args: string[]): PublicCliCommand {
   };
 }
 
+const PUBLIC_VERTICALS = new Set<PublisherVertical>([
+  "news",
+  "sports",
+  "entertainment",
+  "technology",
+  "education",
+  "gaming",
+  "other",
+]);
+
 function parseAuditCommand(args: string[]): PublicCliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };
   const positionals: string[] = [];
@@ -755,6 +771,7 @@ function parseAuditCommand(args: string[]): PublicCliCommand {
   let format: RevenueAuditFormat = "markdown";
   let compact = false;
   let outputPath: string | undefined;
+  let vertical: PublisherVertical | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -781,6 +798,14 @@ function parseAuditCommand(args: string[]): PublicCliCommand {
       case "--compact":
         compact = true;
         break;
+      case "--vertical": {
+        const value = readValue(args, ++index, arg);
+        if (!PUBLIC_VERTICALS.has(value as PublisherVertical)) {
+          throw new CliUsageError("--vertical must be news, sports, entertainment, technology, education, gaming, or other.");
+        }
+        vertical = value as PublisherVertical;
+        break;
+      }
       case "--max-pages":
         options.maxPages = parseInteger(readValue(args, ++index, arg), arg, 1, 5);
         break;
@@ -811,7 +836,7 @@ function parseAuditCommand(args: string[]): PublicCliCommand {
   if (compact) options.compact = true;
   return {
     kind: "audit",
-    input: { domain: positionals[0]!, options },
+    input: { domain: positionals[0]!, vertical, options },
     execution,
     format,
     compact,
@@ -1354,6 +1379,7 @@ export function publicUsageText(): string {
     "Audit options:",
     "  --json | --markdown | --markdown-and-json",
     "  --compact",
+    "  --vertical news|sports|entertainment|technology|education|gaming|other",
     "  --max-pages 1..5",
     "  --include-evidence | --no-evidence",
     "  --api-url URL",

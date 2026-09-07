@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.2
+
+- Hosted MCP and the public stdio adapter now share the allowed tool set: `get_sulvo_boost_setup` is registered on both, and hosted `run_publisher_revenue_audit` forces `publicAdapter` so compact reports no longer add the Sulvo Premium finding that CLI/stdio omit. Public audit accepts `vertical` and `metrics`. Inventory, reports, checklist, and benchmarks stay hosted-only.
+
 ## 0.3.1
 
 - Added Issues-tab checkers to the MCP and CLI: `check_https_certificate` / `publisher-revenue-audit issues https <domain>` and `check_crawler_blocks` / `publisher-revenue-audit issues crawler <domain>`. HTTPS records cert expiry, hostname, trust, HTTP upgrade, and a 14-day warn; it does not write a row when both HTTP and HTTPS are down. Crawler checks robots.txt (AmazonAdBot / Googlebot family) plus a live AmazonAdBot probe, and treats WAF 403s as medium-confidence warns. The same checks also run inside the hosted audit.

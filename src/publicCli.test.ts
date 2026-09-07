@@ -332,6 +332,14 @@ test("Boost advanced settings note states plainly that nothing was applied", () 
   assert.ok(!partial.includes("Publisher redirect URL"));
 });
 
+test("public CLI parses --vertical on audit", () => {
+  const command = parsePublicCliArgs(["audit", "example.com", "--vertical", "news", "--json"]);
+  assert.equal(command.kind, "audit");
+  if (command.kind === "audit") {
+    assert.equal(command.input.vertical, "news");
+  }
+});
+
 test("public CLI parses issues https and crawler commands", () => {
   const https = parsePublicCliArgs(["issues", "https", "example.com", "--csv"]);
   assert.equal(https.kind, "issues");
