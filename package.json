@@ -105,7 +105,7 @@
     "@modelcontextprotocol/sdk": "^1.0.0",
     "express": "^5.2.1",
     "ioredis": "^5.11.1",
-    "zod": "^3.25.0"
+    "zod": "^4.6.5"
   },
   "optionalDependencies": {
     "playwright": "^1.60.0"
