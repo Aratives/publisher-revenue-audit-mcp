@@ -323,6 +323,150 @@ test("hosted MCP keeps public discovery/calls anonymous, challenges protected to
   }
 });
 
+test("/chatgpt/mcp serves the five directory tools anonymously and never challenges for auth", async () => {
+  const provider = testProvider();
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => {
+      const server = new McpServer({ name: "full-test", version: "0.1.0" });
+      server.tool("start_sulvo_revenue_onboarding", "protected", {}, async () => ({ content: [{ type: "text", text: "protected" }] }));
+      return server;
+    },
+    audit: false,
+  });
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const base = `http://127.0.0.1:${address.port}`;
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const initialize = (endpoint: string, extraHeaders: Record<string, string> = {}) =>
+      fetch(`${base}${endpoint}`, {
+        method: "POST",
+        headers: { ...headers, ...extraHeaders },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+        }),
+      });
+    const rpc = (endpoint: string, sessionId: string, body: unknown, extraHeaders: Record<string, string> = {}) =>
+      fetch(`${base}${endpoint}`, {
+        method: "POST",
+        headers: { ...headers, "mcp-session-id": sessionId, ...extraHeaders },
+        body: JSON.stringify(body),
+      });
+
+    // A bearer the /mcp verifier would reject (401) is simply ignored here: no 401, no challenge.
+    const badBearer = { authorization: `Bearer ${ACCESS_TOKEN_PREFIX}not-a-real-token` };
+    const init = await initialize("/chatgpt/mcp", badBearer);
+    assert.equal(init.status, 200);
+    assert.equal(init.headers.get("www-authenticate"), null);
+    const sessionId = init.headers.get("mcp-session-id");
+    assert.ok(sessionId);
+
+    const list = await rpc("/chatgpt/mcp", sessionId, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, badBearer);
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get("www-authenticate"), null);
+    const listed = parseRpcResult(await list.text()) as { tools: Array<{ name: string; annotations?: Record<string, unknown> }> };
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name).sort(),
+      [
+        "check_crawler_blocks",
+        "check_https_certificate",
+        "get_publisher_revenue_audit_checklist",
+        "run_agentic_readiness_audit",
+        "run_publisher_revenue_audit",
+      ],
+    );
+    for (const tool of listed.tools) {
+      for (const hint of ["readOnlyHint", "destructiveHint", "openWorldHint"]) {
+        assert.equal(typeof tool.annotations?.[hint], "boolean", `${tool.name} ${hint}`);
+      }
+    }
+
+    const call = await rpc("/chatgpt/mcp", sessionId, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "get_publisher_revenue_audit_checklist", arguments: {} },
+    });
+    assert.equal(call.status, 200);
+    assert.match(await call.text(), /Publisher Public Revenue Screen Checklist/);
+
+    // A /mcp-only tool name is not callable through the directory session.
+    const foreignTool = await rpc("/chatgpt/mcp", sessionId, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "start_sulvo_revenue_onboarding", arguments: {} },
+    });
+    assert.equal(foreignTool.status, 200);
+    assert.match(await foreignTool.text(), /not found/i);
+
+    // Sessions are bound to the path that created them, in both directions.
+    assert.equal((await rpc("/mcp", sessionId, { jsonrpc: "2.0", id: 5, method: "tools/list", params: {} })).status, 404);
+    const mcpInit = await initialize("/mcp");
+    const mcpSession = mcpInit.headers.get("mcp-session-id");
+    assert.ok(mcpSession);
+    assert.equal((await rpc("/chatgpt/mcp", mcpSession, { jsonrpc: "2.0", id: 6, method: "tools/list", params: {} })).status, 404);
+
+    // No protected-resource metadata names the directory path; /mcp keeps its own.
+    assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/chatgpt/mcp`)).status, 404);
+    assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource`)).status, 404);
+    assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status, 200);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
+test("createMcpHttpApp serves the OpenAI apps challenge token as plain text only when configured", async () => {
+  const provider = testProvider();
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => new McpServer({ name: "test", version: "0.1.0" }),
+    audit: false,
+  });
+  const server = app.listen(0);
+  const previous = process.env.OPENAI_APPS_CHALLENGE;
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const url = `http://127.0.0.1:${address.port}/.well-known/openai-apps-challenge`;
+
+    delete process.env.OPENAI_APPS_CHALLENGE;
+    assert.equal((await fetch(url)).status, 404);
+    process.env.OPENAI_APPS_CHALLENGE = "   ";
+    assert.equal((await fetch(url)).status, 404, "a blank value counts as unset");
+
+    process.env.OPENAI_APPS_CHALLENGE = "  oa-challenge-token-123\n";
+    const configured = await fetch(url);
+    assert.equal(configured.status, 200);
+    assert.match(configured.headers.get("content-type") ?? "", /^text\/plain/);
+    assert.equal(configured.headers.get("www-authenticate"), null);
+    assert.equal(await configured.text(), "oa-challenge-token-123");
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_APPS_CHALLENGE;
+    else process.env.OPENAI_APPS_CHALLENGE = previous;
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
+/** Streamable HTTP may answer as JSON or as one SSE `data:` event; return the JSON-RPC result. */
+function parseRpcResult(body: string): unknown {
+  const json = body.trimStart().startsWith("{")
+    ? body
+    : body
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice("data:".length).trim())
+        .join("");
+  return (JSON.parse(json) as { result?: unknown }).result;
+}
+
 test("protected onboarding tool scope mapping distinguishes reads from mutations", () => {
   const call = (name: string) => requiredScopeForMcpRequest({ method: "tools/call", params: { name } });
   assert.equal(call("get_sulvo_revenue_onboarding_status"), "onboarding:read");

@@ -12,7 +12,7 @@ export const AGENTIC_CHECK_IDS = [
 
 export type AgenticCheckId = (typeof AGENTIC_CHECK_IDS)[number];
 export type AgenticCheckStatus = "pass" | "partial" | "fail";
-export type AgenticAnswer = "yes" | "partial" | "no";
+export type AgenticAnswer = "yes" | "partial" | "no" | "unreachable";
 
 export interface FetchedText {
   url: string;
@@ -41,6 +41,8 @@ export interface AgenticReadinessReport {
   visible_to_buyer_agent: string[];
   invisible_to_buyer_agent: string[];
   checks: AgenticCheckResult[];
+  /** True when the site gave no HTTP response, so no check was scored. */
+  skipped: boolean;
   checkedAt: string;
 }
 
@@ -67,6 +69,22 @@ export async function checkAgenticReadiness(
     fetchText(`https://${domain}/products.json`),
   ]);
 
+  // Status 0 on every request means no HTTP response at all. Scoring that as four failed checks
+  // would read as "the site has none of these", so report that the site could not be reached.
+  if ([adagentsWellKnown, homepage, shopifyCatalog].every((file) => file.status === 0)) {
+    return {
+      domain,
+      question: QUESTION,
+      answer: "unreachable",
+      summary: `Could not reach ${domain} over HTTPS (${describeFetchError(homepage.error ?? adagentsWellKnown.error)}), so no readiness checks were scored. Check that the domain is correct and the site is online, then retry.`,
+      visible_to_buyer_agent: [],
+      invisible_to_buyer_agent: [],
+      checks: [],
+      skipped: true,
+      checkedAt,
+    };
+  }
+
   const adagents = evaluateAdagents(domain, adagentsWellKnown);
   const taxonomy = evaluateTaxonomy(homepage);
   const audience = evaluateAudience(homepage, adagentsWellKnown);
@@ -85,6 +103,7 @@ export async function checkAgenticReadiness(
     visible_to_buyer_agent: visible,
     invisible_to_buyer_agent: invisible,
     checks,
+    skipped: false,
     checkedAt,
   };
 }
@@ -377,6 +396,15 @@ function summarize(answer: AgenticAnswer, visible: string[], invisible: string[]
     return `Partially — a buyer agent can see some signals but cannot complete a buy. Missing: ${invisible.join("; ") || "none"}.`;
   }
   return `No — a buyer agent cannot find a way to buy this publisher. Missing: ${invisible.join("; ") || "all four agent-facing surfaces"}.`;
+}
+
+function describeFetchError(error: string | undefined): string {
+  const text = error ?? "";
+  if (/ENOTFOUND|EAI_AGAIN/i.test(text)) return "the domain name did not resolve";
+  if (/timeout|ETIMEDOUT/i.test(text)) return "the request timed out";
+  if (/ECONNREFUSED/i.test(text)) return "the connection was refused";
+  if (/cert|ssl|tls/i.test(text)) return "the HTTPS certificate was rejected";
+  return "no HTTP response";
 }
 
 function parseObject(body: string): Record<string, unknown> | undefined {

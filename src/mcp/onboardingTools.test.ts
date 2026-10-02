@@ -204,3 +204,15 @@ test("formatBoostSetup offers WordPress without implying x402 parity", () => {
     assert.ok(/does NOT enable x402/.test(text), "the agent-gate limitation must be stated");
   }
 });
+
+test("formatBoostSetup keeps CDN credentials with the publisher, not the assistant", () => {
+  // The installer prompts for CDN API tokens. An assistant must not collect or relay those, so
+  // the guidance sends the publisher to their own terminal instead of offering to relay prompts.
+  for (const text of [formatBoostSetup(), formatBoostSetup("fastly")]) {
+    assert.doesNotMatch(text, /relay its prompts|agent with shell access/);
+    assert.match(text, /run the command in their own terminal/);
+    assert.match(text, /An assistant should not collect or relay those credentials\./);
+    // The x402 disclosure stays.
+    assert.match(text, /x402 agent payments are on by default/);
+  }
+});

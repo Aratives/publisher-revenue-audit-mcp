@@ -10,6 +10,7 @@ import {
   type CreateActivationWorkspaceInput,
   type OnboardingClientOptions,
 } from "../client/onboardingClient.js";
+import { READ_BOUNDED, WRITE_ADDITIVE, WRITE_DESTRUCTIVE } from "./toolAnnotations.js";
 
 type ToolExtra = { authInfo?: AuthInfo };
 
@@ -42,81 +43,97 @@ const ACTION_TOOLS = [
     name: "attach_sulvo_revenue_audit",
     action: "attach_audit",
     description: "Attach a current public revenue audit artifact. Input requires expectedVersion and auditArtifactId.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "connect_sulvo_backup_provider",
     action: "request_provider_connection",
     description: "Return the GAM or AdSense authorization URL. Input requires provider set to gam or adsense.",
+    annotations: WRITE_ADDITIVE,
   },
   {
     name: "import_sulvo_backup_units",
     action: "import_provider_units",
     description: "Import connected provider units. Input requires provider and expectedVersion.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "review_sulvo_placement_recommendations",
     action: "review_recommendations",
     description: "Save accept, edit, or reject decisions. Input requires expectedVersion and decisions.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "save_sulvo_placement_plan",
     action: "save_placement_plan",
     description: "Save a placement revision. Input requires expectedVersion and payload.",
+    annotations: WRITE_ADDITIVE,
   },
   {
     name: "map_sulvo_placement_backup",
     action: "map_placement_backup",
     description: "Map a display placement backup. Input requires expectedVersion, stablePlacementId, provider, and providerId.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "get_sulvo_installation_instructions",
     action: "get_installation",
     description: "Return installation values for the locked revision. Input is empty.",
+    annotations: READ_BOUNDED,
   },
   {
     name: "verify_sulvo_placement_installation",
     action: "verify_installation",
     description: "Verify every stable placement container and the inert loader for the locked revision.",
+    annotations: WRITE_ADDITIVE,
   },
   {
     name: "lock_sulvo_placement_revision",
     action: "lock_revision",
     description: "Lock the exact mapped revision. Input requires expectedVersion and revisionId.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "run_sulvo_activation_preflight",
     action: "run_preflight",
     description: "Run the complete bounded activation preflight for the locked workspace revision.",
+    annotations: WRITE_ADDITIVE,
   },
   {
     name: "verify_sulvo_site_ownership",
     action: "verify_ownership",
     description: "Verify the required ads.txt and inert Sulvo head-tag ownership evidence.",
+    annotations: WRITE_ADDITIVE,
   },
   {
     name: "submit_sulvo_activation_workspace",
     action: "submit_for_approval",
     description: "Submit the proven revision. Input requires expectedVersion and revisionId.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "submit_sulvo_site_for_approval",
     action: "submit_site_for_approval",
     description: "Retag-after-approval journeys: submit the bare site for Google approval (ads.txt ownership only, no tags). Input requires expectedVersion.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "set_sulvo_onboarding_journey",
     action: "set_journey",
     description: "Set or change the journey intake answers on the workspace. Input requires expectedVersion plus at least one of mode, goal, retagTiming.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "rollback_sulvo_activation",
     action: "rollback",
     description: "Return the workspace domain to publisher-owned backup-only serving.",
+    annotations: WRITE_DESTRUCTIVE,
   },
   {
     name: "get_sulvo_activation_smoke_status",
     action: "get_smoke_status",
     description: "Return active-probe, real-page, and remediation status for the latest activation attempt.",
+    annotations: READ_BOUNDED,
   },
 ] as const;
 
@@ -138,6 +155,7 @@ export function registerOnboardingTools(server: McpServer, dependencies: Onboard
       idempotencyKey,
       outputFormat,
     },
+    WRITE_ADDITIVE,
     async (input, extra) => {
       if (input.retagTiming && input.goal !== "demand") {
         throw new Error("retagTiming requires goal \"demand\".");
@@ -158,6 +176,7 @@ export function registerOnboardingTools(server: McpServer, dependencies: Onboard
     "get_sulvo_revenue_onboarding_status",
     "Return the backend-owned journey stage, readiness dimensions, and one next best action.",
     { workspaceId, outputFormat },
+    READ_BOUNDED,
     async (input, extra) => {
       const result = await getWorkspace(input.workspaceId, await requestOptions(dependencies, extra));
       return toolResult(result, input.outputFormat);
@@ -170,6 +189,7 @@ export function registerOnboardingTools(server: McpServer, dependencies: Onboard
       tool.name,
       tool.description,
       { workspaceId, input: toolInput, idempotencyKey, outputFormat },
+      tool.annotations,
       async (input, extra) => {
         const result = await invokeAction(
           input.workspaceId,

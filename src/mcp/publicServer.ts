@@ -19,6 +19,7 @@ import { OnboardingConfigurationError } from "../client/onboardingClient.js";
 import { registerIssueTools } from "../issues/register.js";
 import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
+import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE } from "./toolAnnotations.js";
 import type { PublisherVertical } from "../publicTypes.js";
 import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
 import type { RevenueAuditInput } from "../publicTypes.js";
@@ -158,6 +159,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "run_publisher_revenue_audit",
     "Run a hosted public publisher revenue-readiness screen and return the report.",
     publicAuditInputSchema,
+    READ_PUBLIC_WEB,
     async (input) => {
       const report = await runAudit(publicAuditInput(input), { mode: "remote" });
       return {
@@ -175,6 +177,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "apply_for_sulvo_account",
     "Submit an unauthenticated Sulvo account application lead through the current signup API.",
     sulvoAccountApplicationSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result: SulvoAccountApplicationResult = await applyForAccount(
         {
@@ -198,6 +201,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "start_sulvo_signup",
     "Run Sulvo signup step 1: verify the publisher domain and create the unauthenticated signup lead.",
     sulvoSignupStartSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await startSignup(
         {
@@ -215,6 +219,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "create_sulvo_signup_account",
     "Run Sulvo signup step 2: create the pending Sulvo user/account.",
     sulvoSignupCreateAccountSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await createSignupAccount(input, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -225,6 +230,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "update_sulvo_signup_company",
     "Run Sulvo signup step 3: save optional company information for a pending signup.",
     sulvoSignupCompanySchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await updateSignupCompany(input, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -235,6 +241,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "get_sulvo_signup_ads_txt",
     "Run Sulvo signup step 4a: fetch the ads.txt lines the publisher must add for site ownership verification.",
     sulvoSignupUserIdSchema,
+    READ_BOUNDED,
     async (input) => {
       const result = await getSignupAdsTxt(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -245,6 +252,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "verify_sulvo_signup_ads_txt",
     "Run Sulvo signup step 4b: verify whether the submitted publisher domain has the required ads.txt lines.",
     sulvoSignupUserIdSchema,
+    WRITE_ADDITIVE,
     async (input) => {
       const result = await verifySignupAdsTxt(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -255,6 +263,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "get_sulvo_signup_status",
     "Return the current signup status capability.",
     sulvoSignupUserIdSchema,
+    READ_BOUNDED,
     async (input) => {
       const result = await getSignupStatus(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -265,6 +274,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "submit_sulvo_signup_documents",
     "Explain how to complete Sulvo signup document review.",
     {},
+    READ_BOUNDED,
     async () => ({
       content: [
         {

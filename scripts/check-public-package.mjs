@@ -11,6 +11,7 @@ const forbiddenPatterns = [
   /^dist\/account\//,
   /^dist\/mcp\/server\./,
   /^dist\/mcp\/http\./,
+  /^dist\/mcp\/chatgptServer\./,
   /^dist\/audit\/benchmarks\./,
   /^dist\/audit\/checklist\./,
   /^dist\/audit\/types\./,
@@ -76,7 +77,12 @@ if (process.argv.includes("--self-test")) {
 const { packageDir } = await preparePublicPackage({ quiet: true });
 const pack = await runNpm(["pack", packageDir, "--dry-run", "--json"]);
 const parsedPack = JSON.parse(pack.stdout);
-const entries = Array.isArray(parsedPack) ? parsedPack : [parsedPack];
+// npm <= 11 prints an array of pack results; npm 12 prints an object keyed by package name.
+const entries = Array.isArray(parsedPack)
+  ? parsedPack
+  : Array.isArray(parsedPack?.files)
+    ? [parsedPack]
+    : Object.values(parsedPack ?? {});
 const files = entries[0]?.files?.map((file) => file.path) ?? [];
 const packageJson = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
 

@@ -90,6 +90,7 @@ test("checkAgenticReadiness answers no when every surface is empty", async () =>
     }),
   });
   assert.equal(report.answer, "no");
+  assert.equal(report.skipped, false);
   assert.equal(report.question, "Could a buyer agent find and buy you?");
   assert.equal(report.checks.length, 4);
   assert.ok(report.invisible_to_buyer_agent.length > 0);
@@ -124,4 +125,36 @@ test("checkAgenticReadiness answers yes when adagents and a catalog are public",
   });
   assert.equal(report.answer, "yes");
   assert.ok(report.visible_to_buyer_agent.some((item) => item.includes("authorized sales agent") || item.includes("placement")));
+});
+
+test("checkAgenticReadiness reports an unreachable site instead of failing every check", async () => {
+  // Mocked at the fetch layer the way the real requests fail for an unresolvable host.
+  const report = await checkAgenticReadiness("no-such-host-zq8x7.com", {
+    fetchText: async (url) => ({
+      url,
+      status: 0,
+      contentType: "",
+      body: "",
+      error: "getaddrinfo ENOTFOUND no-such-host-zq8x7.com",
+    }),
+  });
+  assert.equal(report.skipped, true);
+  assert.equal(report.answer, "unreachable");
+  assert.match(report.summary, /Could not reach no-such-host-zq8x7\.com/);
+  assert.match(report.summary, /did not resolve/);
+  assert.deepEqual(report.checks, []);
+  assert.deepEqual(report.visible_to_buyer_agent, []);
+  assert.deepEqual(report.invisible_to_buyer_agent, []);
+});
+
+test("checkAgenticReadiness still scores a site that answers on any surface", async () => {
+  const report = await checkAgenticReadiness("example.com", {
+    fetchText: async (url) =>
+      url.endsWith("example.com/")
+        ? { url, status: 200, contentType: "text/html", body: "<html><body>hello</body></html>" }
+        : { url, status: 0, contentType: "", body: "", error: "timeout" },
+  });
+  assert.equal(report.skipped, false);
+  assert.equal(report.checks.length, 4);
+  assert.notEqual(report.answer, "unreachable");
 });

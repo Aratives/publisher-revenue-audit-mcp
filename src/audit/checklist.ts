@@ -1,4 +1,10 @@
-export function getAuditChecklist(): string {
+export interface AuditChecklistOptions {
+  /** Default true. False drops the lines that only apply when live browser diagnostics run. */
+  includeBrowserChecks?: boolean;
+}
+
+export function getAuditChecklist(options: AuditChecklistOptions = {}): string {
+  const includeBrowserChecks = options.includeBrowserChecks !== false;
   return [
     "# Publisher Public Revenue Screen Checklist",
     "",
@@ -15,13 +21,17 @@ export function getAuditChecklist(): string {
     "- Agentic readiness: adagents.json, standardized taxonomy tagging, audience segments, and a product/deals catalog a buyer agent can read",
     "- Supply-chain transparency signals",
     "- Core Web Vitals and bfcache readiness",
-    "- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals",
+    ...(includeBrowserChecks
+      ? ["- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals"]
+      : []),
     "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
     "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",
     "",
     "Interpretation notes:",
     "- This screen does not prove revenue loss, revenue lift, fill, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
-    "- Live browser samples are directional and should be validated against ad-server, consent, browser, and analytics evidence.",
+    ...(includeBrowserChecks
+      ? ["- Live browser samples are directional and should be validated against ad-server, consent, browser, and analytics evidence."]
+      : []),
     "- Keyword-only policy matches require manual review before being treated as confirmed violations.",
     "- Consent behavior must be tested in the relevant geography and first-visit state before drawing compliance conclusions.",
   ].join("\n");

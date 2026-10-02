@@ -29,6 +29,7 @@ import "./issues/agenticReadiness.test.js";
 import "./issues/output.test.js";
 import "./mcp/server.test.js";
 import "./mcp/publicParity.test.js";
+import "./mcp/chatgptServer.test.js";
 import "./mcp/onboardingTools.test.js";
 import "./mcp/nextActionVocabulary.test.js";
 import "./mcp/http.test.js";

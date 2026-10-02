@@ -82,6 +82,8 @@ export interface CrawlerBlockReport {
   domain: string;
   hosts: string[];
   rows: CrawlerIssueRow[];
+  /** True when no host answered at all, so "no rows" means "not checked", not "no blocks". */
+  skipped: boolean;
   checkedAt: string;
 }
 
@@ -93,15 +95,19 @@ export async function checkCrawlerBlocks(
   const apex = stripWww(target.hostname);
   const hosts = await hostsThatServe(apex, dependencies);
   const rows: CrawlerIssueRow[] = [];
+  let reachable = 0;
 
   for (const host of hosts) {
-    rows.push(...(await checkHost(host, dependencies)));
+    const result = await checkHost(host, dependencies);
+    if (result.reachable) reachable += 1;
+    rows.push(...result.rows);
   }
 
   return {
     domain: apex,
     hosts,
     rows: dedupeRows(rows),
+    skipped: reachable === 0,
     checkedAt: new Date().toISOString(),
   };
 }
@@ -205,7 +211,10 @@ export interface RobotsGroup {
   excerpt: string;
 }
 
-async function checkHost(host: string, dependencies: CrawlerBlockDependencies): Promise<CrawlerIssueRow[]> {
+async function checkHost(
+  host: string,
+  dependencies: CrawlerBlockDependencies,
+): Promise<{ rows: CrawlerIssueRow[]; reachable: boolean }> {
   const fetchRobots = dependencies.fetchRobots ?? defaultFetchRobots(dependencies.timeoutMs);
   const probe = dependencies.probe ?? defaultProbe(dependencies.timeoutMs);
   const lookback = dependencies.lookbackEarnings ?? "";
@@ -218,8 +227,10 @@ async function checkHost(host: string, dependencies: CrawlerBlockDependencies): 
   const amazonFinding = probeFinding(host, amazon, lookback);
   if (amazonFinding) rows.push(amazonFinding);
 
-  await probe(`https://${host}/`, GOOGLEBOT_UA);
-  return rows;
+  const google = await probe(`https://${host}/`, GOOGLEBOT_UA);
+  // Status 0 means no HTTP response at all (DNS failure, refused connection, TLS error, timeout).
+  const reachable = robots.status > 0 || amazon.status > 0 || google.status > 0;
+  return { rows, reachable };
 }
 
 function matchingGroup(groups: RobotsGroup[], crawler: string, ownGroups: Set<string>): RobotsGroup | undefined {

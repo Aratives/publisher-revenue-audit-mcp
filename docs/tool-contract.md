@@ -38,6 +38,16 @@ Capacity responses return `503` with `error.code = "audit_capacity_exceeded"` an
 
 The private backend included in this repository also exposes `GET /healthz` for Railway health checks.
 
+## ChatGPT App Directory Endpoint
+
+The hosted server also serves `/chatgpt/mcp`: a separate MCP server with five read-only tools (`run_publisher_revenue_audit`, `check_https_certificate`, `check_crawler_blocks`, `run_agentic_readiness_audit`, `get_publisher_revenue_audit_checklist`). It never reads an `Authorization` header, so it cannot answer 401 or `WWW-Authenticate`, and no protected-resource metadata names it. Its audit takes `domain`, `vertical`, `metrics`, and `options.format`, `compact`, `maxPages`, `includeEvidence`, `enablePageSpeed`. Its results omit `generatedAt`, `checkedAt`, `checked_at`, `lookback_earnings`, `auditArtifactId`, artifacts, `checksRun`, and the impact matrix. The three issue checks take only `domain` and return Markdown text plus `structuredContent` matching their `outputSchema`.
+
+Every tool on both endpoints sets `readOnlyHint`, `destructiveHint`, and `openWorldHint` explicitly. See `src/mcp/toolAnnotations.ts` for the rules.
+
+## Unreachable Sites
+
+`check_https_certificate`, `check_crawler_blocks`, and `run_agentic_readiness_audit` return `skipped: true` when the site gives no HTTP response. A skipped report has no rows or checks, which means "not checked", not "nothing found". A skipped readiness report also has `answer: "unreachable"`.
+
 ## Tool: `run_publisher_revenue_audit`
 
 Runs a public, platform-neutral screen against a publisher website.
