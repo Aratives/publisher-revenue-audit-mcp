@@ -72,7 +72,7 @@ Use the MCP client configuration in `docs/client-configuration.md`.
 
 ## Railway Backend
 
-Deploy the repository to Railway with `railway.json`. Set these production variables on the Railway service:
+Deploy the repository to Railway. The hosted MCP service's settings live in `.railway/railway.ts` (Railway Infrastructure as Code). An audit-backend service would use the same build (`npm run build`) and start command (`node dist/launch.js`), without `MCP_SERVER`. Set these production variables on the Railway service:
 
 - `SULVO_AUDIT_CORS_ORIGIN` - optional browser CORS origin; leave unset for CLI/MCP-only access.
 - `PAGESPEED_API_KEY` - optional PageSpeed quota.

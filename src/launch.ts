@@ -2,7 +2,7 @@ import { createAuditHttpServer } from "./http.js";
 import { startMcpHttpServer } from "./mcp/http.js";
 
 // One entry, two roles, so a single repo can back two Railway services that share one
-// railway.json start command (`node dist/launch.js`):
+// start command (`node dist/launch.js`, set in .railway/railway.ts):
 //   - the hosted MCP server   → set MCP_SERVER=1
 //   - the private audit backend → leave MCP_SERVER unset (default; behavior unchanged)
 // Importing the modules does not start anything (their run-directly guards check argv[1]).

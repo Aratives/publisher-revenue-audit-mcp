@@ -13,3 +13,6 @@ audit-artifacts/
 
 # Vendored Boost installer bundles are committed on purpose (served by the hosted app).
 !assets/boost/*.tgz
+
+# Railway Infrastructure as Code tooling
+.railway/node_modules/

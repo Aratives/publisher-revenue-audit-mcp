@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Railway settings moved from `railway.json` (Config as Code, which Railway retires on 2026-12-01) to `.railway/railway.ts` (Infrastructure as Code). The file is a named partial that owns only the `publisher-revenue-mcp` service: the NIXPACKS build, the start command, the `/healthz` check, the custom domain, and the service's variables, kept with `preserve()`. Redis and its volume stay outside it. Railway's IaC package lives in `.railway/package.json`, apart from the app's dependencies and the published package.
+
 ## 0.3.3
 
 - New unauthenticated `/chatgpt/mcp` endpoint on the hosted server for the ChatGPT app directory. It exposes five read-only tools (`run_publisher_revenue_audit`, `check_https_certificate`, `check_crawler_blocks`, `run_agentic_readiness_audit`, `get_publisher_revenue_audit_checklist`) with neutral "Use this when…" descriptions. It never sends an OAuth challenge or `WWW-Authenticate`, and no protected-resource metadata names it. Responses are minimized: no timestamps, artifact IDs, check logs, or impact matrix. The audit is forced through the public adapter, commercial findings are filtered a second time, and the summary is rebuilt from what remains. The three issue checks also return `structuredContent` with an `outputSchema`. Sessions are bound to the path that created them, so a `/mcp` session id is rejected on `/chatgpt/mcp` and the reverse. `/mcp` keeps its 41 tools.

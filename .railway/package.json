@@ -1,0 +1,8 @@
+{
+  "name": "publisher-revenue-mcp-railway",
+  "private": true,
+  "description": "Railway Infrastructure as Code tooling. Kept apart from the app's dependencies and the published npm package.",
+  "devDependencies": {
+    "railway": "^3.12.0"
+  }
+}
