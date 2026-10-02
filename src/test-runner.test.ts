@@ -23,6 +23,7 @@ import "./audit/domain.test.js";
 import "./audit/limit.test.js";
 import "./audit/report.test.js";
 import "./audit/runAudit.test.js";
+import "./issues/target.test.js";
 import "./issues/httpsCertificate.test.js";
 import "./issues/crawlerBlocks.test.js";
 import "./issues/agenticReadiness.test.js";

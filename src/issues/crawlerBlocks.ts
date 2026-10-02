@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 
-import { assertPublicHostname, normalizeTarget } from "./target.js";
+import { assertPublicHostname, isUnsafeLiteralHost, normalizeTarget, publicOnlyLookup, rejectPrivateTarget } from "./target.js";
 
 export const CRAWLER_ISSUE_CODES = [
   "ROBOTS_DISALLOW_AMAZONADBOT",
@@ -93,6 +93,7 @@ export async function checkCrawlerBlocks(
 ): Promise<CrawlerBlockReport> {
   const target = normalizeTarget(input);
   const apex = stripWww(target.hostname);
+  await rejectPrivateTarget(apex);
   const hosts = await hostsThatServe(apex, dependencies);
   const rows: CrawlerIssueRow[] = [];
   let reachable = 0;
@@ -334,6 +335,10 @@ function requestText(url: string, userAgent: string, timeoutMs: number): Promise
       resolve({ status: 0, body: "", contentType: "", error: error instanceof Error ? error.message : String(error) });
       return;
     }
+    if (isUnsafeLiteralHost(parsed.hostname)) {
+      resolve({ status: 0, body: "", contentType: "", error: "Refusing to contact a private or reserved address." });
+      return;
+    }
     const requestFn = parsed.protocol === "https:" ? httpsRequest : httpRequest;
     const req = requestFn(
       {
@@ -343,6 +348,7 @@ function requestText(url: string, userAgent: string, timeoutMs: number): Promise
         path: `${parsed.pathname}${parsed.search}`,
         method: "GET",
         timeout: timeoutMs,
+        lookup: publicOnlyLookup,
         headers: {
           "user-agent": userAgent,
           accept: "text/plain,text/html,*/*;q=0.8",

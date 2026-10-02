@@ -1,7 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
-import { normalizeTarget } from "./target.js";
+import { isUnsafeLiteralHost, normalizeTarget, publicOnlyLookup, rejectPrivateTarget } from "./target.js";
 
 export const AGENTIC_CHECK_IDS = [
   "adagents",
@@ -60,6 +60,7 @@ export async function checkAgenticReadiness(
 ): Promise<AgenticReadinessReport> {
   const target = normalizeTarget(input);
   const domain = target.hostname.replace(/^www\./i, "");
+  await rejectPrivateTarget(domain);
   const fetchText = dependencies.fetchText ?? defaultFetchText(dependencies.timeoutMs);
   const checkedAt = (dependencies.now ?? (() => new Date()))().toISOString();
 
@@ -459,6 +460,10 @@ function defaultFetchText(timeoutMs = 12_000): (url: string) => Promise<FetchedT
         });
         return;
       }
+      if (isUnsafeLiteralHost(parsed.hostname)) {
+        resolve({ url, status: 0, contentType: "", body: "", error: "Refusing to contact a private or reserved address." });
+        return;
+      }
       const requestFn = parsed.protocol === "https:" ? httpsRequest : httpRequest;
       const req = requestFn(
         {
@@ -468,6 +473,7 @@ function defaultFetchText(timeoutMs = 12_000): (url: string) => Promise<FetchedT
           path: `${parsed.pathname}${parsed.search}`,
           method: "GET",
           timeout: timeoutMs,
+          lookup: publicOnlyLookup,
           headers: {
             "user-agent": "Mozilla/5.0 (compatible; SulvoAgenticReadiness/1.0)",
             accept: "application/json,text/html,text/plain,*/*;q=0.8",
