@@ -181,10 +181,12 @@ export async function runPublisherRevenueAudit(
       const hardFails = crawlerReport.rows.filter((row) => row.layer === "robots");
       checksRun.push({
         name: "crawler blocks",
-        status: hardFails.length ? "fail" : crawlerReport.rows.length ? "warn" : "pass",
-        evidence: crawlerReport.rows.length
-          ? crawlerReport.rows.map((row) => `${row.code} (${row.layer})`).join("; ")
-          : "robots.txt and live AmazonAdBot/Googlebot probes did not block ad crawlers.",
+        status: crawlerReport.skipped ? "info" : hardFails.length ? "fail" : crawlerReport.rows.length ? "warn" : "pass",
+        evidence: crawlerReport.skipped
+          ? "robots.txt and the live crawler probes got no response; crawler access was not checked."
+          : crawlerReport.rows.length
+            ? crawlerReport.rows.map((row) => `${row.code} (${row.layer})`).join("; ")
+            : "robots.txt and live AmazonAdBot/Googlebot probes did not block ad crawlers.",
       });
       for (const row of crawlerReport.rows) {
         findings.push({
@@ -213,22 +215,25 @@ export async function runPublisherRevenueAudit(
       const agentic = await limit(() => checkAgenticReadiness(domain));
       checksRun.push({
         name: "agentic readiness",
-        status: agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
+        status: agentic.skipped ? "info" : agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
         evidence: agentic.summary,
       });
-      findings.push({
-        status: agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
-        title: "Agentic readiness",
-        evidence: `${agentic.question} ${agentic.summary}`,
-        impact:
-          agentic.answer === "yes"
-            ? "A buyer agent can discover authorized sellers and something to buy from public files."
-            : "Buyer agents that only read public files cannot complete a buy on this publisher.",
-        recommendation:
-          agentic.checks.find((check) => check.status !== "pass")?.fix ||
-          "Keep adagents.json, taxonomy, audience signals, and the product/placement catalog current.",
-        confidence: "medium",
-      });
+      // An unreachable site was not scored, so it gets no pass/fail finding (same as an HTTPS skip).
+      if (!agentic.skipped) {
+        findings.push({
+          status: agentic.answer === "yes" ? "pass" : agentic.answer === "partial" ? "warn" : "fail",
+          title: "Agentic readiness",
+          evidence: `${agentic.question} ${agentic.summary}`,
+          impact:
+            agentic.answer === "yes"
+              ? "A buyer agent can discover authorized sellers and something to buy from public files."
+              : "Buyer agents that only read public files cannot complete a buy on this publisher.",
+          recommendation:
+            agentic.checks.find((check) => check.status !== "pass")?.fix ||
+            "Keep adagents.json, taxonomy, audience signals, and the product/placement catalog current.",
+          confidence: "medium",
+        });
+      }
     } catch (error) {
       if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
       status = "partial";
@@ -415,7 +420,7 @@ function publicAdapterFindings(findings: RevenueAuditFinding[]): RevenueAuditFin
   return findings.filter((finding) => !isPrivateRecommendationFinding(finding));
 }
 
-function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
+export function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
   const text = [finding.title, finding.evidence, finding.impact, finding.recommendation].join("\n");
   return /sulvo|premium ad unit|unblocked revenue|adsense conversion|wrapper yield leak|partner-onboard|js\.sulvo\.com/i.test(text);
 }

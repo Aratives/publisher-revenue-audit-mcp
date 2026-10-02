@@ -1,6 +1,6 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "mcpName": "com.sulvo.publisher-revenue-audit/audit",
   "description": "MCP server for directional public publisher revenue-readiness screening.",
   "type": "module",
@@ -79,6 +79,8 @@
     "dist/mcp/publicServer.d.ts",
     "dist/mcp/boostSetup.js",
     "dist/mcp/boostSetup.d.ts",
+    "dist/mcp/toolAnnotations.js",
+    "dist/mcp/toolAnnotations.d.ts",
     "dist/mcp/onboardingTools.js",
     "dist/mcp/onboardingTools.d.ts",
     "dist/mcp/stdio.js",

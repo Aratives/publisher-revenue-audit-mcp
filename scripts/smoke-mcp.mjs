@@ -31,6 +31,10 @@ try {
   assert(!names.includes("get_publisher_revenue_audit_checklist"), "checklist tool must not ship in public MCP");
   assert(!names.includes("create_sulvo_ad_unit"), "ad-unit creation tool must not ship in public MCP");
   assert(!names.includes("get_sulvo_report"), "report tool must not ship in public MCP");
+  const unannotated = tools.tools.filter((tool) =>
+    ["readOnlyHint", "destructiveHint", "openWorldHint"].some((hint) => typeof tool.annotations?.[hint] !== "boolean"),
+  );
+  assert(unannotated.length === 0, `tools missing explicit annotations: ${unannotated.map((tool) => tool.name).join(", ")}`);
 
   const documents = await client.callTool({ name: "submit_sulvo_signup_documents", arguments: {} });
   assertTextIncludes(documents, "cannot read local files");

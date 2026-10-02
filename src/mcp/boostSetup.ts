@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { READ_BOUNDED } from "./toolAnnotations.js";
+
 const BOOST_REQUIREMENTS: Record<string, string> = {
   cloudflare: "Node 18+, the site proxied through Cloudflare (orange cloud), and a Wrangler login or API token.",
   aws: "Node 18+ and AWS credentials able to deploy the provided CloudFormation template.",
@@ -15,6 +17,7 @@ export function registerBoostTools(server: McpServer): void {
       cdn: z.enum(["cloudflare", "aws", "fastly"]).optional()
         .describe("The CDN fronting the site; omit to get all three options."),
     },
+    READ_BOUNDED,
     async (input) => ({
       content: [{ type: "text", text: formatBoostSetup(input.cdn) }],
     }),
@@ -34,7 +37,9 @@ export function formatBoostSetup(cdn?: "cloudflare" | "aws" | "fastly"): string 
   for (const key of cdns) {
     lines.push(`## ${key}`, "", "```bash", `npx -y -p publisher-revenue-audit-mcp publisher-revenue-audit boost --cdn ${key}`, "```", "", `Needs: ${BOOST_REQUIREMENTS[key]}`, "");
   }
-  lines.push("The installer is fully interactive; an agent with shell access can run the command and relay its prompts to the publisher.");
+  lines.push(
+    "The installer is interactive, and its prompts can ask for CDN credentials such as API tokens. The publisher should run the command in their own terminal and answer the prompts there. An assistant should not collect or relay those credentials.",
+  );
   lines.push("");
   lines.push(
     "x402 agent payments are on by default: AI agents and scrapers pay a per-page USDC micropayment on Base instead of reading gated pages free, and human wallet/QR contributions work the same way. Everything settles to the Treasury and is automatically paid out to the publisher with their earnings, with no fee — no wallet setup. Works on all three CDN bundles (the HTML agent gate applies on Cloudflare and Fastly; AWS covers discovery + the paid content API).",

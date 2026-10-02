@@ -33,6 +33,9 @@ export function formatAgenticReadinessReport(
 ): string {
   if (format === "json") return JSON.stringify(report, null, 2);
   if (format === "csv") return toCsv(AGENTIC_COLUMNS, report.checks);
+  if (report.skipped) {
+    return [`# Agentic readiness — ${report.domain}`, "", report.question, "", `**Answer: ${report.answer}.** ${report.summary}`].join("\n");
+  }
   return [
     `# Agentic readiness — ${report.domain}`,
     "",
@@ -63,6 +66,13 @@ export function formatCrawlerBlockReport(
 ): string {
   if (format === "json") return JSON.stringify(report, null, 2);
   if (format === "csv") return toCsv(CRAWLER_COLUMNS, report.rows);
+  if (report.skipped) {
+    return [
+      `# Crawler blocks — ${report.domain}`,
+      "",
+      "The site did not respond to the robots.txt request or the homepage probes, so crawler access was not checked. This is not the same as finding no blocks.",
+    ].join("\n");
+  }
   if (report.rows.length === 0) {
     return [`# Crawler blocks — ${report.domain}`, "", "No crawler-block issues found."].join("\n");
   }

@@ -3,7 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect } from "node:tls";
 import { isIP } from "node:net";
 
-import { assertPublicHostname, normalizeTarget } from "./target.js";
+import { assertPublicHostname, isUnsafeLiteralHost, normalizeTarget, publicOnlyLookup, rejectPrivateTarget } from "./target.js";
 
 export const HTTPS_ISSUE_CODES = [
   "CERT_EXPIRED",
@@ -97,6 +97,7 @@ export async function checkHttpsCertificate(
   const checkedAt = now().toISOString();
   const target = normalizeTarget(input);
   const apex = stripWww(target.hostname);
+  await rejectPrivateTarget(apex);
   const hosts = await hostsThatServe(apex, dependencies);
   const rows: HttpsIssueRow[] = [];
   let reachable = 0;
@@ -286,6 +287,7 @@ function defaultProbeTls(timeoutMs = DEFAULT_TIMEOUT_MS): (hostname: string) => 
         port: 443,
         rejectUnauthorized: true,
         timeout: timeoutMs,
+        lookup: publicOnlyLookup,
       });
       const finish = (result: TlsProbeResult) => {
         socket.removeAllListeners();
@@ -329,6 +331,7 @@ function probeTlsInsecure(hostname: string, timeoutMs: number): Promise<TlsProbe
       port: 443,
       rejectUnauthorized: false,
       timeout: timeoutMs,
+      lookup: publicOnlyLookup,
     });
     const finish = (result: TlsProbeResult) => {
       socket.removeAllListeners();
@@ -377,6 +380,10 @@ async function requestOnce(
       resolve({ status: 0, location: "", error: error instanceof Error ? error.message : String(error) });
       return;
     }
+    if (isUnsafeLiteralHost(parsed.hostname)) {
+      resolve({ status: 0, location: "", error: "Refusing to contact a private or reserved address." });
+      return;
+    }
     const requestFn = parsed.protocol === "https:" ? httpsRequest : httpRequest;
     const req = requestFn(
       {
@@ -386,6 +393,7 @@ async function requestOnce(
         path: `${parsed.pathname}${parsed.search}`,
         method: options.method,
         timeout: options.timeoutMs,
+        lookup: publicOnlyLookup,
         headers: {
           "user-agent": "Mozilla/5.0 (compatible; SulvoHTTPSIntegrity/1.0)",
           accept: "text/html,*/*;q=0.8",

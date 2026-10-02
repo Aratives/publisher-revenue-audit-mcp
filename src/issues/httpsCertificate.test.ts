@@ -91,3 +91,15 @@ test("checkHttpsCertificate classifies injected host observations without networ
   assert.equal(report.rows[0]?.code, "CERT_EXPIRED");
   assert.equal(report.rows[0]?.issuer, "Let's Encrypt");
 });
+
+test("checkHttpsCertificate reports skipped with no rows when the site cannot be reached", async () => {
+  const offline = "getaddrinfo ENOTFOUND no-such-host-zq8x7.com";
+  const report = await checkHttpsCertificate("no-such-host-zq8x7.com", {
+    resolveHost: async () => false,
+    probeTls: async () => ({ ok: false, authorized: false, errorCode: "ENOTFOUND", error: offline }),
+    requestHttps: async () => ({ status: 0, location: "", error: offline }),
+    requestHttp: async () => ({ status: 0, location: "", error: offline }),
+  });
+  assert.equal(report.skipped, true);
+  assert.deepEqual(report.rows, []);
+});

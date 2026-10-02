@@ -82,3 +82,27 @@ test("checkCrawlerBlocks uses injected fetchers and does not treat WAF as a hard
   assert.equal(report.rows.some((row) => row.code === "ROBOTS_DISALLOW_AMAZONADBOT" && row.layer === "robots"), true);
   assert.equal(report.rows.some((row) => row.code === "WAF_BLOCK_AMAZONADBOT" && row.confidence === "medium"), true);
 });
+
+test("checkCrawlerBlocks reports skipped, not an empty pass, when the site cannot be reached", async () => {
+  // Mocked at the fetch layer the way the real requests fail for an unresolvable host.
+  const offline = "getaddrinfo ENOTFOUND no-such-host-zq8x7.com";
+  const report = await checkCrawlerBlocks("no-such-host-zq8x7.com", {
+    resolveHost: async () => false,
+    fetchRobots: async () => ({ status: 0, body: "", contentType: "", error: offline }),
+    probe: async () => ({ status: 0, body: "", error: offline }),
+  });
+  assert.equal(report.skipped, true);
+  assert.deepEqual(report.rows, []);
+  assert.deepEqual(report.hosts, ["no-such-host-zq8x7.com"]);
+});
+
+test("checkCrawlerBlocks is not skipped when any host answers, even with no findings", async () => {
+  const report = await checkCrawlerBlocks("example.com", {
+    resolveHost: async () => true,
+    fetchRobots: async (url) =>
+      url.includes("www.") ? { status: 0, body: "", contentType: "", error: "timeout" } : { status: 404, body: "", contentType: "text/plain" },
+    probe: async (url) => (url.includes("www.") ? { status: 0, body: "", error: "timeout" } : { status: 200, body: "ok" }),
+  });
+  assert.equal(report.skipped, false);
+  assert.deepEqual(report.rows, []);
+});

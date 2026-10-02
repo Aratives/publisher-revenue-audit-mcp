@@ -16,12 +16,16 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import { getSulvoAccountStatus } from "../account/approval.js";
 import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
+import { createChatGptDirectoryServer } from "./chatgptServer.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
 import { createRedisOAuthStore } from "./redisStore.js";
 import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvider.js";
 
 export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as const;
+
+/** Unauthenticated ChatGPT app-directory endpoint (fixed read-only tool subset). */
+export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
 
 const PROTECTED_TOOL_SCOPES = new Map<string, string>([
   ["start_sulvo_revenue_onboarding", "onboarding:write"],
@@ -133,6 +137,11 @@ export interface McpHttpAppConfig {
   maxSessions?: number;
   /** Sessions idle longer than this are reaped (default 30 min). */
   sessionIdleMs?: number;
+  /**
+   * Unauthenticated ChatGPT app-directory endpoint: its own read-only tool server, no OAuth
+   * challenge, and no protected-resource metadata. Defaults to enabled at CHATGPT_MCP_PATH.
+   */
+  chatgpt?: { path?: string; makeServer?: () => McpServer } | false;
 }
 
 interface Session {
@@ -140,6 +149,8 @@ interface Session {
   /** Undefined until an anonymous session successfully steps up. */
   owner?: string;
   lastSeen: number;
+  /** MCP path that created the session; the session id is honored on that path only. */
+  path: string;
 }
 
 /**
@@ -215,6 +226,18 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     }
     res.setHeader("Cache-Control", "public, max-age=300");
     res.type("text/plain").send(proof);
+  });
+
+  // Public, unauthenticated: OpenAI app-directory domain verification. Serves the exact token from
+  // OPENAI_APPS_CHALLENGE as plain text (404 when unset). no-store so a rotated token is never stale.
+  app.get("/.well-known/openai-apps-challenge", (_req, res) => {
+    const token = process.env.OPENAI_APPS_CHALLENGE?.trim();
+    if (!token) {
+      res.status(404).json({ error: "openai_apps_challenge_not_configured" });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.type("text/plain").send(token);
   });
 
   // Public, unauthenticated: the Boost installer bundles the `boost` CLI command
@@ -345,11 +368,15 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     }
   };
 
-  /** Look up a session and reject (404) if it isn't owned by the requesting principal. */
-  const ownedSession = (req: Request, res: Response): StreamableHTTPServerTransport | undefined => {
+  /**
+   * Look up a session and reject (404) if it isn't owned by the requesting principal, or was
+   * created on another MCP path (a /mcp session never runs against the directory tool set, or
+   * the reverse).
+   */
+  const ownedSession = (req: Request, res: Response, path: string): StreamableHTTPServerTransport | undefined => {
     const sessionId = req.headers["mcp-session-id"];
     const session = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-    if (!session) {
+    if (!session || session.path !== path) {
       res.status(404).send("Invalid or missing mcp-session-id.");
       return undefined;
     }
@@ -364,11 +391,11 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     return session.transport;
   };
 
-  app.post(mcpPath, express.json(), mcpAuth, async (req, res) => {
+  const handleMcpPost = (path: string, makeServer: () => McpServer): RequestHandler => async (req, res) => {
     const sessionId = req.headers["mcp-session-id"];
     if (typeof sessionId === "string" && sessions.has(sessionId)) {
-      const transport = ownedSession(req, res);
-      if (!transport) return; // 404 already sent (unknown or not owned by this principal)
+      const transport = ownedSession(req, res, path);
+      if (!transport) return; // 404 already sent (unknown, other path, or not owned by this principal)
       await transport.handleRequest(req, res, req.body);
       return;
     }
@@ -389,14 +416,14 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
-        sessions.set(sid, { transport, owner, lastSeen: Date.now() });
+        sessions.set(sid, { transport, owner, lastSeen: Date.now(), path });
       },
     });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
     try {
-      await config.makeServer().connect(transport);
+      await makeServer().connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch {
       // Don't leak a half-open session if init fails; evict it and report cleanly.
@@ -405,15 +432,28 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
         res.status(500).json({ jsonrpc: "2.0", error: { code: -32000, message: "Failed to start MCP session." }, id: null });
       }
     }
-  });
+  };
 
-  const handleSessionStream = async (req: Request, res: Response): Promise<void> => {
-    const transport = ownedSession(req, res);
+  const handleSessionStream = (path: string): RequestHandler => async (req, res) => {
+    const transport = ownedSession(req, res, path);
     if (!transport) return;
     await transport.handleRequest(req, res);
   };
-  app.get(mcpPath, auth, handleSessionStream);
-  app.delete(mcpPath, auth, handleSessionStream);
+
+  app.post(mcpPath, express.json(), mcpAuth, handleMcpPost(mcpPath, config.makeServer));
+  app.get(mcpPath, auth, handleSessionStream(mcpPath));
+  app.delete(mcpPath, auth, handleSessionStream(mcpPath));
+
+  // ChatGPT app directory: no auth middleware at all. An Authorization header is never read, so
+  // this path cannot answer 401 or send WWW-Authenticate, and every session stays anonymous. The
+  // OAuth metadata above is scoped to mcpPath, so no protected-resource document names this path.
+  if (config.chatgpt !== false) {
+    const chatgptPath = config.chatgpt?.path ?? CHATGPT_MCP_PATH;
+    const makeChatGptServer = config.chatgpt?.makeServer ?? (() => createChatGptDirectoryServer());
+    app.post(chatgptPath, express.json(), handleMcpPost(chatgptPath, makeChatGptServer));
+    app.get(chatgptPath, handleSessionStream(chatgptPath));
+    app.delete(chatgptPath, handleSessionStream(chatgptPath));
+  }
 
   return app;
 }

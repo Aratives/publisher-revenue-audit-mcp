@@ -40,6 +40,7 @@ import { PACKAGE_VERSION } from "../version.js";
 import { registerIssueTools } from "../issues/register.js";
 import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
+import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE, WRITE_DESTRUCTIVE } from "./toolAnnotations.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
 import type { SaveAdvancedReportInput, SulvoReadReportType, SulvoReportQuery } from "../account/reports.js";
@@ -265,6 +266,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "run_publisher_revenue_audit",
     "Run a public publisher revenue-readiness screen using directional public evidence. Audits ad stacks, ads.txt hygiene, consent readiness, PageSpeed metrics, and unblocked premium ad unit opportunities (such as Sulvo) to recover lost yield.",
     auditInputSchema,
+    READ_PUBLIC_WEB,
     async (input) => {
       const report = await runAudit({
         ...input,
@@ -285,6 +287,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "apply_for_sulvo_account",
     "Submit an unauthenticated Sulvo account application lead through the current signup API. Audit tools remain available without login, API key, or OAuth; ad-unit generation should wait for Sulvo account approval.",
     sulvoAccountApplicationSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result: SulvoAccountApplicationResult = await applyForAccount({
         domain: input.domain,
@@ -305,6 +308,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "start_sulvo_signup",
     "Run normal Sulvo signup step 1: verify the publisher domain and create the unauthenticated signup lead.",
     sulvoSignupStartSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await startSignup({
         domain: input.domain,
@@ -319,6 +323,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "create_sulvo_signup_account",
     "Run normal Sulvo signup step 2: create the pending Sulvo user/account. The current signup backend requires a password before the account can continue to ads.txt and review.",
     sulvoSignupCreateAccountSchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await createSignupAccount(input, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -329,6 +334,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "update_sulvo_signup_company",
     "Run normal Sulvo signup step 3: save optional company information for a pending Sulvo signup.",
     sulvoSignupCompanySchema,
+    SEND_OUTSIDE,
     async (input) => {
       const result = await updateSignupCompany(input, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -339,6 +345,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "get_sulvo_signup_ads_txt",
     "Run normal Sulvo signup step 4a: fetch the ads.txt lines the publisher must add for site ownership verification.",
     sulvoSignupUserIdSchema,
+    READ_BOUNDED,
     async (input) => {
       const result = await getSignupAdsTxt(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -349,6 +356,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "verify_sulvo_signup_ads_txt",
     "Run normal Sulvo signup step 4b: verify whether the submitted publisher domain has the required Sulvo ads.txt lines.",
     sulvoSignupUserIdSchema,
+    WRITE_ADDITIVE,
     async (input) => {
       const result = await verifySignupAdsTxt(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -359,6 +367,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "get_sulvo_signup_status",
     "Return the current signup status capability. The current signup API has no public approval-status endpoint, so this tool reports that limitation instead of guessing approval state.",
     sulvoSignupUserIdSchema,
+    READ_BOUNDED,
     async (input) => {
       const result = await getSignupStatus(input.userId, signupOptionsFrom());
       return { content: [{ type: "text", text: formatSulvoSignupResult(result, input.outputFormat) }] };
@@ -369,6 +378,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "submit_sulvo_signup_documents",
     "Explains how to complete Sulvo signup document review. Document submission is done in Sulvo onboarding - upload monthly earnings proof or connect an AdSense account - not through this connector, which has no access to the user's local files.",
     {},
+    READ_BOUNDED,
     async () => {
       return {
         content: [
@@ -388,6 +398,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "get_publisher_revenue_audit_checklist",
     "Return the public checklist and interpretation notes used by the publisher revenue-readiness screen.",
     {},
+    READ_BOUNDED,
     async () => ({
       content: [
         {
@@ -470,6 +481,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .optional()
         .describe("Optional publisher vertical to retrieve benchmarks for. Defaults to other."),
     },
+    READ_BOUNDED,
     async (input) => {
       const result = getPublisherMonetizationBenchmarks(input.vertical);
 
@@ -509,6 +521,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       focusedAd: z.boolean().optional().describe("Only valid for the display type."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
+    WRITE_ADDITIVE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const adInput: CreateSulvoAdUnitInput = { domain: input.domain, type: input.type };
@@ -532,6 +545,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more interstitial ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
+    WRITE_ADDITIVE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const result = await createInterstitialUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
@@ -550,6 +564,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         .describe("One or more sticky ad types to create."),
       outputFormat: z.enum(["markdown", "json"]).default("markdown").optional(),
     },
+    WRITE_ADDITIVE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const result = await createAutoStickyUnits({ domain: input.domain, adTypes: input.adTypes }, apiKey, {});
@@ -561,6 +576,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_ad_unit",
     "Delete a Sulvo ad unit by id for an approved publisher. Requires SULVO_API_KEY (with the inventory:write scope) in the server environment. The key's account must own the unit; the backend enforces ownership.",
     { adId: z.string().min(1).describe("The ad unit id to delete.") },
+    WRITE_DESTRUCTIVE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       await deleteAdUnit(input.adId, apiKey, {});
@@ -587,6 +603,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       directBidder: z.string().optional().describe("Required for direct-bidder-analysis: the bidder name."),
       outputFormat: reportFormat,
     },
+    READ_BOUNDED,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const query: SulvoReportQuery = {};
@@ -604,6 +621,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "list_sulvo_advanced_reports",
     "List the saved Sulvo advanced reports for the account. Requires SULVO_API_KEY (with the reports:read scope) in the server environment.",
     { outputFormat: reportFormat },
+    READ_BOUNDED,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const reports = await listAdvancedReports(apiKey, {});
@@ -631,6 +649,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
       reportId: z.string().optional().describe("Provide to update an existing saved report."),
       outputFormat: reportFormat,
     },
+    SEND_OUTSIDE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       const report: SaveAdvancedReportInput = {
@@ -658,6 +677,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "delete_sulvo_advanced_report",
     "Delete a saved Sulvo advanced report by id. Requires SULVO_API_KEY (with the reports:write scope) in the server environment.",
     { reportId: z.string().min(1).describe("The advanced report id to delete.") },
+    WRITE_DESTRUCTIVE,
     async (input, extra) => {
       const apiKey = await requireApprovedApiKey(extra);
       await deleteAdvancedReport(input.reportId, apiKey, {});

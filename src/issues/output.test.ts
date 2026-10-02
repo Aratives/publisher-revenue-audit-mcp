@@ -43,6 +43,7 @@ test("agentic markdown answers the buyer-agent question", () => {
     summary: "No — missing adagents.json.",
     visible_to_buyer_agent: [],
     invisible_to_buyer_agent: ["https://example.com/.well-known/adagents.json"],
+    skipped: false,
     checkedAt: "2026-08-18T00:00:00.000Z",
     checks: [
       {
@@ -66,6 +67,7 @@ test("crawler markdown names the code and confidence", () => {
   const text = formatCrawlerBlockReport({
     domain: "example.com",
     hosts: ["example.com"],
+    skipped: false,
     checkedAt: "2026-08-18T00:00:00.000Z",
     rows: [
       {
@@ -84,4 +86,32 @@ test("crawler markdown names the code and confidence", () => {
   });
   assert.match(text, /ROBOTS_DISALLOW_AMAZONADBOT/);
   assert.match(text, /high/);
+});
+
+test("skipped crawler and agentic reports say the site was not reached, not that nothing was found", () => {
+  const crawler = formatCrawlerBlockReport({
+    domain: "no-such-host-zq8x7.com",
+    hosts: ["no-such-host-zq8x7.com"],
+    rows: [],
+    skipped: true,
+    checkedAt: "2026-08-18T00:00:00.000Z",
+  });
+  assert.match(crawler, /did not respond/);
+  assert.match(crawler, /not the same as finding no blocks/);
+  assert.doesNotMatch(crawler, /No crawler-block issues found/);
+
+  const agentic = formatAgenticReadinessReport({
+    domain: "no-such-host-zq8x7.com",
+    question: "Could a buyer agent find and buy you?",
+    answer: "unreachable",
+    summary: "Could not reach no-such-host-zq8x7.com over HTTPS (the domain name did not resolve), so no readiness checks were scored.",
+    visible_to_buyer_agent: [],
+    invisible_to_buyer_agent: [],
+    checks: [],
+    skipped: true,
+    checkedAt: "2026-08-18T00:00:00.000Z",
+  });
+  assert.match(agentic, /\*\*Answer: unreachable\.\*\*/);
+  assert.match(agentic, /Could not reach/);
+  assert.doesNotMatch(agentic, /## Checks|What it cannot see|\(fail\)/);
 });
