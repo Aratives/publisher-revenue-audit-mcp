@@ -52,6 +52,16 @@ test("runPublisherRevenueAudit publicAdapter output omits private audit fields a
   assert.doesNotMatch(serialized, /Sulvo Premium|Premium Ad Unit|partner-onboard|js\.sulvo\.com/i);
 });
 
+test("public adapter keeps the prebid runtime limitation when the rendered sample is off", async () => {
+  const report = await runPublisherRevenueAudit({
+    domain: "localhost",
+    options: { format: "json", publicAdapter: true } as InternalRevenueAuditOptions,
+  });
+  assert.equal(report.findings.some((finding) => finding.title.startsWith("Prebid.js runtime")), false);
+  assert.match(report.markdown, /Prebid runtime auction signals were not collected/);
+  assert.doesNotMatch(report.markdown, /floorMin|floorMax/);
+});
+
 test("summarize uses generic branding when whiteLabel is true (adsense path)", () => {
   const findings: RevenueAuditFinding[] = [
     {

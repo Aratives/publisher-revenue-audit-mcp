@@ -53,6 +53,11 @@ export async function runPublisherRevenueAudit(
       "Live browser diagnostics were not run. Set enableBrowser=true to sample rendered slots, ad requests, provider-aware console/request errors, selected provider privacy-review signals, and bfcache signals.",
     );
   }
+  limitations.push(
+    input.options?.enableBrowser
+      ? "Prebid runtime signals come from a single rendered sample. Participation and floor configuration vary by auction, geography, consent state, and time."
+      : "Prebid runtime auction signals were not collected. A rendered sample is required before timeout, floors, bidder participation, or duplicate loads can be judged.",
+  );
   if (!input.options?.enablePageSpeed) {
     limitations.push("PageSpeed/Core Web Vitals diagnostics were not run. Set enablePageSpeed=true to request public PageSpeed data.");
   }
@@ -445,10 +450,12 @@ function summarizePublicAdapter(
 }
 
 function publicAdapterLimitations(limitations: string[]): string[] {
+  const prebid = limitations.filter((line) => line.startsWith("Prebid runtime"));
   return [
     limitations[0] ?? "This public screen samples a limited number of public pages.",
     "Public adapter output omits private methodology details and commercial recommendation logic.",
     "This report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
+    ...prebid,
   ];
 }
 

@@ -3,6 +3,16 @@ import { fetchPublicResource } from "../http.js";
 import { UnsafeTargetError, type PublicDnsRecord } from "../domain.js";
 import { createAbortError, isAbortError, throwIfAborted } from "../../client/responseBody.js";
 import type { CheckRun, RevenueAuditArtifact, RevenueAuditFinding } from "../types.js";
+import {
+  PREBID_PROBE_AUCTION_WAIT_MS,
+  PREBID_PROBE_POLL_MS,
+  PREBID_PROBE_WAIT_MS,
+  emptyPrebidRuntimeSignals,
+  prebidBidderLabel,
+  prebidRuntimeCheck,
+  prebidRuntimeFindings,
+  readPrebidRuntimeInPage,
+} from "./prebidRuntime.js";
 
 export interface BrowserDiagnosticsOptions {
   domain: string;
@@ -251,6 +261,21 @@ export async function runBrowserDiagnostics(
         unloadSignalCount,
       };
     });
+
+    let prebidSignals = emptyPrebidRuntimeSignals();
+    try {
+      throwIfAborted(options.signal);
+      prebidSignals = await page.evaluate(readPrebidRuntimeInPage, {
+        waitMs: PREBID_PROBE_WAIT_MS,
+        auctionWaitMs: PREBID_PROBE_AUCTION_WAIT_MS,
+        pollMs: PREBID_PROBE_POLL_MS,
+      });
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
+      prebidSignals = emptyPrebidRuntimeSignals(error instanceof Error ? error.message : String(error));
+    }
+    findings.push(...prebidRuntimeFindings(prebidSignals, "homepage"));
+    checks.push(prebidRuntimeCheck(prebidSignals));
 
     findings.push(renderedSlotFinding(rendered));
     findings.push(adRequestFinding(adRequests.size, failedAdRequests, failingAdResponses));
@@ -570,8 +595,10 @@ const PROVIDER_REVIEW_SIGNALS: ProviderReviewSignal[] = [
   },
 ];
 
-function identifyAdProvider(...values: string[]): string {
+export function identifyAdProvider(...values: string[]): string {
   const combined = values.filter(Boolean).join(" ");
+  const prebidBidder = prebidBidderLabel(combined);
+  if (prebidBidder) return prebidBidder;
   for (const provider of AD_PROVIDER_PATTERNS) {
     if (provider.pattern.test(combined)) return provider.name;
   }

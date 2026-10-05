@@ -22,7 +22,10 @@ export function getAuditChecklist(options: AuditChecklistOptions = {}): string {
     "- Supply-chain transparency signals",
     "- Core Web Vitals and bfcache readiness",
     ...(includeBrowserChecks
-      ? ["- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals"]
+      ? [
+          "- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals",
+          "- Rendered Prebid auction health: wrapper version, bidder timeout, price granularity, floors configured, ad-unit and bidder counts, how many bidders returned bids, and user-ID/EID counts",
+        ]
       : []),
     "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
     "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",

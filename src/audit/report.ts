@@ -171,7 +171,10 @@ function evidenceToCollect(finding: RevenueAuditFinding): string {
   const title = finding.title.toLowerCase();
   if (/ads\.txt/.test(title)) return "Active seller IDs, SSP/wrapper configuration, ads.txt, sellers.json, schain, and deal eligibility.";
   if (/consent|privacy/.test(title)) return "First-visit browser tests by geography, CMP event timing, TCF/GPP/USP strings, and ad request privacy parameters.";
-  if (/rendered|request|gpt|prebid/.test(title)) return "Browser network logs, rendered slot map, GAM requests, wrapper logs, bidder participation, fill, and Active View.";
+  if (/prebid/.test(title)) {
+    return "Browser network logs, the rendered Prebid sample (version, timeout, granularity, whether floors are configured, ad-unit and bidder counts, and how many bidders returned bids), and GAM requests.";
+  }
+  if (/rendered|request|gpt/.test(title)) return "Browser network logs, rendered slot map, GAM requests, wrapper logs, bidder participation, fill, and Active View.";
   if (/pagespeed|core web vitals|bfcache/.test(title)) return "PageSpeed/Lighthouse output, CrUX or Search Console field data, browser trace, LCP/CLS/INP/TBT, and session-depth analytics.";
   if (/policy|legal|transparency/.test(title)) return "Publisher page context, legal navigation, policy review notes, contact pages, and content classification.";
   return "Ad-server, analytics, browser, and template-level evidence before treating this as confirmed.";
@@ -182,7 +185,10 @@ function goodStateForFinding(finding: RevenueAuditFinding): string {
   if (/ads\.txt/.test(title)) return "The file is reachable, parseable, aligned to active demand paths, and contextual ownership signals are understood.";
   if (/consent|privacy/.test(title)) return "Consent APIs and privacy strings are available before relevant auctions in tested regulated geographies.";
   if (/rendered/.test(title)) return "Rendered slot families match the intended template map and publisher-side reporting without unexpected collapsed inventory.";
-  if (/request|gpt|prebid/.test(title)) return "Ad requests sequence predictably after consent/wrapper setup and avoid obvious runtime errors or duplicate library loads.";
+  if (/prebid/.test(title)) {
+    return "One Prebid load, a rendered timeout inside 500-1500ms when it is visible, bid responses on configured ad units, and no duplicate library loads.";
+  }
+  if (/request|gpt/.test(title)) return "Ad requests sequence predictably after consent/wrapper setup and avoid obvious runtime errors or duplicate library loads.";
   if (/pagespeed|core web vitals|bfcache/.test(title)) return "Core Web Vitals and navigation diagnostics are acceptable for the publisher's real devices and traffic mix.";
   if (/policy|legal|transparency/.test(title)) return "Public pages provide clear legal/contact context and any sensitive keywords are understood in context.";
   return "Publisher-side systems confirm the public signal is expected or resolved.";

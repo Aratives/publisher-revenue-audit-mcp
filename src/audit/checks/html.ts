@@ -22,6 +22,11 @@ export interface HtmlSignals {
   hasEzoic: boolean;
   hasMediavine: boolean;
   hasMonetizeMore: boolean;
+  prebidScriptCount: number;
+  hasPrebidFloors: boolean;
+  hasPrebidS2s: boolean;
+  hasPrebidConsentModule: boolean;
+  wrapperProvider?: string;
 }
 
 export interface AnalyzeHtmlOptions {
@@ -31,10 +36,13 @@ export interface AnalyzeHtmlOptions {
   partnerId?: string;
 }
 
+// `prebid` stays a substring so existing pages still match. The extra tokens are the ones wrappers actually ship.
+const PREBID_HTML = /\bpbjs\b|pbjs\.que|prebid(?:\.min)?\.js|\/prebid\/|\bPREBID_TIMEOUT\b|prebid/i;
+
 const AD_SYSTEM_PATTERNS: Array<[string, RegExp]> = [
   ["Google Ad Manager / GPT", /securepubads\.g\.doubleclick\.net|googletag\.defineSlot|googletag\.pubads|gpt\.js/i],
   ["Google AdSense", /pagead2\.googlesyndication\.com|adsbygoogle/i],
-  ["Prebid.js", /\bpbjs\b|prebid/i],
+  ["Prebid.js", PREBID_HTML],
   ["Amazon APS/TAM", /amazon-adsystem|apstag|transparentadmarketplace/i],
   ["Magnite / Rubicon", /rubiconproject|magnite/i],
   ["Index Exchange", /indexexchange|casalemedia/i],
@@ -65,7 +73,7 @@ export function analyzeHtml(
 
   findings.push(checkServerErrors(html, pageLabel));
   findings.push(checkGpt(html, pageLabel));
-  findings.push(checkPrebid(html, pageLabel));
+  findings.push(...checkPrebid(signals, pageLabel));
   findings.push(checkCmp(html, pageLabel));
   findings.push(checkRefresh(html, pageLabel));
   findings.push(checkMixedContent(html, pageLabel));
@@ -118,7 +126,13 @@ export function analyzeHtml(
 
 export function extractSignals(html: string): HtmlSignals {
   const gptCount = countMatches(html, /securepubads\.g\.doubleclick\.net\/tag\/js\/gpt\.js|gpt\.js/gi);
-  const timeoutMatch = html.match(/bidderTimeout\s*[:=]\s*(\d{2,5})/i);
+  const bidderTimeout = html.match(/bidderTimeout\s*[:=]\s*(\d{2,5})/i);
+  const prebidConstant = html.match(/\bPREBID_TIMEOUT\s*[:=]\s*(\d{2,6})/i);
+  const timeoutMatch = bidderTimeout ?? prebidConstant;
+  const hasFreestar = /freestar\.io|freestar\.com|freestar/i.test(html);
+  const hasEzoic = /ezoic\.com|ezodn\.com|ezoic/i.test(html);
+  const hasMediavine = /scripts\.mediavine\.com|mediavine/i.test(html);
+  const hasMonetizeMore = /monetizemore|pubguru/i.test(html);
   const legalLinks = [
     /privacy/i.test(html) ? "privacy" : "",
     /terms|conditions/i.test(html) ? "terms" : "",
@@ -127,7 +141,7 @@ export function extractSignals(html: string): HtmlSignals {
 
   return {
     gptCount,
-    hasPrebid: /\bpbjs\b|prebid/i.test(html),
+    hasPrebid: PREBID_HTML.test(html),
     prebidTimeout: timeoutMatch ? Number(timeoutMatch[1]) : undefined,
     hasAdsense: /pagead2\.googlesyndication\.com|adsbygoogle/i.test(html),
     hasAmazonAps: /amazon-adsystem|apstag|transparentadmarketplace/i.test(html),
@@ -136,10 +150,15 @@ export function extractSignals(html: string): HtmlSignals {
     adContainerCount: countMatches(html, /div-gpt-ad|adsbygoogle|data-ad-slot|ad-unit|ad-container|dfp|gpt_unit/gi),
     legalLinks,
     missingLegalLinks: ["privacy", "terms", "contact"].filter((name) => !legalLinks.includes(name)),
-    hasFreestar: /freestar\.io|freestar\.com|freestar/i.test(html),
-    hasEzoic: /ezoic\.com|ezodn\.com|ezoic/i.test(html),
-    hasMediavine: /scripts\.mediavine\.com|mediavine/i.test(html),
-    hasMonetizeMore: /monetizemore|pubguru/i.test(html),
+    hasFreestar,
+    hasEzoic,
+    hasMediavine,
+    hasMonetizeMore,
+    prebidScriptCount: countPrebidScriptSrcs(html),
+    hasPrebidFloors: /\bpriceFloors\b|\bgetFloor\b|\bfloors\s*[:=]/i.test(html),
+    hasPrebidS2s: /\bs2sConfig\b/.test(html),
+    hasPrebidConsentModule: /\bconsentManagement(?:Tcf|Gpp|Usp)?\b/.test(html),
+    wrapperProvider: wrapperProviderName(html, hasEzoic, hasFreestar, hasMediavine, hasMonetizeMore),
   };
 }
 
@@ -208,41 +227,104 @@ function checkGpt(html: string, pageLabel: string): RevenueAuditFinding {
   };
 }
 
-function checkPrebid(html: string, pageLabel: string): RevenueAuditFinding {
-  const timeout = html.match(/bidderTimeout\s*[:=]\s*(\d{2,5})/i);
-  if (!/\bpbjs\b|prebid/i.test(html)) {
-    return {
-      status: "info",
-      title: `Prebid.js (${pageLabel})`,
-      evidence: "Prebid was not detected in static HTML.",
-      impact: "No static client-side header bidding signal was observed.",
-      recommendation: "Confirm in rendered browser diagnostics because wrappers may inject Prebid dynamically.",
-      confidence: "low",
-    };
+function checkPrebid(signals: HtmlSignals, pageLabel: string): RevenueAuditFinding[] {
+  if (!signals.hasPrebid) {
+    if (signals.wrapperProvider) {
+      return [
+        {
+          status: "info",
+          title: `Prebid.js (${pageLabel})`,
+          evidence: `A ${signals.wrapperProvider} wrapper is present. Prebid may be injected by that wrapper after the page loads, so static HTML cannot confirm it.`,
+          impact: "A managed wrapper can start header bidding after the first HTML response.",
+          recommendation: "Use a rendered sample to confirm whether the wrapper starts Prebid, and then check timeout, floors, and bidder participation.",
+          confidence: "low",
+        },
+      ];
+    }
+    return [
+      {
+        status: "info",
+        title: `Prebid.js (${pageLabel})`,
+        evidence: "Prebid was not detected in static HTML.",
+        impact: "No static client-side header bidding signal was observed.",
+        recommendation: "Confirm in a rendered sample because some setups inject Prebid dynamically.",
+        confidence: "low",
+      },
+    ];
   }
-  if (!timeout) {
-    return {
+
+  const findings: RevenueAuditFinding[] = [];
+  if (signals.prebidScriptCount > 1) {
+    findings.push({
+      status: "warn",
+      title: `Prebid.js duplicate loads (${pageLabel})`,
+      evidence: `${signals.prebidScriptCount} Prebid script URLs were found in static HTML.`,
+      impact: "Loading Prebid more than once can mix versions and run two auctions for the same slots.",
+      recommendation: "Keep a single Prebid script and let the wrapper configure it.",
+      confidence: "high",
+    });
+  }
+
+  const note = staticPrebidSignalNote(signals);
+  if (signals.prebidTimeout === undefined) {
+    findings.push({
       status: "info",
       title: `Prebid.js (${pageLabel})`,
-      evidence: "Prebid detected; bidder timeout was not visible in static HTML.",
+      evidence: `Prebid detected; bidder timeout was not visible in static HTML.${note}`,
       impact: "Wrapper timeout can affect page speed, fill, and bid density.",
-      recommendation: "Validate bidder timeout, bidder participation, price granularity, and floors in runtime data.",
+      recommendation: "Validate bidder timeout, bidder participation, price granularity, and floors in a rendered sample.",
       confidence: "medium",
-    };
+    });
+    return findings;
   }
-  const value = Number(timeout[1]);
+
+  // Static HTML keeps 800-1500ms. The rendered sample uses 500-1500ms.
+  const value = signals.prebidTimeout;
   const status = value < 800 || value > 1500 ? "warn" : "pass";
-  return {
+  findings.push({
     status,
     title: `Prebid.js timeout (${pageLabel})`,
-    evidence: `bidderTimeout=${value}ms`,
+    evidence: `bidderTimeout=${value}ms.${note}`,
     impact:
       status === "warn"
         ? "Timeouts outside the 800-1500ms directional range can lose bids or delay rendering."
         : "The visible Prebid timeout is in a reasonable directional range.",
     recommendation: "Validate timeout against fill, latency, and viewability by device/geography.",
     confidence: "medium",
-  };
+  });
+  return findings;
+}
+
+function staticPrebidSignalNote(signals: HtmlSignals): string {
+  const notes: string[] = [];
+  if (signals.hasPrebidFloors) notes.push("floors module signal present");
+  if (signals.hasPrebidS2s) notes.push("server-side config signal present");
+  if (signals.hasPrebidConsentModule) notes.push("consent module signal present");
+  return notes.length > 0 ? ` ${notes.join("; ")}.` : "";
+}
+
+function countPrebidScriptSrcs(html: string): number {
+  const tags = html.match(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>/gi) ?? [];
+  return tags.filter((tag) => /\/prebid(?:\.min|[-\d.]*)\.js|\/prebid\/[^"'?#\s]+\.js/i.test(tag)).length;
+}
+
+function wrapperProviderName(
+  html: string,
+  hasEzoic: boolean,
+  hasFreestar: boolean,
+  hasMediavine: boolean,
+  hasMonetizeMore: boolean,
+): string | undefined {
+  const names: string[] = [];
+  if (hasEzoic) names.push("Ezoic");
+  if (hasFreestar) names.push("Freestar");
+  if (hasMediavine) names.push("Mediavine");
+  if (hasMonetizeMore) names.push("MonetizeMore");
+  if (/\braptive\b|\badthrive\b/i.test(html)) names.push("Raptive");
+  if (/\bsnigel\b/i.test(html)) names.push("Snigel");
+  if (/\bsetupad\b/i.test(html)) names.push("Setupad");
+  if (/\bplaywire\b/i.test(html)) names.push("Playwire");
+  return names.length > 0 ? names.join(" and ") : undefined;
 }
 
 function checkCmp(html: string, pageLabel: string): RevenueAuditFinding {

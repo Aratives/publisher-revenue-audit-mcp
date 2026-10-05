@@ -62,6 +62,48 @@ test("buildMarkdownReport renders readable sections instead of dense matrices", 
   assert.doesNotMatch(markdown, /\| Priority \| Issue \| Impact \|/);
 });
 
+test("prebid findings name engineering and describe participation as counts", () => {
+  const report: Omit<RevenueAuditReport, "markdown"> = {
+    domain: "example.com",
+    generatedAt: "2026-05-12T00:00:00.000Z",
+    status: "completed",
+    summary: "Audit summary.",
+    findings: [
+      {
+        status: "warn",
+        title: "Prebid.js runtime (homepage)",
+        evidence: "bidderTimeout 2000ms.",
+        impact: "A long timeout can delay rendering.",
+        recommendation: "Compare the timeout with fill.",
+        confidence: "medium",
+      },
+    ],
+    revenueImpactMatrix: [
+      {
+        priority: "P1",
+        issue: "Prebid.js runtime (homepage)",
+        impact: "A long timeout can delay rendering.",
+        confidence: "medium",
+        effort: "medium",
+        owner: "Engineering + Ad Ops",
+        validateWith: "Rendered Prebid sample.",
+      },
+    ],
+    checksRun: [],
+    artifacts: [],
+    limitations: [
+      "Prebid runtime signals come from a single rendered sample. Participation and floor configuration vary by auction, geography, consent state, and time.",
+    ],
+  };
+
+  const markdown = buildMarkdownReport(report);
+  assert.match(markdown, /Likely owner: Engineering \+ Ad Ops/);
+  assert.match(markdown, /how many bidders returned bids/);
+  assert.match(markdown, /500-1500ms/);
+  assert.match(markdown, /Prebid runtime signals come from a single rendered sample/);
+  assert.doesNotMatch(markdown, /floorMin|floorMax/);
+});
+
 test("buildMarkdownReport suppresses evidence snippets when includeEvidence is false", () => {
   const report: Omit<RevenueAuditReport, "markdown"> = {
     domain: "example.com",
