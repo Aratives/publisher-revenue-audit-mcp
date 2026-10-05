@@ -19,6 +19,7 @@ import { OnboardingConfigurationError } from "../client/onboardingClient.js";
 import { registerIssueTools } from "../issues/register.js";
 import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
+import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
 import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE } from "./toolAnnotations.js";
 import type { PublisherVertical } from "../publicTypes.js";
 import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
@@ -160,8 +161,13 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     "Run a hosted public publisher revenue-readiness screen and return the report.",
     publicAuditInputSchema,
     READ_PUBLIC_WEB,
-    async (input) => {
-      const report = await runAudit(publicAuditInput(input), { mode: "remote" });
+    async (input, extra) => {
+      const report = await withAuditProgress(
+        extra,
+        runWithinMcpBudget((signal) =>
+          runAudit(publicAuditInput(input), { mode: "remote", timeoutMs: MCP_AUDIT_BUDGET_MS, signal }),
+        ),
+      );
       return {
         content: [
           {

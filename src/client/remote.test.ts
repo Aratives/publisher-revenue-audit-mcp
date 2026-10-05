@@ -130,6 +130,31 @@ test("runRemotePublisherRevenueAudit reports non-2xx backend responses", async (
   assert.match(error.message, /Audit capacity is temporarily full/);
 });
 
+test("runRemotePublisherRevenueAudit explains a hosted 504 and keeps retry-after", async () => {
+  const fetchImpl: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "audit_timeout",
+          message: "Audit timed out. Retry with fewer pages, or retry later. This is a timeout, not a finding about the site.",
+        },
+      }),
+      { status: 504, headers: { "content-type": "application/json", "retry-after": "30" } },
+    );
+
+  const error = await rejectsWithRemoteAuditError(() =>
+    runRemotePublisherRevenueAudit(
+      { domain: "example.com" },
+      { apiUrl: "https://audit.sulvo.test/v1/publisher-revenue-audits", fetchImpl },
+    ),
+  );
+  assert.equal(error.status, 504);
+  assert.equal(error.code, "audit_timeout");
+  assert.equal(error.retryAfterSeconds, 30);
+  assert.match(error.message, /not a finding about the site/);
+  assert.match(error.message, /Retry after 30s/);
+});
+
 test("runRemotePublisherRevenueAudit times out stalled response bodies", async () => {
   const fetchImpl: typeof fetch = async () =>
     new Response(neverClosingStream(), {

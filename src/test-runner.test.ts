@@ -28,6 +28,7 @@ import "./issues/httpsCertificate.test.js";
 import "./issues/crawlerBlocks.test.js";
 import "./issues/agenticReadiness.test.js";
 import "./issues/output.test.js";
+import "./mcp/auditProgress.test.js";
 import "./mcp/server.test.js";
 import "./mcp/publicParity.test.js";
 import "./mcp/chatgptServer.test.js";

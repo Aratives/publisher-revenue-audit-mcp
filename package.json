@@ -81,6 +81,8 @@
     "dist/mcp/boostSetup.d.ts",
     "dist/mcp/toolAnnotations.js",
     "dist/mcp/toolAnnotations.d.ts",
+    "dist/mcp/auditProgress.js",
+    "dist/mcp/auditProgress.d.ts",
     "dist/mcp/onboardingTools.js",
     "dist/mcp/onboardingTools.d.ts",
     "dist/mcp/stdio.js",

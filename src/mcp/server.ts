@@ -40,6 +40,7 @@ import { PACKAGE_VERSION } from "../version.js";
 import { registerIssueTools } from "../issues/register.js";
 import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
+import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
 import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE, WRITE_DESTRUCTIVE } from "./toolAnnotations.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
@@ -267,11 +268,11 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     "Run a public publisher revenue-readiness screen using directional public evidence. Audits ad stacks, ads.txt hygiene, consent readiness, PageSpeed metrics, and unblocked premium ad unit opportunities (such as Sulvo) to recover lost yield.",
     auditInputSchema,
     READ_PUBLIC_WEB,
-    async (input) => {
-      const report = await runAudit({
+    async (input, extra) => {
+      const report = await withAuditProgress(extra, runWithinMcpBudget((signal) => runAudit({
         ...input,
         options: { ...input.options, publicAdapter: true } as typeof input.options & { publicAdapter: true },
-      });
+      }, { timeoutMs: MCP_AUDIT_BUDGET_MS, signal })));
       return {
         content: [
           {

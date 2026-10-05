@@ -293,8 +293,12 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
     case "report":
       throw new CliUsageError(`${command} is not part of the public package.`);
     default:
-      if (command?.startsWith("-")) throw new CliUsageError(`Unknown option: ${command}`);
-      return parseAuditCommand(argv);
+      // A bare domain is an audit. A leading flag is an audit option that still
+      // needs that domain. Anything else is an unknown command, not a second domain.
+      if (command?.startsWith("-") || (command !== undefined && looksLikeAuditTarget(command))) {
+        return parseAuditCommand(argv);
+      }
+      throw new CliUsageError(`Unknown command: ${command}.`);
   }
 }
 
@@ -762,6 +766,10 @@ const PUBLIC_VERTICALS = new Set<PublisherVertical>([
   "gaming",
   "other",
 ]);
+
+function looksLikeAuditTarget(value: string): boolean {
+  return value === "localhost" || value.includes(".");
+}
 
 function parseAuditCommand(args: string[]): PublicCliCommand {
   if (hasHelpFlag(args)) return { kind: "help" };

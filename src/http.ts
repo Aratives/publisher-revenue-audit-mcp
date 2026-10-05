@@ -580,7 +580,12 @@ function runAuditWithLimits(
   const timedOut = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
       controller.abort();
-      reject(new HttpError(504, "audit_timeout", "Audit timed out."));
+      reject(new HttpError(
+        504,
+        "audit_timeout",
+        "Audit timed out. Retry with fewer pages, or retry later. This is a timeout, not a finding about the site.",
+        { "retry-after": String(options.retryAfterSeconds) },
+      ));
     }, options.auditTimeoutMs);
   });
 

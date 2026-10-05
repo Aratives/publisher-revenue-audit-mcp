@@ -358,10 +358,11 @@ test("HTTP backend returns 504 when an audit exceeds the server timeout", async 
     const timeout = await postAudit(getBaseUrl(server));
     assert.equal(timeout.status, 504);
     assert.equal(auditSignal?.aborted, true);
+    assert.equal(timeout.headers.get("retry-after"), "30");
     assert.deepEqual(await timeout.json(), {
       error: {
         code: "audit_timeout",
-        message: "Audit timed out.",
+        message: "Audit timed out. Retry with fewer pages, or retry later. This is a timeout, not a finding about the site.",
       },
     });
 

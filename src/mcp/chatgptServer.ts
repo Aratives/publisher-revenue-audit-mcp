@@ -9,6 +9,7 @@ import { CRAWLER_ISSUE_CODES, checkCrawlerBlocks, type CrawlerBlockReport } from
 import { HTTPS_ISSUE_CODES, checkHttpsCertificate, type HttpsCertificateReport } from "../issues/httpsCertificate.js";
 import { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "../issues/output.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
 import { READ_BOUNDED, READ_PUBLIC_WEB } from "./toolAnnotations.js";
 import type { FindingStatus, RevenueAuditFinding, RevenueAuditFormat, RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
@@ -174,8 +175,8 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       inputSchema: auditInput,
       annotations: READ_PUBLIC_WEB,
     },
-    async (input) => {
-      const report = await runAudit({
+    async (input, extra) => {
+      const report = await withAuditProgress(extra, runWithinMcpBudget((signal) => runAudit({
         domain: input.domain,
         vertical: input.vertical,
         metrics: input.metrics,
@@ -187,7 +188,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
           enablePageSpeed: input.options?.enablePageSpeed,
           publicAdapter: true,
         } as RevenueAuditInput["options"],
-      });
+      }, { timeoutMs: MCP_AUDIT_BUDGET_MS, signal })));
       const result = directoryAuditResult(report);
       return {
         content: [

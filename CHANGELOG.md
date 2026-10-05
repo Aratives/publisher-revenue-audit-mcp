@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The public CLI no longer treats a leading audit flag as an unknown option, or an unknown command as a second domain. `publisher-revenue-audit --json` reports a missing domain. `publisher-revenue-audit bogus-command example.com` reports an unknown command.
+- A hosted audit that runs out of time now says so. The HTTP audit returns 504 with `Retry-After`. The CLI gives up at 110s, under the server's 120s cut, and says to retry with fewer pages. MCP audit tools stop at 50s, before the SDK's 60s client timeout, and return that same kind of message instead of a bare request timeout. They also send progress for clients that opt in to extending the timer. The server cannot raise the client's 60s limit.
+- `smoke:mcp` now requires `run_agentic_readiness_audit`, `check_https_certificate`, and `check_crawler_blocks`.
+
 - Railway settings moved from `railway.json` (Config as Code, which Railway retires on 2026-12-01) to `.railway/railway.ts` (Infrastructure as Code). The file is a named partial that owns only the `publisher-revenue-mcp` service: the NIXPACKS build, the start command, the `/healthz` check, the custom domain, and the service's variables, kept with `preserve()`. Redis and its volume stay outside it. Railway's IaC package lives in `.railway/package.json`, apart from the app's dependencies and the published package.
 
 ## 0.3.3

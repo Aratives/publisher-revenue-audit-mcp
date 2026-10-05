@@ -10,7 +10,9 @@ import {
 } from "./httpShared.js";
 import type { RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
-const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
+// The hosted audit server answers 504 at 120s (src/http.ts DEFAULT_AUDIT_TIMEOUT_MS).
+// Stay under that so this client reports the timeout itself instead of racing the 504.
+const DEFAULT_REMOTE_TIMEOUT_MS = 110_000;
 const DEFAULT_REMOTE_MAX_RESPONSE_BYTES = 5_000_000;
 
 const DEFAULT_AUDIT_API_URL = "https://publisher-revenue-audit.sulvo.com/v1/publisher-revenue-audits";
@@ -96,7 +98,10 @@ export async function runRemotePublisherRevenueAudit(
     fetchImpl,
     emptyValue: "",
     label: "Remote Sulvo audit response",
-    onTimeout: (ms) => new RemoteAuditRequestError(`Remote Sulvo audit timed out after ${ms}ms.`),
+    onTimeout: (ms) =>
+      new RemoteAuditRequestError(
+        `Remote Sulvo audit timed out after ${ms}ms. The hosted audit did not finish inside its time budget. Retry with a smaller --max-pages, or retry later. This is a timeout, not a finding about the site.`,
+      ),
     onBodyLimit: (message) => new RemoteAuditRequestError(message),
     onRequestFailed: (message) => new RemoteAuditRequestError(`Remote Sulvo audit request failed: ${message}`),
   });
@@ -104,12 +109,7 @@ export async function runRemotePublisherRevenueAudit(
   if (!response.ok) {
     const remoteError = extractApiErrorMessage(body);
     const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"));
-    throw new RemoteAuditRequestError(
-      `Remote Sulvo audit returned HTTP ${response.status}${remoteError.message ? `: ${remoteError.message}` : "."}`,
-      response.status,
-      remoteError.code,
-      retryAfterSeconds,
-    );
+    throw remoteAuditHttpError(response.status, remoteError, retryAfterSeconds);
   }
 
   return extractRevenueAuditReport(body);
@@ -144,6 +144,30 @@ export function resolveRemoteAuditUrl(value?: string): URL {
   }
 
   return parsed;
+}
+
+function remoteAuditHttpError(
+  status: number,
+  remoteError: { code?: string; message?: string },
+  retryAfterSeconds?: number,
+): RemoteAuditRequestError {
+  const timedOut = status === 504 || remoteError.code === "audit_timeout";
+  if (!timedOut) {
+    return new RemoteAuditRequestError(
+      `Remote Sulvo audit returned HTTP ${status}${remoteError.message ? `: ${remoteError.message}` : "."}`,
+      status,
+      remoteError.code,
+      retryAfterSeconds,
+    );
+  }
+  const detail = remoteError.message ? ` ${remoteError.message}` : "";
+  const retry = retryAfterSeconds !== undefined ? ` Retry after ${retryAfterSeconds}s.` : "";
+  return new RemoteAuditRequestError(
+    `Remote Sulvo audit exceeded the hosted time budget (HTTP ${status}).${detail}${retry} Retry with a smaller --max-pages, or retry later. This is a timeout, not a finding about the site.`,
+    status,
+    remoteError.code,
+    retryAfterSeconds,
+  );
 }
 
 export function resolveRemoteTimeoutMs(value?: number): number {

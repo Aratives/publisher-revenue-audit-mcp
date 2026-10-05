@@ -332,6 +332,19 @@ test("Boost advanced settings note states plainly that nothing was applied", () 
   assert.ok(!partial.includes("Publisher redirect URL"));
 });
 
+test("public CLI treats a leading audit flag as an audit, and an unknown word as a command", () => {
+  assert.throws(() => parsePublicCliArgs(["--json"]), /Missing publisher domain/);
+  const flagged = parsePublicCliArgs(["--json", "example.com"]);
+  assert.equal(flagged.kind, "audit");
+  if (flagged.kind === "audit") assert.equal(flagged.format, "json");
+
+  const domainFirst = parsePublicCliArgs(["example.com", "--markdown-and-json"]);
+  assert.equal(domainFirst.kind, "audit");
+
+  assert.throws(() => parsePublicCliArgs(["bogus-command", "example.com"]), /Unknown command: bogus-command/);
+  assert.throws(() => parsePublicCliArgs(["example.com", "other.example"]), /Only one publisher domain is supported/);
+});
+
 test("public CLI parses --vertical on audit", () => {
   const command = parsePublicCliArgs(["audit", "example.com", "--vertical", "news", "--json"]);
   assert.equal(command.kind, "audit");

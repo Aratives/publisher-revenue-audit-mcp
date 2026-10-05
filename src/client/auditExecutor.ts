@@ -13,10 +13,14 @@ export interface AuditExecutionOptions {
   mode?: AuditExecutionMode;
   apiUrl?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface LocalAuditEngine {
-  runPublisherRevenueAudit: (input: RevenueAuditInput) => Promise<RevenueAuditReport>;
+  runPublisherRevenueAudit: (
+    input: RevenueAuditInput,
+    options?: { signal?: AbortSignal },
+  ) => Promise<RevenueAuditReport>;
 }
 
 /** Injection seam for tests; production uses the real remote client and a dynamic import of the private engine. */
@@ -68,7 +72,7 @@ export async function executePublisherRevenueAudit(
     }
     return buildNoBackendGuidanceReport(input);
   }
-  return engine.runPublisherRevenueAudit(input);
+  return engine.runPublisherRevenueAudit(input, { signal: options.signal });
 }
 
 async function runRemoteWithDefaultRouteFallback(

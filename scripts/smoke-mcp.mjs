@@ -23,6 +23,9 @@ try {
   assert(names.includes("get_sulvo_signup_ads_txt"), "Sulvo ads.txt retrieval tool missing");
   assert(names.includes("get_sulvo_signup_status"), "Sulvo signup status tool missing");
   assert(names.includes("run_publisher_revenue_audit"), "screen tool missing");
+  assert(names.includes("run_agentic_readiness_audit"), "agentic readiness tool missing");
+  assert(names.includes("check_https_certificate"), "https certificate tool missing");
+  assert(names.includes("check_crawler_blocks"), "crawler block tool missing");
   assert(names.includes("start_sulvo_signup"), "Sulvo signup start tool missing");
   assert(names.includes("submit_sulvo_signup_documents"), "Sulvo document upload tool missing");
   assert(names.includes("update_sulvo_signup_company"), "Sulvo company update tool missing");
