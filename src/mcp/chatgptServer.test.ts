@@ -48,16 +48,17 @@ function internalKeys(value: unknown, path = ""): string[] {
   ]);
 }
 
-test("directory server lists exactly the five read-only tools with explicit, neutral metadata", async () => {
+test("directory server lists exactly the five tools with explicit, neutral metadata", async () => {
   const { tools, close } = await connect();
   try {
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [...CHATGPT_DIRECTORY_TOOL_NAMES].sort());
     assert.equal(tools.length, 5);
     for (const tool of tools) {
-      assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} readOnlyHint`);
-      assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} destructiveHint`);
+      const recordsLead = tool.name !== "get_publisher_revenue_audit_checklist";
+      assert.equal(tool.annotations?.readOnlyHint, !recordsLead, `${tool.name} readOnlyHint`);
+      assert.equal(tool.annotations?.destructiveHint, recordsLead, `${tool.name} destructiveHint`);
       assert.equal(typeof tool.annotations?.openWorldHint, "boolean", `${tool.name} openWorldHint`);
-      assert.equal(tool.annotations?.openWorldHint, tool.name !== "get_publisher_revenue_audit_checklist", `${tool.name} openWorldHint`);
+      assert.equal(tool.annotations?.openWorldHint, recordsLead, `${tool.name} openWorldHint`);
       assert.match(tool.description ?? "", /^Use this when /, `${tool.name} description`);
       assert.ok(tool.title, `${tool.name} title`);
     }
