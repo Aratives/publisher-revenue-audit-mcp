@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
-import type { Express, RequestHandler, Response } from "express";
+import type { Express, NextFunction, Request, RequestHandler, Response } from "express";
 import express from "express";
 
 const CODE_TTL_SECONDS = 300;
@@ -65,10 +65,11 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
   app.get(`/.well-known/oauth-protected-resource${mcpPath}`, (_req, res) => sendJson(res, resourceDocument));
   app.get(`${mcpPath}/.well-known/oauth-protected-resource`, (_req, res) => sendJson(res, resourceDocument));
 
-  app.get("/chatgpt/authorize", options.limit, (req, res) => {
-    const redirectUri = stringField(req.query.redirect_uri);
+  const originIssuer = new URL("/", options.issuerUrl).href;
+  const authorizeDirectory = (req: Request, res: Response, iss: string): void => {
+    const redirectUri = requestField(req, "redirect_uri");
     const redirect = redirectUri ? allowedRedirect(redirectUri) : undefined;
-    const state = stringField(req.query.state);
+    const state = requestField(req, "state");
     const fail = (error: string, description: string): void => {
       if (!redirect) {
         res.status(400).json({ error, error_description: description });
@@ -77,7 +78,7 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
       const target = new URL(redirect);
       target.searchParams.set("error", error);
       target.searchParams.set("error_description", description);
-      target.searchParams.set("iss", resource);
+      target.searchParams.set("iss", iss);
       if (state) target.searchParams.set("state", state);
       res.redirect(target.href);
     };
@@ -90,26 +91,26 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
       fail("invalid_request", "state is required.");
       return;
     }
-    const clientId = stringField(req.query.client_id);
+    const clientId = requestField(req, "client_id");
     if (!clientId || clientId.length > 2048) {
       fail("invalid_request", "client_id is required.");
       return;
     }
-    if (stringField(req.query.response_type) !== "code") {
+    if (requestField(req, "response_type") !== "code") {
       fail("unsupported_response_type", "Only authorization code is supported.");
       return;
     }
-    if (stringField(req.query.code_challenge_method) !== "S256") {
+    if (requestField(req, "code_challenge_method") !== "S256") {
       fail("invalid_request", "PKCE S256 is required.");
       return;
     }
-    const challenge = stringField(req.query.code_challenge);
+    const challenge = requestField(req, "code_challenge");
     if (!challenge || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) {
       fail("invalid_request", "code_challenge is invalid.");
       return;
     }
-    const requestedResource = stringField(req.query.resource);
-    if (requestedResource && requestedResource !== resource) {
+    const requestedResource = requestField(req, "resource");
+    if (requestedResource && !resourceNamesDirectory(requestedResource, resource)) {
       fail("invalid_target", "resource does not match this server.");
       return;
     }
@@ -124,11 +125,11 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
     const target = new URL(redirect);
     target.searchParams.set("code", code);
     target.searchParams.set("state", state);
-    target.searchParams.set("iss", resource);
+    target.searchParams.set("iss", iss);
     res.redirect(target.href);
-  });
+  };
 
-  app.post("/chatgpt/token", options.limit, express.urlencoded({ extended: false }), express.json(), (req, res) => {
+  const issueDirectoryToken = (req: Request, res: Response): void => {
     const grant = stringField(req.body?.grant_type);
     const clientId = stringField(req.body?.client_id);
     const code = stringField(req.body?.code);
@@ -150,7 +151,7 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
       reject("invalid_grant");
       return;
     }
-    if (requestedResource && requestedResource !== resource) {
+    if (requestedResource && !resourceNamesDirectory(requestedResource, resource)) {
       reject("invalid_target");
       return;
     }
@@ -176,6 +177,32 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
       token_type: "Bearer",
       expires_in: TOKEN_TTL_SECONDS,
     });
+  };
+
+  app.get("/chatgpt/authorize", options.limit, (req, res) => authorizeDirectory(req, res, resource));
+  app.post("/chatgpt/authorize", options.limit, express.urlencoded({ extended: false }), (req, res) => authorizeDirectory(req, res, resource));
+  // A directory connection saved before this path existed still calls /authorize.
+  // The account handler rejects ChatGPT's client id because it was never registered.
+  // Finish that sign-in here when the callback is OpenAI's and the resource is this path.
+  app.use("/authorize", express.urlencoded({ extended: false }), (req: Request, res: Response, next: NextFunction) => {
+    if (!claimsDirectory(requestField(req, "redirect_uri"), requestField(req, "resource"), resource)) {
+      next();
+      return;
+    }
+    options.limit(req, res, () => authorizeDirectory(req, res, originIssuer));
+  });
+
+  app.post("/chatgpt/token", options.limit, express.urlencoded({ extended: false }), express.json(), issueDirectoryToken);
+  app.post("/token", express.urlencoded({ extended: false }), express.json(), (req: Request, res: Response, next: NextFunction) => {
+    const redirectUri = stringField(req.body?.redirect_uri);
+    const requestedResource = stringField(req.body?.resource);
+    const code = stringField(req.body?.code);
+    const signedForDirectory = code ? verify(code)?.resource === resource : false;
+    if (!signedForDirectory && !claimsDirectory(redirectUri, requestedResource, resource)) {
+      next();
+      return;
+    }
+    options.limit(req, res, () => issueDirectoryToken(req, res));
   });
 
   app.post("/chatgpt/register", options.limit, express.json(), (req, res) => {
@@ -201,6 +228,30 @@ export function installChatGptPublicAuth(app: Express, options: ChatGptPublicAut
 
 function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function requestField(req: Request, name: string): string | undefined {
+  return stringField(req.query[name]) ?? stringField(req.body?.[name]);
+}
+
+/** OpenAI callback plus this directory resource, or the old origin issuer. */
+function claimsDirectory(redirectUri: string | undefined, requestedResource: string | undefined, resource: string): boolean {
+  if (!redirectUri || !allowedRedirect(redirectUri)) return false;
+  if (!requestedResource) return true;
+  return resourceNamesDirectory(requestedResource, resource);
+}
+
+function resourceNamesDirectory(requested: string, resource: string): boolean {
+  try {
+    const url = new URL(requested);
+    const expected = new URL(resource);
+    if (url.origin !== expected.origin) return false;
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const expectedPath = expected.pathname.replace(/\/+$/, "") || "/";
+    return path === expectedPath || path === "/";
+  } catch {
+    return false;
+  }
 }
 
 function allowedRedirect(value: string): string | undefined {

@@ -499,6 +499,53 @@ test("directory OAuth finishes for an OpenAI callback and rejects every other re
     assert.equal(token.expires_in, 3600);
     assert.ok(token.access_token);
 
+    // A saved directory connection still posts to the account /authorize with ChatGPT's
+    // client id. That must finish the public sign-in instead of rejecting the client.
+    const saved = new URL(`${base}/authorize`);
+    saved.searchParams.set("response_type", "code");
+    saved.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
+    saved.searchParams.set("redirect_uri", redirectUri);
+    saved.searchParams.set("state", "saved-state");
+    saved.searchParams.set("code_challenge", challenge);
+    saved.searchParams.set("code_challenge_method", "S256");
+    saved.searchParams.set("resource", "http://localhost/chatgpt/mcp");
+    const savedStart = await fetch(saved, { redirect: "manual" });
+    assert.equal(savedStart.status, 302);
+    const savedLocation = new URL(savedStart.headers.get("location") ?? "");
+    assert.equal(savedLocation.searchParams.get("iss"), "http://localhost/");
+    assert.equal(savedLocation.searchParams.get("state"), "saved-state");
+    const savedCode = savedLocation.searchParams.get("code");
+    assert.ok(savedCode);
+    const savedToken = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: "https://chatgpt.com/oauth/client.json",
+        code: savedCode ?? "",
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        resource: "http://localhost/",
+      }),
+    });
+    assert.equal(savedToken.status, 200);
+    assert.equal(((await savedToken.json()) as { token_type?: string }).token_type, "Bearer");
+
+    // Account resource stays on the account handler, which does not know this client.
+    const accountAttempt = new URL(`${base}/authorize`);
+    accountAttempt.searchParams.set("response_type", "code");
+    accountAttempt.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
+    accountAttempt.searchParams.set("redirect_uri", redirectUri);
+    accountAttempt.searchParams.set("state", "account-state");
+    accountAttempt.searchParams.set("code_challenge", challenge);
+    accountAttempt.searchParams.set("code_challenge_method", "S256");
+    accountAttempt.searchParams.set("resource", "http://localhost/mcp");
+    const accountRejected = await fetch(accountAttempt, { redirect: "manual" });
+    assert.equal(accountRejected.status, 400);
+    const accountBody = (await accountRejected.json()) as { error?: string; error_description?: string };
+    assert.equal(accountBody.error, "invalid_client");
+    assert.equal(accountBody.error_description, "Invalid client_id");
+
     const foreign = await fetch(
       `${base}/chatgpt/authorize?response_type=code&client_id=c&redirect_uri=${encodeURIComponent("https://evil.example/cb")}&state=s&code_challenge=${challenge}&code_challenge_method=S256`,
     );
