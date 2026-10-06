@@ -16,6 +16,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import { getSulvoAccountStatus } from "../account/approval.js";
 import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
+import { installChatGptPublicAuth } from "./chatgptPublicAuth.js";
 import { createChatGptDirectoryServer } from "./chatgptServer.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
@@ -138,8 +139,9 @@ export interface McpHttpAppConfig {
   /** Sessions idle longer than this are reaped (default 30 min). */
   sessionIdleMs?: number;
   /**
-   * Unauthenticated ChatGPT app-directory endpoint: its own read-only tool server, no OAuth
-   * challenge, and no protected-resource metadata. Defaults to enabled at CHATGPT_MCP_PATH.
+   * Public ChatGPT app-directory endpoint. Tool calls stay anonymous and never send
+   * WWW-Authenticate. Path-specific OAuth metadata lets the directory scanner finish
+   * its sign-in step without a Sulvo account. Defaults to enabled at CHATGPT_MCP_PATH.
    */
   chatgpt?: { path?: string; makeServer?: () => McpServer } | false;
 }
@@ -216,6 +218,17 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
         scopes_supported: scopesSupported,
         resource_name: resourceName,
       });
+    });
+  }
+
+  // Directory scan looks up OAuth from the connected path. These documents are only for
+  // /chatgpt/mcp. The origin authorization-server document above stays 404. Register
+  // this before the SDK router so the SDK cannot replace the path documents.
+  if (config.chatgpt !== false) {
+    installChatGptPublicAuth(app, {
+      issuerUrl: config.issuerUrl,
+      mcpPath: config.chatgpt?.path ?? CHATGPT_MCP_PATH,
+      limit: perIpRateLimit(60, 60_000),
     });
   }
 
@@ -482,8 +495,8 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   app.delete(mcpPath, auth, handleSessionStream(mcpPath));
 
   // ChatGPT app directory: no auth middleware at all. An Authorization header is never read, so
-  // this path cannot answer 401 or send WWW-Authenticate, and every session stays anonymous. The
-  // OAuth metadata above is scoped to mcpPath, so no protected-resource document names this path.
+  // this path cannot answer 401 or send WWW-Authenticate, and every session stays anonymous.
+  // The directory OAuth routes above only satisfy discovery. They do not gate this path.
   if (config.chatgpt !== false) {
     const chatgptPath = config.chatgpt?.path ?? CHATGPT_MCP_PATH;
     const makeChatGptServer = config.chatgpt?.makeServer ?? (() => createChatGptDirectoryServer());
