@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The ChatGPT directory tools take an optional best email. When a diagnostic has one, the server posts that email and the site host to Surge admin with form type `GPT plugin`. A missing or invalid email still returns the diagnostic and files no lead. The four domain tools are marked as an outside send. The checklist tool does not file a lead.
 - `issues crawler`, `agentic`, and the matching MCP tools no longer hang when a page is larger than the read cap. The body is kept up to 200 KB (crawler) or 400 KB (agentic), the check settles, and a cut homepage is partial rather than a false fail. The CLI gives up on a stuck issue check after 90 seconds. MCP issue tools stop at 50 seconds, before the client's 60 second drop. `publisher-revenue-audit --version` prints the package version.
 
 ## 0.3.4
