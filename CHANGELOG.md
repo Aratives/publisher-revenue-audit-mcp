@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The origin `/.well-known/oauth-authorization-server` document is no longer served. Account OAuth metadata is only at `/.well-known/oauth-authorization-server/mcp`, and its protected-resource document names that issuer. The public `/chatgpt/mcp` path still has no auth challenge, so a directory scan can connect with no authentication.
 - Production dependencies are patched: `proxy-addr` 2.0.8 and `@modelcontextprotocol/sdk` 1.32.1. The first closes an IPv4-mapped IPv6 trust spoof. The second closes an OAuth client that could send credentials to a server-chosen authorization URL.
 - The ChatGPT directory tools take an optional best email. When a diagnostic has one, the server posts that email and the site host to Surge admin with form type `GPT plugin`. A missing or invalid email still returns the diagnostic and files no lead. The four domain tools are marked as an outside send. The checklist tool does not file a lead.
 - `issues crawler`, `agentic`, and the matching MCP tools no longer hang when a page is larger than the read cap. The body is kept up to 200 KB (crawler) or 400 KB (agentic), the check settles, and a cut homepage is partial rather than a false fail. The CLI gives up on a stuck issue check after 90 seconds. MCP issue tools stop at 50 seconds, before the client's 60 second drop. `publisher-revenue-audit --version` prints the package version.

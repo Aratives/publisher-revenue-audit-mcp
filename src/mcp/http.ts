@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import express, { type Express, type Request, type Response, type RequestHandler } from "express";
-import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { createOAuthMetadata, mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -183,15 +183,52 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
 
   const resourceServerUrl = new URL(mcpPath, config.issuerUrl);
   const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(resourceServerUrl);
+  const scopesSupported = config.scopesSupported ?? [...ONBOARDING_SCOPES];
+  const resourceName = config.resourceName ?? "Sulvo Publisher Revenue MCP";
+  // Issuer identifier for the account MCP only. OpenAI builds discovery URLs from the
+  // connected path, then falls back to the origin. A 200 at the origin
+  // /.well-known/oauth-authorization-server makes the directory scanner require sign-in
+  // and hides "No authentication" for /chatgpt/mcp. Account clients read this path issuer
+  // from the /mcp protected-resource document. Authorize, token, and register stay on the origin.
+  const accountIssuer = resourceServerUrl.href;
+  const accountOauthMetadata = {
+    ...createOAuthMetadata({
+      provider: config.provider,
+      issuerUrl: config.issuerUrl,
+      scopesSupported,
+    }),
+    issuer: accountIssuer,
+  };
+
+  app.get("/.well-known/oauth-authorization-server", (_req, res) => {
+    res.status(404).type("text/plain").send("Not found");
+  });
+  if (mcpPath !== "/") {
+    app.get(`/.well-known/oauth-authorization-server${mcpPath}`, (_req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.json(accountOauthMetadata);
+    });
+    app.get(`/.well-known/oauth-protected-resource${mcpPath}`, (_req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.json({
+        resource: accountIssuer,
+        authorization_servers: [accountIssuer],
+        scopes_supported: scopesSupported,
+        resource_name: resourceName,
+      });
+    });
+  }
 
   // OAuth 2.1 authorization-server + protected-resource endpoints (PKCE, DCR, metadata).
+  // The routes above answer first, so the SDK's origin metadata and /mcp resource document
+  // do not replace them.
   app.use(
     mcpAuthRouter({
       provider: config.provider,
       issuerUrl: config.issuerUrl,
       resourceServerUrl,
-      scopesSupported: config.scopesSupported ?? [...ONBOARDING_SCOPES],
-      resourceName: config.resourceName ?? "Sulvo Publisher Revenue MCP",
+      scopesSupported,
+      resourceName,
     }),
   );
 
