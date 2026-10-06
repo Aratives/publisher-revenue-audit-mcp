@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { formatRevenueAuditReport } from "./audit/output.js";
 import { parseIssuesCommand, runIssuesCommand, type IssuesCommand } from "./issues/cli.js";
+import { PACKAGE_VERSION } from "./version.js";
 import { validateReceiver } from "./eip55.js";
 import { executePublisherRevenueAudit } from "./client/auditExecutor.js";
 import {
@@ -69,6 +70,7 @@ type SignupFormat = "markdown" | "json";
 
 export type PublicCliCommand =
   | { kind: "help" }
+  | { kind: "version" }
   | {
       kind: "audit";
       input: RevenueAuditInput;
@@ -156,6 +158,10 @@ export async function runPublicCli(argv: string[] = process.argv.slice(2)): Prom
     const command = parsePublicCliArgs(argv);
     if (command.kind === "help") {
       await writeToStdout(publicUsageText());
+      return PUBLIC_CLI_EXIT.success;
+    }
+    if (command.kind === "version") {
+      await writeToStdout(`${PACKAGE_VERSION}\n`);
       return PUBLIC_CLI_EXIT.success;
     }
 
@@ -282,6 +288,8 @@ export function parsePublicCliArgs(argv: string[]): PublicCliCommand {
       return parseOnboardingCommand(rest);
     case "boost":
       return parseBoostCommand(rest);
+    case "--version":
+      return { kind: "version" };
     case "issues":
       return parseIssuesCommand(rest, CliUsageError);
     case "agentic":
@@ -1199,7 +1207,7 @@ function parseSignupSharedOption(args: string[], index: number, state: SignupPar
 async function runSignupCommand(
   command: Exclude<
     PublicCliCommand,
-    { kind: "help" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" } | { kind: "issues" }
+    { kind: "help" } | { kind: "version" } | { kind: "audit" } | { kind: "onboarding" } | { kind: "boost" } | { kind: "issues" }
   >,
 ): Promise<SulvoSignupResult> {
   switch (command.kind) {
@@ -1338,6 +1346,7 @@ export function publicUsageText(): string {
     "Publisher Revenue Audit",
     "",
     "Usage:",
+    "  publisher-revenue-audit --version",
     "  publisher-revenue-audit <domain> [options]",
     "  publisher-revenue-audit audit <domain> [options]",
     "  publisher-revenue-audit apply <domain> --email person@example.com [options]",

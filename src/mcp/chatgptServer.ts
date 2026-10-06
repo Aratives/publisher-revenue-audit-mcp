@@ -7,6 +7,7 @@ import { executePublisherRevenueAudit } from "../client/auditExecutor.js";
 import { AGENTIC_CHECK_IDS, checkAgenticReadiness, type AgenticReadinessReport } from "../issues/agenticReadiness.js";
 import { CRAWLER_ISSUE_CODES, checkCrawlerBlocks, type CrawlerBlockReport } from "../issues/crawlerBlocks.js";
 import { HTTPS_ISSUE_CODES, checkHttpsCertificate, type HttpsCertificateReport } from "../issues/httpsCertificate.js";
+import { MCP_ISSUE_BUDGET_MESSAGE, MCP_ISSUE_BUDGET_MS, withDeadline } from "../issues/cli.js";
 import { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "../issues/output.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
@@ -215,7 +216,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: READ_PUBLIC_WEB,
     },
     async (input) => {
-      const report = await checkHttps(input.domain);
+      const report = await withDeadline(checkHttps(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatHttpsCertificateReport(report, "markdown") }],
         structuredContent: httpsResult.parse(report),
@@ -234,7 +235,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: READ_PUBLIC_WEB,
     },
     async (input) => {
-      const report = await checkCrawlers(input.domain);
+      const report = await withDeadline(checkCrawlers(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatCrawlerBlockReport(report, "markdown") }],
         structuredContent: crawlerResult.parse(report),
@@ -253,7 +254,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: READ_PUBLIC_WEB,
     },
     async (input) => {
-      const report = await checkAgentic(input.domain);
+      const report = await withDeadline(checkAgentic(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatAgenticReadinessReport(report, "markdown") }],
         structuredContent: agenticResult.parse(report),

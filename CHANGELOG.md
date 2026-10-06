@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `issues crawler`, `agentic`, and the matching MCP tools no longer hang when a page is larger than the read cap. The body is kept up to 200 KB (crawler) or 400 KB (agentic), the check settles, and a cut homepage is partial rather than a false fail. The CLI gives up on a stuck issue check after 90 seconds. MCP issue tools stop at 50 seconds, before the client's 60 second drop. `publisher-revenue-audit --version` prints the package version.
+
 ## 0.3.4
 
 - Prebid checks now cover a rendered sample as well as static HTML. Static HTML still warns when `bidderTimeout` or `PREBID_TIMEOUT` is outside 800-1500ms, warns when more than one Prebid script is present, and says when Ezoic, Freestar, Mediavine, or another wrapper may inject Prebid after the first response. The rendered sample waits up to 8s for `pbjs` and 6s for `auctionEnd`, then reports timeout (500-1500ms), floors configured or not, bidder participation as counts, duplicate loads, a consent module when one is configured, server-side config, and GPT slot matches. It does not print floor amounts or bidder names. A missing wrapper stays info, so a non-Prebid page is not marked partial. Failed header-bidding hosts such as `hbopenbid.pubmatic.com` are labeled `Prebid.js (pubmatic)` instead of a generic Prebid or the vendor's direct tag. When the rendered sample is off, the report says those runtime signals were not collected.

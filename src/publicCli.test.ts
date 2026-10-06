@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { formatBoostAdvancedSettingsNote, parsePublicCliArgs, publicUsageText } from "./publicCli.js";
+import { formatBoostAdvancedSettingsNote, parsePublicCliArgs, publicUsageText, runPublicCli } from "./publicCli.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 test("public CLI parses onboarding start and preserves opaque audit artifact id", () => {
   const command = parsePublicCliArgs([
@@ -377,6 +378,25 @@ test("public CLI help documents issues https and crawler", () => {
   assert.match(usage, /issues crawler/);
   assert.match(usage, /issues agentic/);
   assert.match(usage, /publisher-revenue-audit agentic/);
+  assert.match(usage, /publisher-revenue-audit --version/);
+});
+
+test("public CLI --version prints the package version", async () => {
+  assert.deepEqual(parsePublicCliArgs(["--version"]), { kind: "version" });
+  const chunks: string[] = [];
+  const original = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((error?: Error | null) => void), cb?: (error?: Error | null) => void) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const callback = typeof encoding === "function" ? encoding : cb;
+    callback?.();
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    assert.equal(await runPublicCli(["--version"]), 0);
+    assert.equal(chunks.join(""), `${PACKAGE_VERSION}\n`);
+  } finally {
+    process.stdout.write = original;
+  }
 });
 
 test("public CLI parses the agentic readiness command", () => {

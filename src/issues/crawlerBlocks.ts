@@ -1,4 +1,4 @@
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 
@@ -22,6 +22,8 @@ export const GOOGLEBOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www
 const WATCHED_CRAWLERS = ["amazonadbot", "googlebot", "adsbot-google", "mediapartners-google"] as const;
 const GOOGLE_FAMILY = new Set(["googlebot", "adsbot-google", "mediapartners-google"]);
 const DEFAULT_TIMEOUT_MS = 12_000;
+/** Homepage probes stop here. A larger body is kept up to this size and marked truncated. */
+export const CRAWLER_BODY_CAP_BYTES = 200_000;
 
 export const CRAWLER_MEANING: Record<CrawlerIssueCode, string> = {
   ROBOTS_DISALLOW_AMAZONADBOT: "robots.txt Disallow: / blocks AmazonAdBot",
@@ -62,12 +64,15 @@ export interface FetchedRobots {
   body: string;
   contentType: string;
   error?: string;
+  /** True when the body was longer than the read cap. Rules past the cap were not parsed. */
+  truncated?: boolean;
 }
 
 export interface ProbeResult {
   status: number;
   body: string;
   error?: string;
+  truncated?: boolean;
 }
 
 export interface CrawlerBlockDependencies {
@@ -319,6 +324,7 @@ function defaultFetchRobots(timeoutMs = DEFAULT_TIMEOUT_MS): (url: string) => Pr
       body: result.body,
       contentType: result.contentType,
       error: result.error,
+      truncated: result.truncated,
     }));
 }
 
@@ -327,16 +333,92 @@ function defaultProbe(timeoutMs = DEFAULT_TIMEOUT_MS): (url: string, userAgent: 
 }
 
 function requestText(url: string, userAgent: string, timeoutMs: number): Promise<ProbeResult & { contentType: string }> {
+  return fetchBoundedText(url, {
+    userAgent,
+    timeoutMs,
+    maxBytes: CRAWLER_BODY_CAP_BYTES,
+    accept: "text/plain,text/html,*/*;q=0.8",
+  });
+}
+
+export interface BoundedFetchResult {
+  status: number;
+  body: string;
+  contentType: string;
+  error?: string;
+  truncated: boolean;
+}
+
+/**
+ * Read a response body up to maxBytes. Destroying the stream at the cap does not emit
+ * "end", so the read resolves from the cap itself and again from "close" with a one-shot guard.
+ */
+export function readBoundedBody(
+  response: IncomingMessage,
+  maxBytes: number,
+): Promise<{ body: string; truncated: boolean }> {
   return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let settled = false;
+    const finish = (truncated: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve({ body: Buffer.concat(chunks).toString("utf8"), truncated });
+    };
+    response.on("data", (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const room = maxBytes - bytes;
+      if (buf.length > room) {
+        if (room > 0) chunks.push(buf.subarray(0, room));
+        bytes = maxBytes;
+        response.destroy();
+        finish(true);
+        return;
+      }
+      chunks.push(buf);
+      bytes += buf.length;
+    });
+    response.on("end", () => finish(false));
+    response.on("aborted", () => finish(bytes >= maxBytes));
+    response.on("error", () => finish(bytes >= maxBytes));
+    response.on("close", () => finish(bytes >= maxBytes));
+  });
+}
+
+export function fetchBoundedText(
+  url: string,
+  options: { userAgent: string; timeoutMs: number; maxBytes: number; accept: string },
+): Promise<BoundedFetchResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: BoundedFetchResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
     let parsed: URL;
     try {
       parsed = new URL(url);
     } catch (error) {
-      resolve({ status: 0, body: "", contentType: "", error: error instanceof Error ? error.message : String(error) });
+      finish({
+        status: 0,
+        body: "",
+        contentType: "",
+        truncated: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return;
     }
     if (isUnsafeLiteralHost(parsed.hostname)) {
-      resolve({ status: 0, body: "", contentType: "", error: "Refusing to contact a private or reserved address." });
+      finish({
+        status: 0,
+        body: "",
+        contentType: "",
+        truncated: false,
+        error: "Refusing to contact a private or reserved address.",
+      });
       return;
     }
     const requestFn = parsed.protocol === "https:" ? httpsRequest : httpRequest;
@@ -347,33 +429,33 @@ function requestText(url: string, userAgent: string, timeoutMs: number): Promise
         port: parsed.port || undefined,
         path: `${parsed.pathname}${parsed.search}`,
         method: "GET",
-        timeout: timeoutMs,
+        timeout: options.timeoutMs,
         lookup: publicOnlyLookup,
         headers: {
-          "user-agent": userAgent,
-          accept: "text/plain,text/html,*/*;q=0.8",
+          "user-agent": options.userAgent,
+          accept: options.accept,
         },
       },
       (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-          if (Buffer.concat(chunks).length > 200_000) res.destroy();
-        });
-        res.on("end", () => {
-          resolve({
-            status: res.statusCode || 0,
-            body: Buffer.concat(chunks).toString("utf8"),
-            contentType: String(res.headers["content-type"] || ""),
+        const contentType = String(res.headers["content-type"] || "");
+        const status = res.statusCode || 0;
+        void readBoundedBody(res, options.maxBytes).then((read) => {
+          finish({
+            status,
+            body: read.body,
+            contentType,
+            truncated: read.truncated,
           });
         });
       },
     );
     req.on("timeout", () => {
       req.destroy();
-      resolve({ status: 0, body: "", contentType: "", error: "timeout" });
+      finish({ status: 0, body: "", contentType: "", truncated: false, error: "timeout" });
     });
-    req.on("error", (error) => resolve({ status: 0, body: "", contentType: "", error: error.message }));
+    req.on("error", (error) => {
+      finish({ status: 0, body: "", contentType: "", truncated: false, error: error.message });
+    });
     req.end();
   });
 }

@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { checkAgenticReadiness } from "./agenticReadiness.js";
+import { MCP_ISSUE_BUDGET_MESSAGE, MCP_ISSUE_BUDGET_MS, withDeadline } from "./cli.js";
 import { checkCrawlerBlocks } from "./crawlerBlocks.js";
 import { checkHttpsCertificate } from "./httpsCertificate.js";
 import { READ_PUBLIC_WEB } from "../mcp/toolAnnotations.js";
@@ -24,7 +25,7 @@ export function registerIssueTools(server: McpServer): void {
     domainSchema,
     READ_PUBLIC_WEB,
     async (input) => {
-      const report = await checkHttpsCertificate(input.domain);
+      const report = await withDeadline(checkHttpsCertificate(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatHttpsCertificateReport(report, formatOf(input.outputFormat)) }],
       };
@@ -37,7 +38,7 @@ export function registerIssueTools(server: McpServer): void {
     domainSchema,
     READ_PUBLIC_WEB,
     async (input) => {
-      const report = await checkAgenticReadiness(input.domain);
+      const report = await withDeadline(checkAgenticReadiness(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatAgenticReadinessReport(report, formatOf(input.outputFormat)) }],
       };
@@ -50,7 +51,7 @@ export function registerIssueTools(server: McpServer): void {
     domainSchema,
     READ_PUBLIC_WEB,
     async (input) => {
-      const report = await checkCrawlerBlocks(input.domain);
+      const report = await withDeadline(checkCrawlerBlocks(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
       return {
         content: [{ type: "text", text: formatCrawlerBlockReport(report, formatOf(input.outputFormat)) }],
       };

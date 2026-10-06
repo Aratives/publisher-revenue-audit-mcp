@@ -1,7 +1,19 @@
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { checkCrawlerBlocks, parseRobotsGroups, probeFinding, robotsFindings } from "./crawlerBlocks.js";
+import {
+  AGENTIC_BODY_CAP_BYTES,
+} from "./agenticReadiness.js";
+import {
+  CRAWLER_BODY_CAP_BYTES,
+  checkCrawlerBlocks,
+  parseRobotsGroups,
+  probeFinding,
+  readBoundedBody,
+  robotsFindings,
+} from "./crawlerBlocks.js";
 
 test("parseRobotsGroups keeps allow/disallow scoped to the preceding user-agent group", () => {
   const groups = parseRobotsGroups(`
@@ -105,4 +117,56 @@ test("checkCrawlerBlocks is not skipped when any host answers, even with no find
   });
   assert.equal(report.skipped, false);
   assert.deepEqual(report.rows, []);
+});
+
+test("readBoundedBody settles over the crawler and agentic caps", { timeout: 5_000 }, async () => {
+  const server = createServer((req, res) => {
+    req.on("error", () => undefined);
+    res.on("error", () => undefined);
+    const size = Number(new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("bytes"));
+    res.writeHead(200, { "content-type": "text/html" });
+    const chunk = Buffer.alloc(32 * 1024, 0x61);
+    let sent = 0;
+    const write = () => {
+      if (res.destroyed || sent >= size) {
+        if (!res.destroyed && sent >= size) res.end();
+        return;
+      }
+      const n = Math.min(chunk.length, size - sent);
+      if (!res.write(n === chunk.length ? chunk : chunk.subarray(0, n))) {
+        res.once("drain", write);
+      } else {
+        setImmediate(write);
+      }
+      sent += n;
+    };
+    write();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const read = (bytes: number, maxBytes: number) =>
+    new Promise<{ body: string; truncated: boolean }>((resolve, reject) => {
+      const req = httpRequest(
+        { hostname: "127.0.0.1", port, path: `/?bytes=${bytes}`, method: "GET" },
+        (res) => {
+          readBoundedBody(res, maxBytes).then(resolve, reject);
+        },
+      );
+      req.on("error", () => undefined);
+      req.end();
+    });
+  try {
+    const started = Date.now();
+    for (const maxBytes of [CRAWLER_BODY_CAP_BYTES, AGENTIC_BODY_CAP_BYTES]) {
+      const over = await read(maxBytes + 50_000, maxBytes);
+      assert.equal(over.truncated, true);
+      assert.equal(Buffer.byteLength(over.body), maxBytes);
+      const under = await read(1024, maxBytes);
+      assert.equal(under.truncated, false);
+      assert.equal(under.body.length, 1024);
+    }
+    assert.ok(Date.now() - started < 4_000);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
 });

@@ -10,6 +10,35 @@ import {
 
 export type IssuesKind = "https" | "crawler" | "agentic";
 
+/** CLI backstop. A stuck fetch must exit with an error instead of Node's unsettled top-level await (exit 13). */
+export const CLI_ISSUE_BUDGET_MS = 90_000;
+export const CLI_ISSUE_BUDGET_MESSAGE =
+  "The issue check timed out before the publisher response settled. Retry later. This is a timeout, not a finding about the site.";
+
+/**
+ * MCP clients drop a tool call at 60 seconds. Stop first and return this error
+ * instead of a bare request timeout.
+ */
+export const MCP_ISSUE_BUDGET_MS = 50_000;
+export const MCP_ISSUE_BUDGET_MESSAGE =
+  "The issue check exceeded the 50 second MCP time budget. MCP clients drop the tool call at 60 seconds and replace the result with a bare timeout, so this tool stops first. Run publisher-revenue-audit issues, which waits 90 seconds. This is a timeout, not a finding about the site.";
+
+export function withDeadline<T>(work: Promise<T>, budgetMs: number, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), budgetMs);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface IssuesCommand {
   kind: "issues";
   check: IssuesKind;
@@ -87,6 +116,10 @@ export function parseIssuesCommand(args: string[], usageError: new (message: str
 }
 
 export async function runIssuesCommand(command: IssuesCommand): Promise<{ text: string; failed: boolean }> {
+  return withDeadline(collectIssues(command), CLI_ISSUE_BUDGET_MS, CLI_ISSUE_BUDGET_MESSAGE);
+}
+
+async function collectIssues(command: IssuesCommand): Promise<{ text: string; failed: boolean }> {
   if (command.check === "https") {
     const report = await checkHttpsCertificate(command.domain);
     return {

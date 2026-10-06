@@ -1,7 +1,5 @@
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-
-import { isUnsafeLiteralHost, normalizeTarget, publicOnlyLookup, rejectPrivateTarget } from "./target.js";
+import { fetchBoundedText } from "./crawlerBlocks.js";
+import { normalizeTarget, rejectPrivateTarget } from "./target.js";
 
 export const AGENTIC_CHECK_IDS = [
   "adagents",
@@ -20,6 +18,8 @@ export interface FetchedText {
   contentType: string;
   body: string;
   error?: string;
+  /** True when the body was longer than the read cap. Signals past the cap were not scored. */
+  truncated?: boolean;
 }
 
 export interface AgenticCheckResult {
@@ -53,6 +53,9 @@ export interface AgenticReadinessDependencies {
 }
 
 const QUESTION = "Could a buyer agent find and buy you?";
+/** Homepage and JSON documents stop here. A larger body is kept up to this size and marked truncated. */
+export const AGENTIC_BODY_CAP_BYTES = 400_000;
+const BODY_CUT_NOTE = " The response was cut at the read cap, so missing signals are not proof they are absent.";
 
 export async function checkAgenticReadiness(
   input: string,
@@ -260,17 +263,20 @@ export function evaluateTaxonomy(homepage: FetchedText): AgenticCheckResult {
   }
 
   const reachable = homepage.status >= 200 && homepage.status < 400;
+  const status = openIfCut(!reachable ? "fail" : visible.length ? "pass" : "fail", visible.length > 0, homepage);
+  let evidence = reachable
+    ? visible.length
+      ? `Homepage HTTP ${homepage.status}: ${visible.join("; ")}.`
+      : `Homepage HTTP ${homepage.status}: no IAB taxonomy, PPS, or schema.org category signals.`
+    : `Homepage was not readable (HTTP ${homepage.status || 0}${homepage.error ? `, ${homepage.error}` : ""}).`;
+  if (status === "partial" && !visible.length) evidence += BODY_CUT_NOTE;
   return {
     id: "taxonomy",
     title: "Standardized taxonomy tagging",
-    status: !reachable ? "fail" : visible.length ? "pass" : "fail",
+    status,
     visible,
     missing,
-    evidence: reachable
-      ? visible.length
-        ? `Homepage HTTP ${homepage.status}: ${visible.join("; ")}.`
-        : `Homepage HTTP ${homepage.status}: no IAB taxonomy, PPS, or schema.org category signals.`
-      : `Homepage was not readable (HTTP ${homepage.status || 0}${homepage.error ? `, ${homepage.error}` : ""}).`,
+    evidence,
     meaning: visible.length
       ? "A buyer agent can infer what the page is about from public markup."
       : "A buyer agent cannot classify the page from a standard taxonomy on the public HTML.",
@@ -290,15 +296,18 @@ export function evaluateAudience(homepage: FetchedText, adagents: FetchedText): 
 
   if (!visible.length) missing.push("audience segments in a readable schema");
 
+  const status = openIfCut(visible.length ? (signalHint ? "pass" : "partial") : "fail", visible.length > 0, homepage, adagents);
+  let evidence = visible.length
+    ? visible.join("; ")
+    : "No schema.org Audience, published adagents signals, or readable segment catalog on the homepage.";
+  if (status === "partial" && !visible.length) evidence += BODY_CUT_NOTE;
   return {
     id: "audience_segments",
     title: "Audience segments",
-    status: visible.length ? (signalHint ? "pass" : "partial") : "fail",
+    status,
     visible,
     missing,
-    evidence: visible.length
-      ? visible.join("; ")
-      : "No schema.org Audience, published adagents signals, or readable segment catalog on the homepage.",
+    evidence,
     meaning: visible.length
       ? "A buyer agent can see that first-party audiences exist."
       : "A buyer agent cannot discover which audience segments this publisher will sell.",
@@ -328,15 +337,18 @@ export function evaluateCatalog(
     missing.push("adagents placements / formats / collections");
   }
 
+  const status = openIfCut(visible.length ? "pass" : "fail", visible.length > 0, homepage, shopifyCatalog, adagents);
+  let evidence = visible.length
+    ? visible.join("; ")
+    : "No schema.org Product/Offer, Shopify products.json, or adagents placement/format/collection catalog.";
+  if (status === "partial" && !visible.length) evidence += BODY_CUT_NOTE;
   return {
     id: "product_catalog",
     title: "Product catalog / deals",
-    status: visible.length ? "pass" : "fail",
+    status,
     visible,
     missing,
-    evidence: visible.length
-      ? visible.join("; ")
-      : "No schema.org Product/Offer, Shopify products.json, or adagents placement/format/collection catalog.",
+    evidence,
     meaning: visible.length
       ? "A buyer agent can see something buyable or a public inventory catalog."
       : "A buyer agent cannot see a product, deal, or placement catalog to purchase against.",
@@ -444,64 +456,29 @@ function looksLikeJson(body: string): boolean {
   return trimmed.startsWith("{") || trimmed.startsWith("[");
 }
 
+function openIfCut(status: AgenticCheckStatus, found: boolean, ...sources: FetchedText[]): AgenticCheckStatus {
+  if (status !== "fail" || found) return status;
+  const cut = sources.some((source) => source.truncated === true && source.status >= 200 && source.status < 400);
+  return cut ? "partial" : status;
+}
+
 function defaultFetchText(timeoutMs = 12_000): (url: string) => Promise<FetchedText> {
-  return (url) =>
-    new Promise((resolve) => {
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch (error) {
-        resolve({
-          url,
-          status: 0,
-          contentType: "",
-          body: "",
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-      if (isUnsafeLiteralHost(parsed.hostname)) {
-        resolve({ url, status: 0, contentType: "", body: "", error: "Refusing to contact a private or reserved address." });
-        return;
-      }
-      const requestFn = parsed.protocol === "https:" ? httpsRequest : httpRequest;
-      const req = requestFn(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || undefined,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: "GET",
-          timeout: timeoutMs,
-          lookup: publicOnlyLookup,
-          headers: {
-            "user-agent": "Mozilla/5.0 (compatible; SulvoAgenticReadiness/1.0)",
-            accept: "application/json,text/html,text/plain,*/*;q=0.8",
-          },
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (chunk) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            if (Buffer.concat(chunks).length > 400_000) res.destroy();
-          });
-          res.on("end", () => {
-            resolve({
-              url,
-              status: res.statusCode || 0,
-              contentType: String(res.headers["content-type"] || ""),
-              body: Buffer.concat(chunks).toString("utf8"),
-            });
-          });
-        },
-      );
-      req.on("timeout", () => {
-        req.destroy();
-        resolve({ url, status: 0, contentType: "", body: "", error: "timeout" });
-      });
-      req.on("error", (error) => resolve({ url, status: 0, contentType: "", body: "", error: error.message }));
-      req.end();
+  return async (url) => {
+    const result = await fetchBoundedText(url, {
+      userAgent: "Mozilla/5.0 (compatible; SulvoAgenticReadiness/1.0)",
+      timeoutMs,
+      maxBytes: AGENTIC_BODY_CAP_BYTES,
+      accept: "application/json,text/html,text/plain,*/*;q=0.8",
     });
+    return {
+      url,
+      status: result.status,
+      contentType: result.contentType,
+      body: result.body,
+      error: result.error,
+      truncated: result.truncated,
+    };
+  };
 }
 
 const IAB_CONTENT =

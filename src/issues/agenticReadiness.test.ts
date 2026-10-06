@@ -79,6 +79,31 @@ test("evaluateTaxonomy and evaluateCatalog read public HTML signals", () => {
   assert.equal(catalog.status, "pass");
 });
 
+test("a truncated homepage does not fail checks for signals past the read cap", () => {
+  const homepage = {
+    url: "https://example.com/",
+    status: 200,
+    contentType: "text/html",
+    body: "<html><body>hello</body></html>",
+    truncated: true,
+  };
+  const taxonomy = evaluateTaxonomy(homepage);
+  const audience = evaluateAudience(homepage, emptyFile);
+  const catalog = evaluateCatalog(homepage, emptyFile, emptyFile);
+  assert.equal(taxonomy.status, "partial");
+  assert.equal(audience.status, "partial");
+  assert.equal(catalog.status, "partial");
+  assert.match(taxonomy.evidence, /cut at the read cap/);
+  assert.match(audience.evidence, /cut at the read cap/);
+  assert.match(catalog.evidence, /cut at the read cap/);
+
+  const tagged = evaluateTaxonomy({
+    ...homepage,
+    body: `<html><head><meta name="content-category" content="IAB1-1"></head><body>IAB1</body></html>`,
+  });
+  assert.equal(tagged.status, "pass");
+});
+
 test("checkAgenticReadiness answers no when every surface is empty", async () => {
   const report = await checkAgenticReadiness("example.com", {
     now: () => new Date("2026-08-18T00:00:00.000Z"),
