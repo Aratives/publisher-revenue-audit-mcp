@@ -413,10 +413,22 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     assert.ok(mcpSession);
     assert.equal((await rpc("/chatgpt/mcp", mcpSession, { jsonrpc: "2.0", id: 6, method: "tools/list", params: {} })).status, 404);
 
-    // No protected-resource metadata names the directory path; /mcp keeps its own.
+    // No protected-resource or authorization-server document names the directory path.
+    // The origin authorization-server document stays absent so a directory scan can
+    // choose no authentication. Account OAuth is advertised only under /mcp.
     assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/chatgpt/mcp`)).status, 404);
     assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource`)).status, 404);
-    assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status, 200);
+    assert.equal((await fetch(`${base}/.well-known/oauth-authorization-server`)).status, 404);
+    assert.equal((await fetch(`${base}/.well-known/oauth-authorization-server/chatgpt/mcp`)).status, 404);
+    const accountResource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+    assert.equal(accountResource.status, 200);
+    const accountResourceBody = (await accountResource.json()) as { authorization_servers?: string[] };
+    assert.deepEqual(accountResourceBody.authorization_servers, ["http://localhost/mcp"]);
+    const accountAuth = await fetch(`${base}/.well-known/oauth-authorization-server/mcp`);
+    assert.equal(accountAuth.status, 200);
+    const accountAuthBody = (await accountAuth.json()) as { issuer?: string; authorization_endpoint?: string };
+    assert.equal(accountAuthBody.issuer, "http://localhost/mcp");
+    assert.equal(accountAuthBody.authorization_endpoint, "http://localhost/authorize");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
