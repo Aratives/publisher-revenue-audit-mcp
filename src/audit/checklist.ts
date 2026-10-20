@@ -12,6 +12,8 @@ export function getAuditChecklist(): string {
     "- ads.txt accessibility and structural hygiene",
     "- Supply-chain transparency signals",
     "- Core Web Vitals and bfcache readiness",
+    "- Whether the ad stack is what is hurting LCP, INP, or CLS, and what can be lightened without removing the paying unit",
+    "- Short indexation check on sampled pages that carry ads: canonical, noindex, soft 404, and obvious crawl traps",
     "- Rendered ad-like slot inventory, collapsed slots, provider-aware request/console error signals, and selected provider privacy-review signals",
     "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
     "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",
