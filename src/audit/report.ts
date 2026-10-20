@@ -158,7 +158,8 @@ function ownerForFinding(finding: RevenueAuditFinding): string {
   const title = finding.title.toLowerCase();
   if (/premium ad unit|adsense conversion|unblocked revenue|wrapper yield leak/.test(title)) return "Revenue Operations + Ad Ops";
   if (/consent|privacy/.test(title)) return "Privacy + Ad Ops";
-  if (/server|gpt|prebid|mixed-content|console|pagespeed|core web vitals|bfcache|rendered|request/.test(title)) {
+  if (/indexation/.test(title)) return "Engineering";
+  if (/server|gpt|prebid|mixed-content|console|pagespeed|core web vitals|bfcache|rendered|request|ad weight/.test(title)) {
     return "Engineering + Ad Ops";
   }
   if (/ads\.txt|supply-chain/.test(title)) return "Ad Ops";
@@ -172,6 +173,8 @@ function evidenceToCollect(finding: RevenueAuditFinding): string {
   if (/ads\.txt/.test(title)) return "Active seller IDs, SSP/wrapper configuration, ads.txt, sellers.json, schain, and deal eligibility.";
   if (/consent|privacy/.test(title)) return "First-visit browser tests by geography, CMP event timing, TCF/GPP/USP strings, and ad request privacy parameters.";
   if (/rendered|request|gpt|prebid/.test(title)) return "Browser network logs, rendered slot map, GAM requests, wrapper logs, bidder participation, fill, and Active View.";
+  if (/ad weight/.test(title)) return "The LCP element, layout-shift snippets, third-party script text, reserved slot heights, and which scripts sit in the document head.";
+  if (/indexation/.test(title)) return "The sampled ad URL, its canonical, robots meta tag, robots.txt rule, and a URL Inspection result.";
   if (/pagespeed|core web vitals|bfcache/.test(title)) return "PageSpeed/Lighthouse output, CrUX or Search Console field data, browser trace, LCP/CLS/INP/TBT, and session-depth analytics.";
   if (/policy|legal|transparency/.test(title)) return "Publisher page context, legal navigation, policy review notes, contact pages, and content classification.";
   return "Ad-server, analytics, browser, and template-level evidence before treating this as confirmed.";
@@ -183,6 +186,8 @@ function goodStateForFinding(finding: RevenueAuditFinding): string {
   if (/consent|privacy/.test(title)) return "Consent APIs and privacy strings are available before relevant auctions in tested regulated geographies.";
   if (/rendered/.test(title)) return "Rendered slot families match the intended template map and publisher-side reporting without unexpected collapsed inventory.";
   if (/request|gpt|prebid/.test(title)) return "Ad requests sequence predictably after consent/wrapper setup and avoid obvious runtime errors or duplicate library loads.";
+  if (/ad weight/.test(title)) return "The paying unit stays, slot height is reserved, extra bidder scripts are deferred, and speed is not blamed on an unrelated hero.";
+  if (/indexation/.test(title)) return "Pages that carry ads are indexable and canonical to themselves. Error, admin, and filter URLs stay out of the index.";
   if (/pagespeed|core web vitals|bfcache/.test(title)) return "Core Web Vitals and navigation diagnostics are acceptable for the publisher's real devices and traffic mix.";
   if (/policy|legal|transparency/.test(title)) return "Public pages provide clear legal/contact context and any sensitive keywords are understood in context.";
   return "Publisher-side systems confirm the public signal is expected or resolved.";

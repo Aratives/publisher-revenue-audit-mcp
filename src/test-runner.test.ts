@@ -12,6 +12,8 @@ import "./account/approval.test.js";
 import "./audit/checks/adsTxt.test.js";
 import "./audit/checks/browser.test.js";
 import "./audit/checks/html.test.js";
+import "./audit/checks/adPageIndexation.test.js";
+import "./audit/checks/adWeight.test.js";
 import "./audit/checks/pageSpeed.test.js";
 import "./audit/checks/sulvo.test.js";
 import "./audit/artifacts.test.js";

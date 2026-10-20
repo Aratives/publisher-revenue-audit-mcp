@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added an ad-weight check against LCP, INP, and CLS, and a short indexation check (canonical, noindex, soft 404, crawl traps) limited to sampled pages that carry ads. The public CLI and the hosted MCP both receive these findings from the audit engine.
+
 ## 0.1.2
 
 - Fixed the public CLI bin entrypoint when launched through an npm/npx symlink.
