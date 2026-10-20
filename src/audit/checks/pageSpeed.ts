@@ -13,9 +13,21 @@ export interface PageSpeedOptions {
   signal?: AbortSignal;
 }
 
+export interface PageSpeedAttribution {
+  lcpText: string;
+  shiftText: string;
+  thirdPartyText: string;
+  performanceScore?: number;
+  lcpScore?: number | null;
+  clsScore?: number | null;
+  inpScore?: number | null;
+  tbtScore?: number | null;
+}
+
 export interface PageSpeedResult {
   findings: RevenueAuditFinding[];
   checks: CheckRun[];
+  attribution?: PageSpeedAttribution;
 }
 
 interface PageSpeedApiResponse {
@@ -202,7 +214,45 @@ function interpretPageSpeed(body: PageSpeedApiResponse, strategy: "mobile" | "de
     },
   ];
 
-  return { findings, checks };
+  return { findings, checks, attribution: attributionFromLighthouse(body) };
+}
+
+export function attributionFromLighthouse(body: PageSpeedApiResponse): PageSpeedAttribution {
+  const audits = (body.lighthouseResult?.audits ?? {}) as Record<string, { score?: number | null } | undefined>;
+  const inp = audits["interaction-to-next-paint"];
+  return {
+    lcpText: auditText(audits["largest-contentful-paint-element"]),
+    shiftText: auditText(audits["layout-shifts"]),
+    thirdPartyText: [auditText(audits["third-party-summary"]), auditText(audits["bootup-time"]), auditText(audits["render-blocking-resources"])]
+      .filter(Boolean)
+      .join(" | ")
+      .slice(0, 500),
+    performanceScore: body.lighthouseResult?.categories?.performance?.score,
+    lcpScore: audits["largest-contentful-paint"]?.score,
+    clsScore: audits["cumulative-layout-shift"]?.score,
+    inpScore: inp?.score,
+    tbtScore: audits["total-blocking-time"]?.score,
+  };
+}
+
+function auditText(audit: unknown): string {
+  const parts = collectAuditStrings(audit).slice(0, 12);
+  return parts.join(" | ").slice(0, 400);
+}
+
+function collectAuditStrings(value: unknown, depth = 0): string[] {
+  if (depth > 7 || value == null) return [];
+  if (Array.isArray(value)) return value.flatMap((item) => collectAuditStrings(item, depth + 1));
+  if (typeof value !== "object") return [];
+  const found: string[] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (["snippet", "url", "nodeLabel", "entity", "name"].includes(key) && typeof child === "string" && child.trim()) {
+      found.push(child.replace(/\s+/g, " ").trim().slice(0, 180));
+    } else if (child && typeof child === "object" && ["items", "node", "details", "subItems"].includes(key)) {
+      found.push(...collectAuditStrings(child, depth + 1));
+    }
+  }
+  return found;
 }
 
 function unavailableResult(message: string): PageSpeedResult {

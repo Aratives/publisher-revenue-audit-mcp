@@ -1,11 +1,13 @@
 import { checkAgenticReadiness } from "../issues/agenticReadiness.js";
 import { checkCrawlerBlocks } from "../issues/crawlerBlocks.js";
 import { checkHttpsCertificate } from "../issues/httpsCertificate.js";
+import { analyzeAdPageIndexation } from "./checks/adPageIndexation.js";
+import { analyzeAdWeight, type AdPageSample } from "./checks/adWeight.js";
 import { evaluateAdsTxt } from "./checks/adsTxt.js";
 import { runBrowserDiagnostics } from "./checks/browser.js";
 import { analyzeHtml } from "./checks/html.js";
 import { evaluateSulvoAdUnits } from "./checks/sulvo.js";
-import { runPageSpeedDiagnostics } from "./checks/pageSpeed.js";
+import { runPageSpeedDiagnostics, type PageSpeedAttribution } from "./checks/pageSpeed.js";
 import { normalizeTarget, UnsafeTargetError } from "./domain.js";
 import { fetchPublicText } from "./http.js";
 import { createAbortError, isAbortError, throwIfAborted } from "../client/responseBody.js";
@@ -46,6 +48,7 @@ export async function runPublisherRevenueAudit(
     `This public evidence screen sampled the homepage plus up to ${Math.max(0, maxPages - 1)} discovered same-domain content page(s). It does not crawl a full site.`,
     "Public samples are directional and can vary by geography, consent state, bot protection, challenge pages, time of day, device class, and demand response.",
     "The report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
+    "Ad-page indexation covers only sampled pages that carry ads: canonical, noindex, soft 404, and obvious crawl traps. It is not a sitewide SEO audit.",
     "Commercial impact should be validated against the publisher's ad server, analytics, consent tooling, and direct browser testing before decisions.",
   ];
   if (!input.options?.enableBrowser) {
@@ -67,6 +70,8 @@ export async function runPublisherRevenueAudit(
   let homepageAuditable = false;
 
   try {
+    const sampledPages: AdPageSample[] = [];
+    let pageSpeedAttribution: PageSpeedAttribution | null = null;
     throwIfAborted(options.signal);
     const target = normalizeTarget(input.domain);
     domain = target.hostname;
@@ -87,6 +92,7 @@ export async function runPublisherRevenueAudit(
       });
       findings.push(...htmlResult.findings);
       checksRun.push(...htmlResult.checks);
+      sampledPages.push({ url: homepage.url, html: homepage.body, label: "homepage", status: homepage.status });
 
       const articleUrls = maxPages > 1 ? discoverLikelyArticleUrls(homepage.body, target.origin).slice(0, maxPages - 1) : [];
       if (articleUrls.length > 0) {
@@ -104,12 +110,20 @@ export async function runPublisherRevenueAudit(
                   status = "partial";
                   return null;
                 }
-                return analyzeHtml(article.body, `content page ${index + 1}`, {}, input.vertical, {
-                  includeRevenueMetrics: false,
-                  domain,
-                  whiteLabel: input.options?.whiteLabel,
-                  partnerId: input.options?.partnerId,
-                });
+                return {
+                  analysis: analyzeHtml(article.body, `content page ${index + 1}`, {}, input.vertical, {
+                    includeRevenueMetrics: false,
+                    domain,
+                    whiteLabel: input.options?.whiteLabel,
+                    partnerId: input.options?.partnerId,
+                  }),
+                  page: {
+                    url: article.url,
+                    html: article.body,
+                    label: `content page ${index + 1}`,
+                    status: article.status,
+                  } satisfies AdPageSample,
+                };
               } catch (error) {
                 if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
                 status = "partial";
@@ -125,8 +139,9 @@ export async function runPublisherRevenueAudit(
         );
         for (const articleResult of articleResults) {
           if (!articleResult) continue;
-          findings.push(...articleResult.findings);
-          checksRun.push(...articleResult.checks);
+          findings.push(...articleResult.analysis.findings);
+          checksRun.push(...articleResult.analysis.checks);
+          sampledPages.push(articleResult.page);
         }
       } else {
         checksRun.push({
@@ -302,6 +317,7 @@ export async function runPublisherRevenueAudit(
       );
       findings.push(...pageSpeedResult.findings);
       checksRun.push(...pageSpeedResult.checks);
+      pageSpeedAttribution = pageSpeedResult.attribution ?? null;
       if (pageSpeedResult.checks.some((check) => check.status === "manual_review")) status = "partial";
     } else if (input.options?.enablePageSpeed && !homepageAuditable) {
       checksRun.push({
@@ -310,6 +326,34 @@ export async function runPublisherRevenueAudit(
         evidence: "Skipped because the homepage fetch did not return auditable public HTML.",
       });
     }
+
+    let robotsTxt = "";
+    let robotsChecked = false;
+    try {
+      const robots = await limit(() =>
+        fetchPublicText(new URL("/robots.txt", target.origin).href, { maxBytes: 500_000, signal: options.signal }),
+      );
+      const robotsSample = robots.body.slice(0, 300);
+      const robotsLooksLikeHtml = /<html[\s>]/i.test(robotsSample);
+      if (robots.status >= 200 && robots.status < 300 && !robotsLooksLikeHtml) {
+        robotsChecked = true;
+        robotsTxt = robots.body;
+      }
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
+    }
+
+    const adWeight = analyzeAdWeight({ pages: sampledPages, attribution: pageSpeedAttribution, requireSulvo: false });
+    findings.push(...adWeight.findings);
+    checksRun.push(...adWeight.checks);
+    const adIndexation = analyzeAdPageIndexation({
+      pages: sampledPages,
+      robotsTxt,
+      robotsChecked,
+      requireSulvo: false,
+    });
+    findings.push(...adIndexation.findings);
+    checksRun.push(...adIndexation.checks);
   } catch (error) {
     if (isAbortError(error) || options.signal?.aborted) throw createAbortError();
     status = "failed";
@@ -426,6 +470,9 @@ function publicAdapterFindings(findings: RevenueAuditFinding[]): RevenueAuditFin
 }
 
 export function isPrivateRecommendationFinding(finding: RevenueAuditFinding): boolean {
+  const title = finding.title.toLowerCase();
+  // These two checks name the ad stack, including a Sulvo tag, without being the premium pitch.
+  if (title === "ad weight against core web vitals" || title === "ad page indexation") return false;
   const text = [finding.title, finding.evidence, finding.impact, finding.recommendation].join("\n");
   return /sulvo|premium ad unit|unblocked revenue|adsense conversion|wrapper yield leak|partner-onboard|js\.sulvo\.com/i.test(text);
 }
@@ -456,6 +503,7 @@ function publicAdapterLimitations(limitations: string[]): string[] {
     "Public adapter output omits private methodology details and commercial recommendation logic.",
     "This report does not prove revenue loss, revenue lift, fill rate, CPM/RPM, IAB viewability, Better Ads status, policy compliance, or consent compliance.",
     ...prebid,
+    ...limitations.filter((line) => line.startsWith("Ad-page indexation")),
   ];
 }
 
@@ -600,7 +648,7 @@ function findingRank(finding: RevenueAuditFinding): number {
   if (/gpt|mixed-content|server-side|ads\.txt not accessible|ad request|premium ad unit|adsense conversion|unblocked revenue|wrapper yield leak/.test(title)) materiality = 0;
   else if (/consent|privacy|vendor|policy|legal|transparency/.test(title)) materiality = 5;
   else if (/rendered ad slot|density|fill|viewability|revenue-driver/.test(title)) materiality = 10;
-  else if (/pagespeed|core web vitals|bfcache|console|prebid|refresh/.test(title)) materiality = 15;
+  else if (/pagespeed|core web vitals|bfcache|console|prebid|refresh|indexation/.test(title)) materiality = 15;
   const confidenceRank = { high: 0, medium: 1, low: 2 }[finding.confidence];
   return statusRank[finding.status] + materiality + confidenceRank;
 }
@@ -689,6 +737,17 @@ function impactRowForFinding(finding: RevenueAuditFinding, whiteLabel?: boolean)
       effort: "medium",
       owner: "Revenue + Ad Ops",
       validateWith: "GAM fill, Active View, CPM, RPS, impressions per pageview, and pageviews per session by template.",
+    };
+  }
+  if (title.includes("indexation")) {
+    return {
+      priority: finding.status === "fail" ? "P1" : "P2",
+      issue: finding.title,
+      impact: finding.impact,
+      confidence: finding.confidence,
+      effort: "low",
+      owner: "Engineering",
+      validateWith: "URL Inspection, the canonical, robots meta, and robots.txt for the sampled ad page.",
     };
   }
   if (title.includes("pagespeed") || title.includes("core web vitals") || title.includes("bfcache") || title.includes("console")) {
