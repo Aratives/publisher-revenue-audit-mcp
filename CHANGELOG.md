@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added an ad-weight check against LCP, INP, and CLS, and a short indexation check (canonical, noindex, soft 404, crawl traps) limited to sampled pages that carry ads. The public CLI and the hosted MCP both receive these findings from the audit engine.
+- Updated the lockfile so production dependencies clear npm audit. CI on main was failing that gate, which also blocks the Railway deploy.
 
 ## 0.1.2
 
