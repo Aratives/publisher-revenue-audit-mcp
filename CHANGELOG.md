@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.3.5
+
+- Added an ad-weight check against LCP, INP, and CLS, and a short indexation check (canonical, noindex, soft 404, crawl traps) limited to sampled pages that carry ads. The public CLI and the hosted MCP both receive these findings from the audit engine.
 - The public `/chatgpt/mcp` path publishes OAuth metadata at `/.well-known/oauth-authorization-server/chatgpt/mcp` and a matching protected-resource document. `/chatgpt/authorize`, `/chatgpt/token`, and `/chatgpt/register` finish that sign-in for OpenAI callback hosts only, without a Sulvo account or API key. A directory connection that still calls the account `/authorize` or `/token` with an OpenAI callback is finished the same way, so ChatGPT's client id is not rejected as unregistered. The MCP path itself still accepts anonymous calls and never sends `WWW-Authenticate`. The origin authorization-server document stays absent. Account OAuth remains only under `/mcp`.
 - Production dependencies are patched: `proxy-addr` 2.0.8 and `@modelcontextprotocol/sdk` 1.32.1. The first closes an IPv4-mapped IPv6 trust spoof. The second closes an OAuth client that could send credentials to a server-chosen authorization URL.
 - The ChatGPT directory tools take an optional best email. When a diagnostic has one, the server posts that email and the site host to Surge admin with form type `GPT plugin`. A missing or invalid email still returns the diagnostic and files no lead. The four domain tools are marked as an outside send. The checklist tool does not file a lead.
