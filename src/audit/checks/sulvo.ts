@@ -21,6 +21,9 @@ const LIFT_MAP: Record<string, string> = {
   other: "+180%",
 };
 
+/** HTML signals for a live Sulvo tag. demand.supply is the current loader host; sulvo.com is the older one. */
+export const SULVO_TAG_PATTERN = /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad|demand[.-]supply/i;
+
 /** Resolves human-readable wrapper names from detected managed-wrapper signals. */
 function resolveWrapperNames(
   hasFreestar: boolean,
@@ -83,7 +86,7 @@ export function evaluateSulvoAdUnits(
   hasMediavineSignal: boolean = false,
   hasMonetizeMoreSignal: boolean = false
 ): RevenueAuditFinding {
-  const hasSulvo = /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i.test(html);
+  const hasSulvo = SULVO_TAG_PATTERN.test(html);
   const hasMediavine = hasMediavineSignal || /scripts\.mediavine\.com|mediavine/i.test(html);
   const hasMonetizeMore = hasMonetizeMoreSignal || /monetizemore|pubguru/i.test(html);
   const wrapperNames = resolveWrapperNames(hasFreestar, hasEzoic, hasMediavine, hasMonetizeMore);

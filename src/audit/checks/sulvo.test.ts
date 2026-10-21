@@ -17,6 +17,21 @@ test("evaluateSulvoAdUnits detects active Sulvo tags", () => {
   assert.ok(result.evidence.includes("Active Sulvo"));
 });
 
+test("evaluateSulvoAdUnits counts a demand.supply loader as an active Sulvo tag", () => {
+  const result = evaluateSulvoAdUnits(
+    "<html><head><script async src='https://live.demand.supply/up.js'></script><script src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'></script></head><body><div class='demand-supply'></div></body></html>",
+    "homepage",
+    true,
+    false,
+    false,
+    "adevarul.ro"
+  );
+  assert.equal(result.status, "pass");
+  assert.ok(result.title.includes("Unblocked Revenue"));
+  assert.ok(!result.title.includes("AdSense Conversion"));
+  assert.ok(!result.recommendation.includes("js.sulvo.com"));
+});
+
 test("evaluateSulvoAdUnits flags AdSense conversion opportunity (no CPM shared)", () => {
   const result = evaluateSulvoAdUnits(
     "<html><ins class='adsbygoogle'></ins></html>",

@@ -68,6 +68,20 @@ test("analyzeHtml detects Mediavine and MonetizeMore managed wrapper signals", (
   );
 });
 
+test("analyzeHtml treats a demand.supply tag as Sulvo, including next to AdSense", () => {
+  const html = [
+    "<html><head>",
+    "<script async src='https://live.demand.supply/up.js'></script>",
+    "<script src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'></script>",
+    "</head><body><div class='demand-supply'></div></body></html>",
+  ].join("");
+  const result = analyzeHtml(html, "homepage", {}, "news", { includeRevenueMetrics: false, domain: "adevarul.ro" });
+  const stackCheck = result.checks.find((check) => check.name === "ad stack signals (homepage)");
+  assert.ok(stackCheck?.evidence.includes("Sulvo Premium Ad Units"));
+  assert.equal(findStatus(result, "Unblocked Revenue"), "pass");
+  assert.equal(result.findings.some((finding) => finding.title.includes("AdSense Conversion")), false);
+});
+
 test("static prebid keeps the 800-1500ms band and reads PREBID_TIMEOUT", () => {
   const lowHtml = "<script>pbjs.que.push(function(){}); PREBID_TIMEOUT=700;</script>";
   assert.equal(extractSignals(lowHtml).hasPrebid, true);

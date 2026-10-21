@@ -1,5 +1,6 @@
 import type { CheckRun, RevenueAuditFinding } from "../types.js";
 import type { PageSpeedAttribution } from "./pageSpeed.js";
+import { SULVO_TAG_PATTERN } from "./sulvo.js";
 
 export interface AdPageSample {
   url: string;
@@ -15,8 +16,7 @@ export interface AdWeightInput {
   requireSulvo?: boolean;
 }
 
-const AD_SIGNAL = /sulvo\.com|demand\.supply|googlesyndication|doubleclick|googletagservices|googleadservices|adsbygoogle|amazon-adsystem|prebid|rubiconproject|pubmatic|openx\.net|casalemedia|indexexchange|criteo|taboola|outbrain|fundingchoices|securepubads|div-gpt-ad/i;
-const SULVO_SIGNAL = /sulvo\.com|demand\.supply/i;
+const AD_SIGNAL = /sulvo\.com|demand[.-]supply|googlesyndication|doubleclick|googletagservices|googleadservices|adsbygoogle|amazon-adsystem|prebid|rubiconproject|pubmatic|openx\.net|casalemedia|indexexchange|criteo|taboola|outbrain|fundingchoices|securepubads|div-gpt-ad/i;
 
 type Band = "good" | "needs" | "poor" | "unknown";
 type Severity = "fail" | "warn";
@@ -26,7 +26,7 @@ export function pageCarriesAds(html: string): boolean {
 }
 
 export function pageCarriesSulvo(html: string): boolean {
-  return SULVO_SIGNAL.test(html);
+  return SULVO_TAG_PATTERN.test(html);
 }
 
 export function analyzeAdWeight(input: AdWeightInput): { findings: RevenueAuditFinding[]; checks: CheckRun[] } {
