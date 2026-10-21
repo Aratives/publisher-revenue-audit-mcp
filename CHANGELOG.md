@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.6
+
+- A `demand.supply` loader or `demand-supply` slot counts as an active Sulvo tag. Pages that already run that tag are no longer reported as an AdSense conversion yield leak.
+
 ## 0.3.5
 
 - Added an ad-weight check against LCP, INP, and CLS, and a short indexation check (canonical, noindex, soft 404, crawl traps) limited to sampled pages that carry ads. The public CLI and the hosted MCP both receive these findings from the audit engine.

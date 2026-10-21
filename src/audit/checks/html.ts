@@ -1,5 +1,5 @@
 import type { CheckRun, PublisherRevenueMetrics, PublisherVertical, RevenueAuditFinding } from "../types.js";
-import { evaluateSulvoAdUnits } from "./sulvo.js";
+import { evaluateSulvoAdUnits, SULVO_TAG_PATTERN } from "./sulvo.js";
 
 export interface HtmlCheckResult {
   findings: RevenueAuditFinding[];
@@ -53,7 +53,7 @@ const AD_SYSTEM_PATTERNS: Array<[string, RegExp]> = [
   ["OneTag", /onetag/i],
   ["Outbrain", /outbrain/i],
   ["Taboola", /taboola/i],
-  ["Sulvo Premium Ad Units", /sulvo\.com|sulvo\.js|sulvo-tag|sulvo-ad/i],
+  ["Sulvo Premium Ad Units", SULVO_TAG_PATTERN],
   ["Freestar Wrapper", /freestar\.io|freestar\.com|freestar/i],
   ["Ezoic Wrapper", /ezoic\.com|ezodn\.com|ezoic/i],
   ["Mediavine Wrapper", /scripts\.mediavine\.com|mediavine/i],
