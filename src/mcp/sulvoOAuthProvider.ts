@@ -13,6 +13,7 @@ import {
   AccessDeniedError,
   InvalidGrantError,
   InvalidRequestError,
+  InvalidTargetError,
   InvalidTokenError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
@@ -37,6 +38,7 @@ export interface SulvoOAuthProviderOptions {
   connectorClientId: string;
   connectorRedirectUrl: URL;
   connectorAudience?: string;
+  accountResourceUrl?: URL;
   fetchImpl?: typeof fetch;
   accessTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
@@ -79,6 +81,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
   private readonly connectorClientId: string;
   private readonly connectorRedirectUrl: URL;
   private readonly connectorAudience: string;
+  private readonly accountResource: string;
   private readonly fetchImpl: typeof fetch;
   private readonly accessTtl: number;
   private readonly refreshTtl: number;
@@ -91,6 +94,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
     this.connectorClientId = nonEmpty(options.connectorClientId, "connector client id");
     this.connectorRedirectUrl = secureUrl(options.connectorRedirectUrl, "connector redirect URL");
     this.connectorAudience = options.connectorAudience ?? DEFAULT_AUDIENCE;
+    this.accountResource = secureUrl(options.accountResourceUrl ?? new URL("/mcp", this.connectorRedirectUrl), "account resource").href;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.accessTtl = options.accessTokenTtlSeconds ?? DEFAULT_ACCESS_TTL;
     this.refreshTtl = options.refreshTokenTtlSeconds ?? DEFAULT_REFRESH_TTL;
@@ -113,7 +117,8 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
     if (!params.codeChallenge || !/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)) {
       throw new InvalidRequestError("A valid S256 code_challenge is required.");
     }
-    const scopes = normalizeScopes(params.scopes);
+    const resource = params.resource?.href ?? this.accountResource;
+    const scopes = this.scopesForResource(resource, params.scopes);
     const state = token();
     const connectorCodeVerifier = token();
     await this.store.savePending(state, {
@@ -122,7 +127,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
       codeChallenge: params.codeChallenge,
       state: params.state,
       scopes,
-      resource: params.resource?.href,
+      resource,
       connectorCodeVerifier,
       expiresAt: nowSeconds() + this.pendingTtl,
       failedAttempts: 0,
@@ -190,10 +195,11 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
   ): Promise<OAuthTokens> {
     const record = await this.requireCode(client, authorizationCode);
     if (redirectUri !== record.redirectUri) throw new InvalidGrantError("redirect_uri does not match the authorization request.");
-    if (resource && record.resource && resource.href !== record.resource) {
+    if (resource && resource.href !== (record.resource ?? this.accountResource)) {
       throw new InvalidGrantError("resource does not match the authorization request.");
     }
-    const issued = await this.issueTokens(record.clientId, record.scopes, record.credential, record.resource);
+    this.scopesForResource(record.resource ?? this.accountResource, record.scopes);
+    const issued = await this.issueTokens(record.clientId, record.scopes, record.credential, record.resource ?? this.accountResource);
     let consumed: AuthorizationCodeRecord | undefined;
     try {
       consumed = await this.store.consumeCode(authorizationCode);
@@ -218,13 +224,14 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
     if (!record || record.clientId !== client.client_id || record.expiresAt < nowSeconds()) {
       throw new InvalidGrantError("Invalid or expired refresh token.");
     }
-    if (resource && record.resource && resource.href !== record.resource) {
+    if (resource && resource.href !== (record.resource ?? this.accountResource)) {
       throw new InvalidGrantError("resource does not match the original grant.");
     }
     if (scopes?.some((scope) => !record.scopes.includes(scope) || !CONNECTOR_SCOPES.has(scope))) {
       throw new InvalidRequestError("Refresh scopes must be a subset of the original grant.");
     }
     const granted = scopes?.length ? [...new Set(scopes)] : record.scopes;
+    this.scopesForResource(record.resource ?? this.accountResource, granted);
     const consumed = await this.store.consumeRefreshToken(refreshToken);
     if (!consumed) throw new InvalidGrantError("Refresh token has already been used.");
 
@@ -270,6 +277,9 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(accessToken: string): Promise<AuthInfo> {
     const record = await this.store.getAccessToken(accessToken);
     if (!record) throw new InvalidTokenError("Access token is invalid or expired.");
+    if (record.resource && record.resource !== this.accountResource) {
+      throw new InvalidTokenError("Access token is not valid for the account MCP resource.");
+    }
     const extra: Record<string, string> = {};
     if (record.credential.encryptedSulvoKey) {
       extra.sulvoApiKey = decryptSecret(record.credential.encryptedSulvoKey);
@@ -292,7 +302,7 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
       clientId: record.clientId,
       scopes: record.scopes,
       expiresAt: record.expiresAt,
-      resource: record.resource ? new URL(record.resource) : undefined,
+      resource: new URL(record.resource ?? this.accountResource),
       extra,
     };
   }
@@ -311,6 +321,13 @@ export class SulvoOAuthProvider implements OAuthServerProvider {
     const record = await this.store.peekCode(code);
     if (!record || record.clientId !== client.client_id) throw new InvalidGrantError("Authorization code is invalid or expired.");
     return record;
+  }
+
+  private scopesForResource(resource: string, scopes: string[] | undefined): string[] {
+    if (resource !== this.accountResource) {
+      throw new InvalidTargetError("resource does not identify the account MCP server.");
+    }
+    return normalizeScopes(scopes);
   }
 
   private async exchangeConnectorCode(code: string, verifier: string, requestedScopes: string[]): Promise<ConnectorTokens> {

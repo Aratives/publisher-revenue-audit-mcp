@@ -94,8 +94,9 @@ const auditInputSchema = {
       artifactsDir: z
         .string()
         .min(1)
-        .default("audit-artifacts")
         .optional()
+        // Advertise the fallback without masking AUDIT_ARTIFACTS_DIR when omitted.
+        .meta({ default: "audit-artifacts" })
         .describe("Relative directory for optional artifacts. Absolute paths, current-directory output, and parent traversal are rejected."),
       enablePageSpeed: z
         .boolean()

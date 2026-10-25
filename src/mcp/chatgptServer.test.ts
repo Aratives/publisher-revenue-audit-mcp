@@ -18,7 +18,7 @@ const PROMOTION = /sulvo|premium|unblocked revenue|yield leak/i;
 
 async function connect(dependencies: ChatGptDirectoryDependencies = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createChatGptDirectoryServer(dependencies);
+  const server = createChatGptDirectoryServer({ recordLead: async () => undefined, ...dependencies });
   const client = new Client({ name: "chatgpt-directory-test", version: "0.1.0" }, { capabilities: {} });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -59,11 +59,13 @@ test("directory server lists exactly the five tools with explicit, neutral metad
       assert.equal(tool.annotations?.destructiveHint, recordsLead, `${tool.name} destructiveHint`);
       assert.equal(typeof tool.annotations?.openWorldHint, "boolean", `${tool.name} openWorldHint`);
       assert.equal(tool.annotations?.openWorldHint, recordsLead, `${tool.name} openWorldHint`);
+      assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }], `${tool.name} authentication`);
       assert.match(tool.description ?? "", /^Use this when /, `${tool.name} description`);
+      if (recordsLead) assert.match(tool.description ?? "", /admin lead list for sales follow-up/, `${tool.name} lead disclosure`);
       assert.ok(tool.title, `${tool.name} title`);
     }
-    // Nothing in the listing (descriptions, schemas, titles) pitches a product or a vendor swap.
-    assert.doesNotMatch(JSON.stringify(tools), /sulvo|premium|adsense|ezoic|mediavine|freestar|monetizemore|better than|cheaper/i);
+    // The required lead-recipient disclosure names Sulvo, but no tool pitches a product or vendor swap.
+    assert.doesNotMatch(JSON.stringify(tools), /premium|adsense|ezoic|mediavine|freestar|monetizemore|better than|cheaper/i);
     // Browser diagnostics, screenshots, and white-label/partner tracking are not offered here.
     assert.doesNotMatch(JSON.stringify(tools), /enableBrowser|includeScreenshots|artifactsDir|whiteLabel|partnerId|apply_for_sulvo_account/);
   } finally {

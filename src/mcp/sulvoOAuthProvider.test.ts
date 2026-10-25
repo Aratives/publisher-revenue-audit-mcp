@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { AccessDeniedError, InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { AccessDeniedError, InvalidGrantError, InvalidTargetError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Response } from "express";
 
@@ -188,4 +188,30 @@ test("unknown, revoked, and connector-expired MCP access tokens are rejected", a
   const tokens = await provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]);
   await provider.revokeToken(CLIENT, { token: tokens.access_token });
   await assert.rejects(() => provider.verifyAccessToken(tokens.access_token), InvalidTokenError);
+});
+
+test("account authorization refuses another resource and binds omitted resource to /mcp", async () => {
+  const { provider } = newProvider();
+  for (const resource of ["https://foreign.example/mcp", "https://mcp.example/chatgpt/mcp", "https://mcp.example/"]) {
+    await assert.rejects(provider.authorize(CLIENT, {
+      codeChallenge: CHALLENGE, redirectUri: CLIENT.redirect_uris[0]!, scopes: ["onboarding:read"], resource: new URL(resource),
+    }, mockRes()), InvalidTargetError);
+  }
+  const code = await complete(provider, (await begin(provider)).federationState);
+  const tokens = await provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]);
+  assert.equal((await provider.verifyAccessToken(tokens.access_token)).resource?.href, "https://mcp.example/mcp");
+});
+
+test("code, refresh and bearer grants cannot be retargeted to the public directory", async () => {
+  const { provider, store } = newProvider();
+  const directory = new URL("https://mcp.example/chatgpt/mcp");
+  const code = await complete(provider, (await begin(provider)).federationState);
+  await assert.rejects(provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0], directory), InvalidGrantError);
+  const tokens = await provider.exchangeAuthorizationCode(CLIENT, code, undefined, CLIENT.redirect_uris[0]);
+  await assert.rejects(provider.exchangeRefreshToken(CLIENT, tokens.refresh_token!, undefined, directory), InvalidGrantError);
+  const next = await provider.exchangeRefreshToken(CLIENT, tokens.refresh_token!);
+  assert.equal((await provider.verifyAccessToken(next.access_token)).resource?.href, "https://mcp.example/mcp");
+  const record = (await store.getAccessToken(next.access_token))!;
+  await store.saveAccessToken("wrong-resource", { ...record, resource: directory.href });
+  await assert.rejects(provider.verifyAccessToken("wrong-resource"), InvalidTokenError);
 });

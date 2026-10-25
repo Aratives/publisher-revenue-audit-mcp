@@ -5,6 +5,51 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createServer } from "./server.js";
+import type { RevenueAuditInput } from "../audit/types.js";
+
+test("audit wire schema retains bounds and omitted artifact paths retain the configured fallback", async () => {
+  const received: RevenueAuditInput[] = [];
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = createServer({
+    runAudit: async (input) => {
+      received.push(input);
+      return { domain: input.domain, generatedAt: "2026-10-24T00:00:00.000Z", status: "failed", summary: "fixture",
+        findings: [], revenueImpactMatrix: [], checksRun: [], artifacts: [], limitations: [], markdown: "fixture" };
+    },
+  });
+  const client = new Client({ name: "schema-compatibility-test", version: "1" }, { capabilities: {} });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const tool = (await client.listTools()).tools.find((item) => item.name === "run_publisher_revenue_audit")!;
+    assert.deepEqual(tool.inputSchema.required, ["domain"]);
+    const options = tool.inputSchema.properties?.options as { properties: Record<string, Record<string, unknown>>; required?: string[] };
+    assert.equal(options.properties.maxPages.minimum, 1);
+    assert.equal(options.properties.maxPages.maximum, 5);
+    assert.equal(options.properties.artifactsDir.default, "audit-artifacts");
+    assert.equal(options.properties.artifactsDir.minLength, 1);
+    assert.ok(!options.required?.includes("artifactsDir"));
+    for (const args of [{ options: {} }, { domain: "example.com", options: { maxPages: 6 } },
+      { domain: "example.com", options: { artifactsDir: "" } }, { domain: "example.com", metrics: { fillRate: 101 } }]) {
+      assert.equal((await client.callTool({ name: tool.name, arguments: args })).isError, true);
+    }
+    assert.equal(received.length, 0, "invalid arguments must never reach the audit engine");
+    const result = await client.callTool({ name: tool.name, arguments: {
+      domain: "example.com", unlisted: true, metrics: { fillRate: 75, injectedMetric: 1 },
+      options: { format: "json", enableBrowser: true, includeScreenshots: true, injectedOption: true },
+    } });
+    assert.notEqual(result.isError, true);
+    assert.equal(Object.hasOwn(received[0].options!, "artifactsDir"), false, "the schema must not mask AUDIT_ARTIFACTS_DIR");
+    assert.equal(Object.hasOwn(received[0], "unlisted"), false);
+    assert.equal(Object.hasOwn(received[0].options!, "injectedOption"), false);
+    assert.equal(Object.hasOwn(received[0].metrics!, "injectedMetric"), false);
+    await client.callTool({ name: tool.name, arguments: { domain: "example.com", options: { format: "json", artifactsDir: "custom-artifacts" } } });
+    assert.equal(received[1].options?.artifactsDir, "custom-artifacts");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
 
 test("MCP server exposes public audit tools and schemas", async () => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

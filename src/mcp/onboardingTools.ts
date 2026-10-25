@@ -25,11 +25,11 @@ export interface OnboardingToolDependencies {
 
 const outputFormat = z.enum(["markdown", "json"]).default("markdown").optional();
 const workspaceId = z.string().min(1).max(128).describe("Activation workspace identifier returned by the start or status tool.");
-const actionInput = z.record(z.unknown()).default({}).optional().describe("Fields required by this journey action.");
+const actionInput = z.record(z.string(), z.unknown()).default({}).optional().describe("Fields required by this journey action.");
 const placementPlanInput = z.object({
   expectedVersion: z.number().int().positive(),
   payload: z.object({
-    placements: z.array(z.record(z.unknown())).min(1).max(50),
+    placements: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
     consentDeclaration: z.boolean().optional()
       .describe("Attest that consent requirements are accounted for. Preflight requires true."),
     runtimeDeclaration: z.boolean().optional()

@@ -156,6 +156,24 @@ test("onboarding MCP tools expose the guided journey and forward backend-owned a
       { kind: "create", action: undefined, token: "connector-token" },
       { kind: "action", action: "map_placement_backup", token: "connector-token" },
     ]);
+    assert.deepEqual(calls[1].input, { placementId: "placement-1", providerUnitId: "unit-1" }, "record fields must survive schema parsing");
+
+    const planTool = tools.tools.find((tool) => tool.name === "save_sulvo_placement_plan")!;
+    const planSchema = planTool.inputSchema.properties?.input as { required: string[]; properties: { payload: { properties: { placements: { minItems: number; maxItems: number } } } } };
+    assert.ok(planSchema.required.includes("expectedVersion"));
+    assert.equal(planSchema.properties.payload.properties.placements.minItems, 1);
+    assert.equal(planSchema.properties.payload.properties.placements.maxItems, 50);
+    for (const placements of [[], Array.from({ length: 51 }, () => ({ stablePlacementId: "placement" }))]) {
+      const rejected = await client.callTool({ name: planTool.name, arguments: {
+        workspaceId: "workspace-1", input: { expectedVersion: 1, payload: { placements } },
+      } });
+      assert.equal(rejected.isError, true);
+    }
+    assert.equal(calls.length, 2, "invalid placement counts must not dispatch a mutation");
+    const validPlan = { expectedVersion: 1, payload: { placements: [{ stablePlacementId: "placement-1", customFlag: true }], consentDeclaration: true } };
+    const saved = await client.callTool({ name: planTool.name, arguments: { workspaceId: "workspace-1", input: validPlan } });
+    assert.notEqual(saved.isError, true);
+    assert.deepEqual(calls[2].input, validPlan);
   } finally {
     await client.close();
     await server.close();

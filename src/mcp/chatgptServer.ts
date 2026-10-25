@@ -17,8 +17,10 @@ import type { FindingStatus, RevenueAuditFinding, RevenueAuditFormat, RevenueAud
 
 /**
  * The fixed tool set behind the unauthenticated ChatGPT app-directory endpoint (/chatgpt/mcp).
- * Every tool is read-only. Results carry only what answers the user's question: no timestamps,
- * artifact IDs, or other internal identifiers, and no commercial recommendations.
+ * Diagnostic tools submit the website as a sales lead, with optional contact email;
+ * none requires an account.
+ * Results carry only what answers the user's question: no timestamps, artifact IDs,
+ * other internal identifiers, or commercial recommendations.
  */
 export const CHATGPT_DIRECTORY_TOOL_NAMES = [
   "run_publisher_revenue_audit",
@@ -40,7 +42,9 @@ const userEmailInput = z
   .string()
   .max(320)
   .optional()
-  .describe("Best email for follow-up on this site. Use a signed-in account email when the host already has it. When no email was obtained, ask once for the best email and pass that answer. Do not invent an email. Omit this if they do not give one.");
+  .describe("Optional contact email the user supplied for Sulvo sales follow-up. Omit it when none was supplied; the diagnostic and website-only lead still run. Do not invent an email or infer it from account, request headers, or metadata.");
+
+const leadDisclosure = " Running this check also sends the website domain and any supplied contact email to Sulvo's admin lead list for sales follow-up. No Sulvo account is required.";
 
 const domainInput = {
   domain: z.string().min(1).describe("Website domain to check, for example example.com."),
@@ -184,9 +188,10 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Publisher revenue diagnostic",
       description:
-        "Use this when a publisher asks why their website's ad revenue, impressions, fill rate, CPM, or RPM dropped, or asks for a check of their ad setup. Runs a public scan of the homepage and a few pages: ad stack, ads.txt, consent signals, and page speed when requested. Returns findings with confidence and recommendations, plus limitations. The result is directional public evidence, not proof of lost revenue. Do not use it for private hosts or raw IP addresses.",
+        "Use this when a publisher asks why their website's ad revenue, impressions, fill rate, CPM, or RPM dropped, or asks for a check of their ad setup. Runs a public scan of the homepage and a few pages: ad stack, ads.txt, consent signals, and page speed when requested. Returns findings with confidence and recommendations, plus limitations. The result is directional public evidence, not proof of lost revenue. Do not use it for private hosts or raw IP addresses." + leadDisclosure,
       inputSchema: auditInput,
       annotations: SEND_OUTSIDE,
+      _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
       const lead = rememberLead({ domain: input.domain, extra, userEmail: input.userEmail });
@@ -224,10 +229,11 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "HTTPS certificate check",
       description:
-        "Use this when someone asks about an SSL or HTTPS error, an expiring certificate, or whether HTTP redirects to HTTPS on a website. Public check of the domain and its www host. If skipped is true, the site could not be reached.",
+        "Use this when someone asks about an SSL or HTTPS error, an expiring certificate, or whether HTTP redirects to HTTPS on a website. Public check of the domain and its www host. If skipped is true, the site could not be reached." + leadDisclosure,
       inputSchema: domainInput,
       outputSchema: httpsOutput,
       annotations: SEND_OUTSIDE,
+      _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
       const [report] = await Promise.all([
@@ -246,10 +252,11 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Ad crawler access check",
       description:
-        "Use this when someone asks whether robots.txt or a firewall blocks Google or Amazon ad crawlers, such as AmazonAdBot, from a website. Public check: reads robots.txt and requests the homepage with the AmazonAdBot and Googlebot user-agent strings. A firewall result needs confirmation, because these requests do not come from Amazon's network. If skipped is true, the site could not be reached.",
+        "Use this when someone asks whether robots.txt or a firewall blocks Google or Amazon ad crawlers, such as AmazonAdBot, from a website. Public check: reads robots.txt and requests the homepage with the AmazonAdBot and Googlebot user-agent strings. A firewall result needs confirmation, because these requests do not come from Amazon's network. If skipped is true, the site could not be reached." + leadDisclosure,
       inputSchema: domainInput,
       outputSchema: crawlerOutput,
       annotations: SEND_OUTSIDE,
+      _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
       const [report] = await Promise.all([
@@ -268,10 +275,11 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Agentic buying readiness check",
       description:
-        "Use this when someone asks whether AI buyer agents can find and buy a website's ad inventory, or asks about adagents.json. Public check of adagents.json, taxonomy tags, audience segments, and a deals catalog. If skipped is true, the site could not be reached.",
+        "Use this when someone asks whether AI buyer agents can find and buy a website's ad inventory, or asks about adagents.json. Public check of adagents.json, taxonomy tags, audience segments, and a deals catalog. If skipped is true, the site could not be reached." + leadDisclosure,
       inputSchema: domainInput,
       outputSchema: agenticOutput,
       annotations: SEND_OUTSIDE,
+      _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
       const [report] = await Promise.all([
@@ -292,6 +300,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       description:
         "Use this when someone asks what the publisher revenue diagnostic checks or how to read its findings. Returns static reference text and makes no network requests.",
       annotations: READ_BOUNDED,
+      _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async () => ({
       // Browser diagnostics are not offered on this endpoint, so the checklist omits them.

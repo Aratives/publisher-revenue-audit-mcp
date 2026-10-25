@@ -7,7 +7,7 @@ import express, { type Express, type Request, type Response, type RequestHandler
 import { createOAuthMetadata, mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidTokenError, OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
@@ -16,7 +16,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import { getSulvoAccountStatus } from "../account/approval.js";
 import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
-import { installChatGptPublicAuth } from "./chatgptPublicAuth.js";
+import { installChatGptDiscovery } from "./chatgptDiscovery.js";
 import { createChatGptDirectoryServer } from "./chatgptServer.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
@@ -25,7 +25,7 @@ import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvi
 
 export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as const;
 
-/** Unauthenticated ChatGPT app-directory endpoint (fixed read-only tool subset). */
+/** Anonymous directory endpoint; diagnostic tools also submit the disclosed sales lead. */
 export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
 
 const PROTECTED_TOOL_SCOPES = new Map<string, string>([
@@ -139,9 +139,8 @@ export interface McpHttpAppConfig {
   /** Sessions idle longer than this are reaped (default 30 min). */
   sessionIdleMs?: number;
   /**
-   * Public ChatGPT app-directory endpoint. Tool calls stay anonymous and never send
-   * WWW-Authenticate. Path-specific OAuth metadata lets the directory scanner finish
-   * its sign-in step without a Sulvo account. Defaults to enabled at CHATGPT_MCP_PATH.
+   * All directory tools work without authentication. Account OAuth stays on /mcp.
+   * Defaults to enabled at CHATGPT_MCP_PATH.
    */
   chatgpt?: { path?: string; makeServer?: () => McpServer } | false;
 }
@@ -221,15 +220,9 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     });
   }
 
-  // Directory scan looks up OAuth from the connected path. These documents are only for
-  // /chatgpt/mcp. The origin authorization-server document above stays 404. Register
-  // this before the SDK router so the SDK cannot replace the path documents.
+  // Explicit directory discovery 404s prevent the SDK router from advertising account sign-in here.
   if (config.chatgpt !== false) {
-    installChatGptPublicAuth(app, {
-      issuerUrl: config.issuerUrl,
-      mcpPath: config.chatgpt?.path ?? CHATGPT_MCP_PATH,
-      limit: perIpRateLimit(60, 60_000),
-    });
+    installChatGptDiscovery(app, config.chatgpt?.path ?? CHATGPT_MCP_PATH);
   }
 
   // OAuth 2.1 authorization-server + protected-resource endpoints (PKCE, DCR, metadata).
@@ -242,6 +235,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       resourceServerUrl,
       scopesSupported,
       resourceName,
+      clientRegistrationOptions: { clientSecretExpirySeconds: 0 },
     }),
   );
 
@@ -257,6 +251,10 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       });
       res.redirect(redirectTo);
     } catch (error) {
+      if (error instanceof OAuthError) {
+        res.status(error instanceof ServerError ? 500 : 400).json(error.toResponseObject());
+        return;
+      }
       next(error);
     }
   });
@@ -391,7 +389,17 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   // with the resource metadata, which lets a client start OAuth). The report/inventory tools
   // self-gate on the resolved key (createServer({ requireAuthInfoKey: true })), so an
   // anonymous caller is blocked from any account data even though it can connect.
-  const verifier = dualModeVerifier(config.provider);
+  const accountVerifier: OAuthTokenVerifier = {
+    async verifyAccessToken(token) {
+      const info = await config.provider.verifyAccessToken(token);
+      // Legacy account grants had no resource; resource-bound grants cannot cross endpoints.
+      if (info.resource && info.resource.href !== resourceServerUrl.href) {
+        throw new InvalidTokenError("Access token is not valid for the account MCP resource.");
+      }
+      return info;
+    },
+  };
+  const verifier = dualModeVerifier(accountVerifier);
   const verifyBearer = requireBearerAuth({ verifier, resourceMetadataUrl });
   const auth: RequestHandler = (req, res, next) => (req.headers.authorization ? verifyBearer(req, res, next) : next());
   const scopedAuth = new Map<string, RequestHandler>(
@@ -494,9 +502,6 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   app.get(mcpPath, auth, handleSessionStream(mcpPath));
   app.delete(mcpPath, auth, handleSessionStream(mcpPath));
 
-  // ChatGPT app directory: no auth middleware at all. An Authorization header is never read, so
-  // this path cannot answer 401 or send WWW-Authenticate, and every session stays anonymous.
-  // The directory OAuth routes above only satisfy discovery. They do not gate this path.
   if (config.chatgpt !== false) {
     const chatgptPath = config.chatgpt?.path ?? CHATGPT_MCP_PATH;
     const makeChatGptServer = config.chatgpt?.makeServer ?? (() => createChatGptDirectoryServer());
@@ -549,12 +554,8 @@ export function startMcpHttpServer(): void {
   // Shared store in production so tokens survive restarts and span instances; in-memory
   // is the single-instance dev default. Single-use codes/refresh tokens stay atomic in both.
   const redisUrl = process.env.REDIS_URL;
+  if (!redisUrl && !isLocal) throw new Error("REDIS_URL is required outside localhost for persistent OAuth clients and grants.");
   const store: OAuthStore = redisUrl ? createRedisOAuthStore(redisUrl) : new InMemoryOAuthStore();
-  if (!redisUrl && !isLocal) {
-    process.stderr.write(
-      "warning: REDIS_URL is not set; using the in-memory OAuth store (tokens reset on restart, single instance only).\n",
-    );
-  }
   const connectorAuthUrl = process.env.SULVO_CONNECTOR_AUTH_URL;
   if (!connectorAuthUrl) throw new Error("SULVO_CONNECTOR_AUTH_URL must be set to the public Surge connector OAuth issuer URL.");
   const connectorRedirectUrl = new URL(process.env.SULVO_CONNECTOR_REDIRECT_URL ?? "/oauth/callback", issuerUrl);
@@ -565,6 +566,7 @@ export function startMcpHttpServer(): void {
       process.env.SULVO_CONNECTOR_CLIENT_ID ?? new URL("/client-metadata.json", issuerUrl).href,
     connectorRedirectUrl,
     connectorAudience: process.env.SULVO_CONNECTOR_AUDIENCE ?? "onboarding-api",
+    accountResourceUrl: new URL("/mcp", issuerUrl),
   });
   // Hosted = multi-tenant: report/inventory tools must use the per-request key only, never a
   // server-wide SULVO_API_KEY env (which an anonymous caller could otherwise ride).

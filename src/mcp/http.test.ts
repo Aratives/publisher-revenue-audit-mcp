@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
@@ -10,6 +11,7 @@ import { createMcpHttpApp, dualModeVerifier, makeSulvoApiKeyValidator, ownerSubj
 import { ACCESS_TOKEN_PREFIX, encryptSecret, InMemoryOAuthStore, nowSeconds } from "./oauthStore.js";
 import { sulvoApiKeyForRequest } from "./server.js";
 import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
+import { createChatGptDirectoryServer } from "./chatgptServer.js";
 import type { RevenueAuditReport } from "../audit/types.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
@@ -25,6 +27,17 @@ function testProvider(store = new InMemoryOAuthStore()): SulvoOAuthProvider {
     fetchImpl: async () => Response.json({ error: "unused" }, { status: 400 }),
   });
 }
+
+test("production startup refuses nonpersistent OAuth registration storage", () => {
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    'import { startMcpHttpServer } from "./src/mcp/http.ts"; startMcpHttpServer();',
+  ], {
+    cwd: process.cwd(), encoding: "utf8", timeout: 10_000,
+    env: { MCP_PUBLIC_URL: "https://mcp.example", SULVO_OAUTH_ENC_KEY: Buffer.alloc(32, 1).toString("base64"), TSX_DISABLE_CACHE: "1" },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /REDIS_URL is required outside localhost/);
+});
 
 test("ownerSubject binds a session to (clientId, key) and resists boundary collisions", () => {
   assert.equal(ownerSubject(auth("c1", "k1")), ownerSubject(auth("c1", "k1")));
@@ -326,6 +339,7 @@ test("hosted MCP keeps public discovery/calls anonymous, challenges protected to
 
 test("/chatgpt/mcp serves the five directory tools anonymously and never challenges for auth", async () => {
   const provider = testProvider();
+  const leads: Array<{ domain: string; userEmail?: string }> = [];
   const app = createMcpHttpApp({
     provider,
     issuerUrl: new URL("http://localhost"),
@@ -335,6 +349,12 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
       return server;
     },
     audit: false,
+    chatgpt: {
+      makeServer: () => createChatGptDirectoryServer({
+        checkHttps: async (domain) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-10-24T00:00:00.000Z", rows: [] }),
+        recordLead: async (input) => { leads.push({ domain: input.domain, userEmail: input.userEmail }); },
+      }),
+    },
   });
   const server = app.listen(0);
   try {
@@ -371,7 +391,7 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     const list = await rpc("/chatgpt/mcp", sessionId, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, badBearer);
     assert.equal(list.status, 200);
     assert.equal(list.headers.get("www-authenticate"), null);
-    const listed = parseRpcResult(await list.text()) as { tools: Array<{ name: string; annotations?: Record<string, unknown> }> };
+    const listed = parseRpcResult(await list.text()) as { tools: Array<{ name: string; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }> };
     assert.deepEqual(
       listed.tools.map((tool) => tool.name).sort(),
       [
@@ -383,6 +403,7 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
       ],
     );
     for (const tool of listed.tools) {
+      assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }], `${tool.name} authentication`);
       for (const hint of ["readOnlyHint", "destructiveHint", "openWorldHint"]) {
         assert.equal(typeof tool.annotations?.[hint], "boolean", `${tool.name} ${hint}`);
       }
@@ -396,6 +417,15 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     });
     assert.equal(call.status, 200);
     assert.match(await call.text(), /Publisher Public Revenue Screen Checklist/);
+
+    const diagnostic = await rpc("/chatgpt/mcp", sessionId, {
+      jsonrpc: "2.0", id: 30, method: "tools/call",
+      params: { name: "check_https_certificate", arguments: { domain: "example.com" } },
+    });
+    assert.equal(diagnostic.status, 200);
+    const diagnosticResult = parseRpcResult(await diagnostic.text()) as { isError?: boolean };
+    assert.notEqual(diagnosticResult.isError, true);
+    assert.deepEqual(leads, [{ domain: "example.com", userEmail: undefined }], "anonymous diagnostic retains the domain-only lead without external requests");
 
     // A /mcp-only tool name is not callable through the directory session.
     const foreignTool = await rpc("/chatgpt/mcp", sessionId, {
@@ -414,26 +444,20 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     assert.ok(mcpSession);
     assert.equal((await rpc("/chatgpt/mcp", mcpSession, { jsonrpc: "2.0", id: 6, method: "tools/list", params: {} })).status, 404);
 
-    // Directory OAuth is path-specific. The origin document stays absent so it does not
-    // advertise the account issuer. Account OAuth remains only under /mcp.
+    // Public diagnostics must not advertise a sign-in flow. Check both discovery URL
+    // conventions and the origin fallback; account OAuth remains discoverable under /mcp.
     assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource`)).status, 404);
     assert.equal((await fetch(`${base}/.well-known/oauth-authorization-server`)).status, 404);
-    const directoryResource = await fetch(`${base}/.well-known/oauth-protected-resource/chatgpt/mcp`);
-    assert.equal(directoryResource.status, 200);
-    const directoryResourceBody = (await directoryResource.json()) as { resource?: string; authorization_servers?: string[] };
-    assert.equal(directoryResourceBody.resource, "http://localhost/chatgpt/mcp");
-    assert.deepEqual(directoryResourceBody.authorization_servers, ["http://localhost/chatgpt/mcp"]);
-    const directoryAuth = await fetch(`${base}/.well-known/oauth-authorization-server/chatgpt/mcp`);
-    assert.equal(directoryAuth.status, 200);
-    const directoryAuthBody = (await directoryAuth.json()) as {
-      issuer?: string;
-      authorization_endpoint?: string;
-      code_challenge_methods_supported?: string[];
-    };
-    assert.equal(directoryAuthBody.issuer, "http://localhost/chatgpt/mcp");
-    assert.equal(directoryAuthBody.authorization_endpoint, "http://localhost/chatgpt/authorize");
-    assert.deepEqual(directoryAuthBody.code_challenge_methods_supported, ["S256"]);
-    assert.equal((await fetch(`${base}/chatgpt/mcp/.well-known/oauth-authorization-server`)).status, 200);
+    for (const path of [
+      "/.well-known/oauth-protected-resource/chatgpt/mcp",
+      "/.well-known/oauth-authorization-server/chatgpt/mcp",
+      "/chatgpt/mcp/.well-known/oauth-protected-resource",
+      "/chatgpt/mcp/.well-known/oauth-authorization-server",
+    ]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 404, path);
+      assert.equal(response.headers.get("www-authenticate"), null, path);
+    }
     const accountResource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
     assert.equal(accountResource.status, 200);
     const accountResourceBody = (await accountResource.json()) as { authorization_servers?: string[] };
@@ -448,11 +472,40 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
   }
 });
 
-test("directory OAuth finishes for an OpenAI callback and rejects every other redirect", async () => {
+test("account OAuth uses persistent clients, real federation, PKCE, resource binding and refresh rotation", async () => {
+  const store = new InMemoryOAuthStore();
+  let generation = 0;
+  const upstreamRequests: URLSearchParams[] = [];
+  const provider = new SulvoOAuthProvider({
+    store,
+    connectorAuthorizationServerUrl: new URL("http://localhost:9090/connector/oauth"),
+    connectorClientId: "https://mcp.example/client-metadata.json",
+    connectorRedirectUrl: new URL("http://localhost/oauth/callback"),
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), "http://localhost:9090/connector/oauth/token");
+      const body = new URLSearchParams(String(init?.body));
+      upstreamRequests.push(body);
+      generation += 1;
+      const payload = Buffer.from(JSON.stringify({ sub: "review-user", accountId: "review-account", exp: nowSeconds() + 900 })).toString("base64url");
+      return Response.json({
+        access_token: `header.${payload}.test-signature`,
+        refresh_token: `upstream-refresh-${generation}`,
+        expires_in: 900,
+        scope: body.get("scope") ?? "onboarding:read onboarding:write",
+        token_type: "Bearer",
+      });
+    },
+  });
   const app = createMcpHttpApp({
-    provider: testProvider(),
+    provider,
     issuerUrl: new URL("http://localhost"),
-    makeServer: () => new McpServer({ name: "test", version: "0.1.0" }),
+    makeServer: () => {
+      const mcp = new McpServer({ name: "account-flow", version: "1" });
+      mcp.tool("get_sulvo_revenue_onboarding_status", "protected", {}, async (_input, extra) => ({
+        content: [{ type: "text", text: String(extra.authInfo?.extra?.connectorSubject) }],
+      }));
+      return mcp;
+    },
     audit: false,
   });
   const server = app.listen(0);
@@ -461,109 +514,106 @@ test("directory OAuth finishes for an OpenAI callback and rejects every other re
     assert.ok(address && typeof address === "object");
     const base = `http://127.0.0.1:${address.port}`;
     const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+    const register = await fetch(`${base}/register`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [redirectUri], token_endpoint_auth_method: "client_secret_post", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+    });
+    assert.equal(register.status, 201);
+    const client = await register.json() as { client_id: string; client_secret: string; client_secret_expires_at: number };
+    assert.ok(client.client_id && client.client_secret);
+    assert.equal(client.client_secret_expires_at, 0, "review client secret must not silently expire after 30 days");
+    assert.equal((await testProvider(store).clientsStore.getClient(client.client_id))?.client_secret, client.client_secret);
+
+    // The previous directory facade must not mint unverified tokens or intercept account OAuth.
+    for (const [path, method] of [["/chatgpt/authorize", "GET"], ["/chatgpt/token", "POST"], ["/chatgpt/register", "POST"]]) {
+      assert.equal((await fetch(`${base}${path}`, { method })).status, 404, path);
+    }
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const authorize = new URL(`${base}/chatgpt/authorize`);
-    authorize.searchParams.set("response_type", "code");
-    authorize.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
-    authorize.searchParams.set("redirect_uri", redirectUri);
-    authorize.searchParams.set("state", "oauth-state");
-    authorize.searchParams.set("code_challenge", challenge);
-    authorize.searchParams.set("code_challenge_method", "S256");
-    authorize.searchParams.set("resource", "http://localhost/chatgpt/mcp");
+    const authorize = new URL(`${base}/authorize`);
+    for (const [key, value] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: redirectUri,
+      state: "review-state", code_challenge: challenge, code_challenge_method: "S256", resource: "http://localhost/mcp", scope: "onboarding:read onboarding:write" })) {
+      authorize.searchParams.set(key, value);
+    }
+    const unknownClient = new URL(authorize);
+    unknownClient.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
+    assert.equal((await fetch(unknownClient, { redirect: "manual" })).status, 400);
+    const wrongRedirect = new URL(authorize);
+    wrongRedirect.searchParams.set("redirect_uri", "https://unregistered.example/callback");
+    assert.equal((await fetch(wrongRedirect, { redirect: "manual" })).status, 400);
 
     const started = await fetch(authorize, { redirect: "manual" });
     assert.equal(started.status, 302);
-    const location = new URL(started.headers.get("location") ?? "");
-    assert.equal(`${location.origin}${location.pathname}`, redirectUri);
-    assert.equal(location.searchParams.get("state"), "oauth-state");
-    assert.equal(location.searchParams.get("iss"), "http://localhost/chatgpt/mcp");
-    const code = location.searchParams.get("code");
+    const consent = new URL(started.headers.get("location")!);
+    assert.equal(consent.origin + consent.pathname, "http://localhost:9090/connector/oauth/authorize");
+    assert.equal(consent.searchParams.get("audience"), "onboarding-api");
+    assert.equal(consent.searchParams.get("code"), null, "a local authorization code requires successful Surge sign-in first");
+    const callback = new URL(`${base}/oauth/callback`);
+    callback.searchParams.set("state", consent.searchParams.get("state")!);
+    callback.searchParams.set("code", "authenticated-upstream-code");
+    const completed = await fetch(callback, { redirect: "manual" });
+    assert.equal(completed.status, 302);
+    const returnTo = new URL(completed.headers.get("location")!);
+    assert.equal(returnTo.origin + returnTo.pathname, redirectUri);
+    assert.equal(returnTo.searchParams.get("state"), "review-state");
+    const code = returnTo.searchParams.get("code")!;
     assert.ok(code);
+    assert.equal(upstreamRequests[0]?.get("grant_type"), "authorization_code");
+    assert.ok(upstreamRequests[0]?.get("code_verifier"));
 
-    const exchanged = await fetch(`${base}/chatgpt/token`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: "https://chatgpt.com/oauth/client.json",
-        code: code ?? "",
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-        resource: "http://localhost/chatgpt/mcp",
-      }),
+    const exchange = (fields: Record<string, string>) => fetch(`${base}/token`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client.client_id, client_secret: client.client_secret, ...fields }),
     });
+    const grant = { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier, resource: "http://localhost/mcp" };
+    assert.equal((await exchange({ ...grant, client_secret: "wrong-secret" })).status, 400);
+    assert.equal((await exchange({ ...grant, code_verifier: "x".repeat(43) })).status, 400);
+    assert.equal((await exchange({ ...grant, resource: "http://localhost/chatgpt/mcp" })).status, 400);
+    const exchanged = await exchange(grant);
     assert.equal(exchanged.status, 200);
-    const token = (await exchanged.json()) as { token_type?: string; access_token?: string; expires_in?: number };
-    assert.equal(token.token_type, "Bearer");
-    assert.equal(token.expires_in, 3600);
-    assert.ok(token.access_token);
+    const tokens = await exchanged.json() as { access_token: string; refresh_token: string };
+    assert.ok(tokens.access_token.startsWith(ACCESS_TOKEN_PREFIX));
+    assert.equal((await provider.verifyAccessToken(tokens.access_token)).resource?.href, "http://localhost/mcp");
+    assert.equal((await exchange(grant)).status, 400, "authorization code cannot be replayed");
+    assert.equal((await fetch(callback, { redirect: "manual" })).status, 400, "upstream callback cannot be replayed");
 
-    // A saved directory connection still posts to the account /authorize with ChatGPT's
-    // client id. That must finish the public sign-in instead of rejecting the client.
-    const saved = new URL(`${base}/authorize`);
-    saved.searchParams.set("response_type", "code");
-    saved.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
-    saved.searchParams.set("redirect_uri", redirectUri);
-    saved.searchParams.set("state", "saved-state");
-    saved.searchParams.set("code_challenge", challenge);
-    saved.searchParams.set("code_challenge_method", "S256");
-    saved.searchParams.set("resource", "http://localhost/chatgpt/mcp");
-    const savedStart = await fetch(saved, { redirect: "manual" });
-    assert.equal(savedStart.status, 302);
-    const savedLocation = new URL(savedStart.headers.get("location") ?? "");
-    assert.equal(savedLocation.searchParams.get("iss"), "http://localhost/");
-    assert.equal(savedLocation.searchParams.get("state"), "saved-state");
-    const savedCode = savedLocation.searchParams.get("code");
-    assert.ok(savedCode);
-    const savedToken = await fetch(`${base}/token`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: "https://chatgpt.com/oauth/client.json",
-        code: savedCode ?? "",
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-        resource: "http://localhost/",
-      }),
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const initialized = await fetch(`${base}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "oauth-test", version: "1" } } }) });
+    assert.equal(initialized.status, 200);
+    const sessionId = initialized.headers.get("mcp-session-id")!;
+    const call = (bearer?: string) => fetch(`${base}/mcp`, {
+      method: "POST", headers: { ...headers, "mcp-session-id": sessionId, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_sulvo_revenue_onboarding_status", arguments: {} } }),
     });
-    assert.equal(savedToken.status, 200);
-    assert.equal(((await savedToken.json()) as { token_type?: string }).token_type, "Bearer");
+    assert.equal((await call()).status, 401);
+    const record = (await store.getAccessToken(tokens.access_token))!;
+    const wrongAudience = ACCESS_TOKEN_PREFIX + "wrong-resource";
+    await store.saveAccessToken(wrongAudience, { ...record, resource: "http://localhost/chatgpt/mcp" });
+    assert.equal((await call(wrongAudience)).status, 401);
+    const noScope = ACCESS_TOKEN_PREFIX + "missing-scope";
+    await store.saveAccessToken(noScope, { ...record, scopes: [] });
+    assert.equal((await call(noScope)).status, 403);
+    const called = await call(tokens.access_token);
+    assert.equal(called.status, 200);
+    assert.match(await called.text(), /review-user/);
 
-    // Account resource stays on the account handler, which does not know this client.
-    const accountAttempt = new URL(`${base}/authorize`);
-    accountAttempt.searchParams.set("response_type", "code");
-    accountAttempt.searchParams.set("client_id", "https://chatgpt.com/oauth/client.json");
-    accountAttempt.searchParams.set("redirect_uri", redirectUri);
-    accountAttempt.searchParams.set("state", "account-state");
-    accountAttempt.searchParams.set("code_challenge", challenge);
-    accountAttempt.searchParams.set("code_challenge_method", "S256");
-    accountAttempt.searchParams.set("resource", "http://localhost/mcp");
-    const accountRejected = await fetch(accountAttempt, { redirect: "manual" });
-    assert.equal(accountRejected.status, 400);
-    const accountBody = (await accountRejected.json()) as { error?: string; error_description?: string };
-    assert.equal(accountBody.error, "invalid_client");
-    assert.equal(accountBody.error_description, "Invalid client_id");
-
-    const foreign = await fetch(
-      `${base}/chatgpt/authorize?response_type=code&client_id=c&redirect_uri=${encodeURIComponent("https://evil.example/cb")}&state=s&code_challenge=${challenge}&code_challenge_method=S256`,
-    );
-    assert.equal(foreign.status, 400);
-    const foreignBody = (await foreign.json()) as { error?: string };
-    assert.equal(foreignBody.error, "invalid_request");
-
-    const registered = await fetch(`${base}/chatgpt/register`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ redirect_uris: [redirectUri, "https://evil.example/cb"] }),
-    });
-    assert.equal(registered.status, 200);
-    const client = (await registered.json()) as { redirect_uris?: string[]; token_endpoint_auth_method?: string };
-    assert.deepEqual(client.redirect_uris, [redirectUri]);
-    assert.equal(client.token_endpoint_auth_method, "none");
+    const refresh = { grant_type: "refresh_token", refresh_token: tokens.refresh_token, resource: "http://localhost/mcp", scope: "onboarding:read" };
+    assert.equal((await exchange({ ...refresh, resource: "http://localhost/chatgpt/mcp" })).status, 400);
+    assert.equal((await exchange({ ...refresh, scope: "unsupported:scope" })).status, 400);
+    const refreshed = await exchange(refresh);
+    assert.equal(refreshed.status, 200);
+    const next = await refreshed.json() as { access_token: string; refresh_token: string; scope: string };
+    assert.notEqual(next.refresh_token, tokens.refresh_token);
+    assert.equal(next.scope, "onboarding:read");
+    assert.equal((await exchange(refresh)).status, 400);
+    assert.equal((await call(next.access_token)).status, 200, "rotated token retains session ownership");
+    const revoked = await fetch(`${base}/revoke`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client.client_id, client_secret: client.client_secret, token: next.access_token }) });
+    assert.equal(revoked.status, 200);
+    assert.equal((await call(next.access_token)).status, 401);
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
 

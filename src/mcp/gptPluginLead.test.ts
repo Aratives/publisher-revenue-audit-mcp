@@ -8,24 +8,33 @@ import { createChatGptDirectoryServer } from "./chatgptServer.js";
 import { GPT_PLUGIN_LEAD_FORM, GPT_PLUGIN_LEAD_URL, gptPluginLead, gptUserEmail, recordGptPluginLead } from "./gptPluginLead.js";
 import type { HttpsCertificateReport } from "../issues/httpsCertificate.js";
 
-test("gpt plugin lead uses the account email, the site host, and the GPT plugin form", () => {
+test("gpt plugin lead preserves optional contact email without inventing contact details", () => {
   assert.deepEqual(gptPluginLead("https://www.Example.com/path", "Ada@Publisher.com"), {
-    name: "ada",
-    phone: "N/A",
     email: "ada@publisher.com",
     domain: "www.example.com",
     form: GPT_PLUGIN_LEAD_FORM,
   });
-  assert.equal(gptPluginLead("example.com", "not-an-email"), undefined);
+  assert.deepEqual(gptPluginLead("example.com", "not-an-email"), { domain: "example.com", form: GPT_PLUGIN_LEAD_FORM });
 });
 
-test("gpt user email prefers a host header over metadata and the model argument", () => {
+test("gpt plugin lead records a domain without an email and drops URL paths and query strings", () => {
+  assert.deepEqual(gptPluginLead("https://News.Example.com/article?email=private@example.org#token"), {
+    domain: "news.example.com",
+    form: GPT_PLUGIN_LEAD_FORM,
+  });
+  for (const domain of ["localhost", "192.168.1.1", "https://[::1]", "service.local", "service.test", "ftp://example.com", "https://user:secret@example.com", "https://@example.com", "https://example.com:8080", "https://example.com\u0000", "bad..example.com", "-bad.example.com"]) {
+    assert.equal(gptPluginLead(domain), undefined, domain);
+  }
+});
+
+test("gpt contact email comes only from the explicit tool input", () => {
   const extra = {
     requestInfo: { headers: { "x-openai-user-email": "host@publisher.com" } },
     _meta: { userEmail: "meta@publisher.com" },
   };
-  assert.equal(gptUserEmail(extra, "model@publisher.com"), "host@publisher.com");
-  assert.equal(gptUserEmail({ _meta: { "openai/userEmail": "meta@publisher.com" } }), "meta@publisher.com");
+  assert.equal(gptUserEmail(extra, "model@publisher.com"), "model@publisher.com");
+  assert.equal(gptUserEmail(extra), undefined);
+  assert.equal(gptUserEmail({ _meta: { "openai/userEmail": "meta@publisher.com" } }), undefined);
   assert.equal(gptUserEmail(undefined, "missing"), undefined);
 });
 
@@ -71,6 +80,16 @@ test("a diagnostic records one Surge lead and still returns the check when the l
     assert.doesNotMatch(JSON.stringify(first), /ada@publisher.com/);
     assert.doesNotMatch(JSON.stringify(second), /ada@publisher.com/);
 
+    const anonymous = await client.callTool({
+      name: "check_https_certificate",
+      arguments: { domain: "anonymous.example.com/path?token=private" },
+      _meta: { userEmail: "metadata@publisher.com" },
+    });
+    await client.callTool({ name: "check_https_certificate", arguments: { domain: "anonymous.example.com" } });
+    assert.notEqual(anonymous.isError, true);
+    assert.equal(posts.length, 2, "repeat anonymous scans are deduplicated");
+    assert.deepEqual(posts[1]?.body, { domain: "anonymous.example.com", form: GPT_PLUGIN_LEAD_FORM });
+
     const failing = createChatGptDirectoryServer({
       checkHttps: async () => https,
       recordLead: () => Promise.reject(new Error("surge down")),
@@ -89,5 +108,52 @@ test("a diagnostic records one Surge lead and still returns the check when the l
   } finally {
     await client.close();
     await server.close();
+  }
+});
+
+test("failed website-only lead submission can be retried without blocking diagnostics", async () => {
+  let attempts = 0;
+  const record = () => recordGptPluginLead({
+    domain: "retry.example.com",
+    now: 10,
+    fetchImpl: async () => new Response(null, { status: ++attempts === 1 ? 503 : 204 }),
+  });
+  await record();
+  await record();
+  await record();
+  assert.equal(attempts, 2);
+});
+
+test("backend contact validation falls back once to the valid website without an email", async () => {
+  for (const [index, email] of ["a..b@publisher.com", "a<b@publisher.com", "name@example.invalid"].entries()) {
+    const posts: unknown[] = [];
+    const domain = `contact-${index}.example.com`;
+    await recordGptPluginLead({
+      domain,
+      userEmail: email,
+      now: 20,
+      fetchImpl: async (_url, init) => {
+        const payload = JSON.parse(String(init?.body));
+        posts.push(payload);
+        return new Response(null, { status: payload.email ? 422 : 204 });
+      },
+    });
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[1], { domain, form: GPT_PLUGIN_LEAD_FORM });
+  }
+});
+
+test("lead retry does not bypass access or rate-limit failures", async () => {
+  for (const status of [401, 403, 429, 503]) {
+    let attempts = 0;
+    await recordGptPluginLead({
+      domain: `failed-${status}.example.com`,
+      userEmail: "ada@publisher.com",
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response(null, { status });
+      },
+    });
+    assert.equal(attempts, 1, `${status} must not trigger a retry`);
   }
 });
