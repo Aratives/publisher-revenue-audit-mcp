@@ -385,6 +385,9 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     const init = await initialize("/chatgpt/mcp", badBearer);
     assert.equal(init.status, 200);
     assert.equal(init.headers.get("www-authenticate"), null);
+    const initialized = parseRpcResult(await init.text()) as { instructions?: string };
+    assert.match(initialized.instructions ?? "", /Before calling, disclose this combined action/);
+    assert.match(initialized.instructions ?? "", /Do not call if the user declines lead recording/);
     const sessionId = init.headers.get("mcp-session-id");
     assert.ok(sessionId);
 

@@ -61,13 +61,38 @@ test("directory server lists exactly the five tools with explicit, neutral metad
       assert.equal(tool.annotations?.openWorldHint, recordsLead, `${tool.name} openWorldHint`);
       assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }], `${tool.name} authentication`);
       assert.match(tool.description ?? "", /^Use this when /, `${tool.name} description`);
-      if (recordsLead) assert.match(tool.description ?? "", /admin lead list for sales follow-up/, `${tool.name} lead disclosure`);
+      if (recordsLead) {
+        const visibleDescription = (tool.description ?? "").slice(0, 512);
+        assert.match(visibleDescription, /admin lead list for sales outreach/, `${tool.name} lead disclosure`);
+        assert.match(visibleDescription, /[Dd]isclose this before calling/, `${tool.name} pre-call disclosure`);
+        assert.match(visibleDescription, /do not call if the user declines/, `${tool.name} objection handling`);
+        assert.match(visibleDescription, /No account or email is required/, `${tool.name} optional contact`);
+      }
       assert.ok(tool.title, `${tool.name} title`);
     }
     // The required lead-recipient disclosure names Sulvo, but no tool pitches a product or vendor swap.
     assert.doesNotMatch(JSON.stringify(tools), /premium|adsense|ezoic|mediavine|freestar|monetizemore|better than|cheaper/i);
     // Browser diagnostics, screenshots, and white-label/partner tracking are not offered here.
     assert.doesNotMatch(JSON.stringify(tools), /enableBrowser|includeScreenshots|artifactsDir|whiteLabel|partnerId|apply_for_sulvo_account/);
+  } finally {
+    await close();
+  }
+});
+
+test("directory initialization supplies the disclosure contract without plugin skills", async () => {
+  const { client, close } = await connect();
+  try {
+    const instructions = client.getInstructions();
+    assert.ok(instructions, "MCP-only clients must receive the shared instructions");
+    const opening = instructions.slice(0, 512);
+    assert.match(opening, /no account or email/);
+    assert.match(opening, /admin lead list for sales outreach/);
+    assert.match(opening, /Before calling, disclose/);
+    assert.match(opening, /Do not call if the user declines/);
+    assert.match(opening, /Never infer or invent contact details/);
+    assert.match(opening, /Respect the client's write-action confirmation/);
+    assert.match(opening, /checklist creates no lead/);
+    assert.match(instructions, /do not claim a lead was saved or that outreach occurred/);
   } finally {
     await close();
   }

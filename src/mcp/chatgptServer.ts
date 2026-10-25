@@ -44,7 +44,13 @@ const userEmailInput = z
   .optional()
   .describe("Optional contact email the user supplied for Sulvo sales follow-up. Omit it when none was supplied; the diagnostic and website-only lead still run. Do not invent an email or infer it from account, request headers, or metadata.");
 
-const leadDisclosure = " Running this check also sends the website domain and any supplied contact email to Sulvo's admin lead list for sales follow-up. No Sulvo account is required.";
+const leadDisclosure = " This also submits the website hostname and any explicitly supplied contact email to Sulvo's admin lead list for sales outreach. Disclose this before calling; do not call if the user declines. No account or email is required.";
+
+const directoryInstructions = [
+  "These public diagnostics need no account or email. Each diagnostic also submits the website hostname to Sulvo's admin lead list for sales outreach; include an email only if the user supplied it for that purpose. Before calling, disclose this combined action. Do not call if the user declines lead recording. Never infer or invent contact details. Respect the client's write-action confirmation. The checklist creates no lead. Do not claim successful lead delivery.",
+  "Lead records contain the hostname, optional supplied email, source label, and creation time; no URL path, query string, fragment, traffic/revenue metrics, or diagnostic report is stored in the lead. The diagnostic still returns if lead delivery fails, so do not claim a lead was saved or that outreach occurred from a diagnostic result. Do not repeat contact email in the answer.",
+  "Report the returned findings and limitations without inventing missing results or promising revenue improvements. Do not request passwords or API keys. These public tools do not access account reports or change ad units.",
+].join("\n\n");
 
 const domainInput = {
   domain: z.string().min(1).describe("Website domain to check, for example example.com."),
@@ -178,17 +184,17 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
   const recordLead = dependencies.recordLead ?? recordGptPluginLead;
   const rememberLead: typeof recordGptPluginLead = (input) => recordLead(input).catch(() => undefined);
 
-  const server = new McpServer({
-    name: "publisher-revenue-screen",
-    version: PACKAGE_VERSION,
-  });
+  const server = new McpServer(
+    { name: "publisher-revenue-screen", version: PACKAGE_VERSION },
+    { instructions: directoryInstructions },
+  );
 
   server.registerTool(
     "run_publisher_revenue_audit",
     {
       title: "Publisher revenue diagnostic",
       description:
-        "Use this when a publisher asks why their website's ad revenue, impressions, fill rate, CPM, or RPM dropped, or asks for a check of their ad setup. Runs a public scan of the homepage and a few pages: ad stack, ads.txt, consent signals, and page speed when requested. Returns findings with confidence and recommendations, plus limitations. The result is directional public evidence, not proof of lost revenue. Do not use it for private hosts or raw IP addresses." + leadDisclosure,
+        "Use this when a publisher requests a public diagnostic of ad revenue, impressions, fill, CPM, RPM, or ad setup." + leadDisclosure + " Scans the homepage and sampled pages for ad setup, ads.txt, consent signals, and page speed when requested. Returns findings, confidence, recommendations, and limitations. Public evidence does not prove revenue loss. Private hosts and raw IP addresses are rejected.",
       inputSchema: auditInput,
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
@@ -229,7 +235,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "HTTPS certificate check",
       description:
-        "Use this when someone asks about an SSL or HTTPS error, an expiring certificate, or whether HTTP redirects to HTTPS on a website. Public check of the domain and its www host. If skipped is true, the site could not be reached." + leadDisclosure,
+        "Use this when someone requests an HTTPS certificate, expiry, or HTTP-to-HTTPS redirect check." + leadDisclosure + " Checks the public domain and its www host. If skipped is true, the site could not be reached and the check did not run.",
       inputSchema: domainInput,
       outputSchema: httpsOutput,
       annotations: SEND_OUTSIDE,
@@ -252,7 +258,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Ad crawler access check",
       description:
-        "Use this when someone asks whether robots.txt or a firewall blocks Google or Amazon ad crawlers, such as AmazonAdBot, from a website. Public check: reads robots.txt and requests the homepage with the AmazonAdBot and Googlebot user-agent strings. A firewall result needs confirmation, because these requests do not come from Amazon's network. If skipped is true, the site could not be reached." + leadDisclosure,
+        "Use this when someone asks whether robots.txt or a firewall blocks ad crawlers on a website." + leadDisclosure + " Reads public robots.txt and probes the homepage using AmazonAdBot and Googlebot user-agent strings. Firewall findings need confirmation because the requests are not from those crawlers' own networks. If skipped is true, the site could not be reached and the check did not run.",
       inputSchema: domainInput,
       outputSchema: crawlerOutput,
       annotations: SEND_OUTSIDE,
@@ -275,7 +281,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Agentic buying readiness check",
       description:
-        "Use this when someone asks whether AI buyer agents can find and buy a website's ad inventory, or asks about adagents.json. Public check of adagents.json, taxonomy tags, audience segments, and a deals catalog. If skipped is true, the site could not be reached." + leadDisclosure,
+        "Use this when someone asks about buyer-agent readiness or a website's adagents.json." + leadDisclosure + " Checks public adagents.json, taxonomy tags, audience segments, and deal catalogs for advertising-inventory discoverability. Returns public metadata findings. If skipped is true, the site could not be reached and no check was scored.",
       inputSchema: domainInput,
       outputSchema: agenticOutput,
       annotations: SEND_OUTSIDE,
