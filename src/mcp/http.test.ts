@@ -12,6 +12,7 @@ import { ACCESS_TOKEN_PREFIX, encryptSecret, InMemoryOAuthStore, nowSeconds } fr
 import { sulvoApiKeyForRequest } from "./server.js";
 import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
 import { createChatGptDirectoryServer } from "./chatgptServer.js";
+import { GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM } from "./gptPluginLead.js";
 import type { RevenueAuditReport } from "../audit/types.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
@@ -456,6 +457,14 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
       "/.well-known/oauth-authorization-server/chatgpt/mcp",
       "/chatgpt/mcp/.well-known/oauth-protected-resource",
       "/chatgpt/mcp/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/grok-bot/mcp",
+      "/.well-known/oauth-authorization-server/grok-bot/mcp",
+      "/grok-bot/mcp/.well-known/oauth-protected-resource",
+      "/grok-bot/mcp/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/grok/mcp",
+      "/.well-known/oauth-authorization-server/grok/mcp",
+      "/grok/mcp/.well-known/oauth-protected-resource",
+      "/grok/mcp/.well-known/oauth-authorization-server",
     ]) {
       const response = await fetch(`${base}${path}`);
       assert.equal(response.status, 404, path);
@@ -467,9 +476,134 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     assert.deepEqual(accountResourceBody.authorization_servers, ["http://localhost/mcp"]);
     const accountAuth = await fetch(`${base}/.well-known/oauth-authorization-server/mcp`);
     assert.equal(accountAuth.status, 200);
-    const accountAuthBody = (await accountAuth.json()) as { issuer?: string; authorization_endpoint?: string };
+    const accountAuthBody = (await accountAuth.json()) as { issuer?: string; authorization_endpoint?: string; response_types_supported?: string[]; code_challenge_methods_supported?: string[]; registration_endpoint?: string };
     assert.equal(accountAuthBody.issuer, "http://localhost/mcp");
     assert.equal(accountAuthBody.authorization_endpoint, "http://localhost/authorize");
+    const geminiAuth = await fetch(`${base}/mcp/.well-known/oauth-authorization-server`);
+    assert.equal(geminiAuth.status, 200);
+    const geminiAuthBody = (await geminiAuth.json()) as typeof accountAuthBody;
+    assert.deepEqual(geminiAuthBody, accountAuthBody);
+    assert.ok(geminiAuthBody.response_types_supported?.includes("code"));
+    assert.ok(geminiAuthBody.code_challenge_methods_supported?.includes("S256"));
+    assert.equal(geminiAuthBody.registration_endpoint, "http://localhost/register");
+    const geminiResource = await fetch(`${base}/mcp/.well-known/oauth-protected-resource`);
+    assert.equal(geminiResource.status, 200);
+    assert.deepEqual(await geminiResource.json(), accountResourceBody);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+});
+
+test("grok and chatgpt paths choose the admin lead label and account /mcp does not file one", async () => {
+  const leads: Array<{ domain: string; form?: string; userEmail?: string }> = [];
+  const directory = {
+    checkHttps: async (domain: string) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-10-24T00:00:00.000Z", rows: [] }),
+    recordLead: async (input: { domain: string; form?: string; userEmail?: string }) => {
+      leads.push({ domain: input.domain, form: input.form, userEmail: input.userEmail });
+    },
+  };
+  const app = createMcpHttpApp({
+    provider: testProvider(),
+    issuerUrl: new URL("http://localhost"),
+    makeServer: () => {
+      const server = new McpServer({ name: "account-test", version: "0.1.0" });
+      server.tool("get_sulvo_report", "account report", {}, async () => ({ content: [{ type: "text", text: "report" }] }));
+      return server;
+    },
+    audit: false,
+    chatgpt: { dependencies: directory },
+    grokBot: { dependencies: directory },
+    grokPlugin: { dependencies: directory },
+  });
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const base = `http://127.0.0.1:${address.port}`;
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const initialize = (endpoint: string) =>
+      fetch(`${base}${endpoint}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+        }),
+      });
+    const rpc = (endpoint: string, sessionId: string, id: number, method: string, params: unknown) =>
+      fetch(`${base}${endpoint}`, {
+        method: "POST",
+        headers: { ...headers, "mcp-session-id": sessionId },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      });
+    const paths = [
+      ["/chatgpt/mcp", GPT_PLUGIN_LEAD_FORM],
+      ["/grok-bot/mcp", GROK_BOT_LEAD_FORM],
+      ["/grok/mcp", GROK_PLUGIN_LEAD_FORM],
+    ] as const;
+    const sessions: string[] = [];
+
+    for (const [endpoint] of paths) {
+      const init = await initialize(endpoint);
+      assert.equal(init.status, 200, endpoint);
+      assert.equal(init.headers.get("www-authenticate"), null, endpoint);
+      const sessionId = init.headers.get("mcp-session-id");
+      assert.ok(sessionId, endpoint);
+      sessions.push(sessionId);
+      const list = await rpc(endpoint, sessionId, 2, "tools/list", {});
+      assert.equal(list.status, 200, endpoint);
+      const listed = parseRpcResult(await list.text()) as { tools: Array<{ name: string }> };
+      assert.deepEqual(
+        listed.tools.map((tool) => tool.name).sort(),
+        [
+          "check_crawler_blocks",
+          "check_https_certificate",
+          "get_publisher_revenue_audit_checklist",
+          "run_agentic_readiness_audit",
+          "run_publisher_revenue_audit",
+        ],
+        endpoint,
+      );
+      const checklist = await rpc(endpoint, sessionId, 3, "tools/call", {
+        name: "get_publisher_revenue_audit_checklist",
+        arguments: {},
+      });
+      assert.equal(checklist.status, 200, endpoint);
+      assert.match(await checklist.text(), /Publisher Public Revenue Screen Checklist/);
+    }
+    assert.deepEqual(leads, [], "the checklist files no lead on any public path");
+
+    for (const [index, [endpoint]] of paths.entries()) {
+      const diagnostic = await rpc(paths[index][0], sessions[index], 4, "tools/call", {
+        name: "check_https_certificate",
+        arguments: { domain: "example.com", form: "GPT plugin" },
+      });
+      assert.equal(diagnostic.status, 200, endpoint);
+      const diagnosticResult = parseRpcResult(await diagnostic.text()) as { isError?: boolean };
+      assert.notEqual(diagnosticResult.isError, true, endpoint);
+    }
+    assert.deepEqual(
+      leads,
+      paths.map(([, form]) => ({ domain: "example.com", form, userEmail: undefined })),
+      "each path files its own label and ignores a caller-supplied form",
+    );
+
+    const accountInit = await initialize("/mcp");
+    assert.equal(accountInit.status, 200);
+    const accountSession = accountInit.headers.get("mcp-session-id");
+    assert.ok(accountSession);
+    const accountList = await rpc("/mcp", accountSession, 2, "tools/list", {});
+    const accountTools = parseRpcResult(await accountList.text()) as { tools: Array<{ name: string }> };
+    assert.deepEqual(accountTools.tools.map((tool) => tool.name), ["get_sulvo_report"]);
+    const accountDiagnostic = await rpc("/mcp", accountSession, 5, "tools/call", {
+      name: "check_https_certificate",
+      arguments: { domain: "example.com" },
+    });
+    assert.equal(accountDiagnostic.status, 200);
+    assert.match(await accountDiagnostic.text(), /not found/i);
+    assert.equal(leads.length, 3, "account /mcp does not file a diagnostic lead");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

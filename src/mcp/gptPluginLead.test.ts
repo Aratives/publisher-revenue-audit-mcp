@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createChatGptDirectoryServer } from "./chatgptServer.js";
-import { GPT_PLUGIN_LEAD_FORM, GPT_PLUGIN_LEAD_URL, gptPluginLead, gptUserEmail, recordGptPluginLead } from "./gptPluginLead.js";
+import { GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM, GPT_PLUGIN_LEAD_URL, gptPluginLead, gptUserEmail, recordGptPluginLead } from "./gptPluginLead.js";
 import type { HttpsCertificateReport } from "../issues/httpsCertificate.js";
 
 test("gpt plugin lead preserves optional contact email without inventing contact details", () => {
@@ -106,6 +106,41 @@ test("a diagnostic records one Surge lead and still returns the check when the l
     await client2.close();
     await failing.close();
   } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("grok paths keep their own admin labels and do not collapse into the ChatGPT lead", async () => {
+  for (const [form, domain] of [
+    [GROK_BOT_LEAD_FORM, "bot.example.com"],
+    [GROK_PLUGIN_LEAD_FORM, "plugin.example.com"],
+  ] as const) {
+    const posts: unknown[] = [];
+    const server = createChatGptDirectoryServer({
+      leadForm: form,
+      checkHttps: async () => ({
+        domain,
+        hosts: [domain],
+        skipped: false,
+        checkedAt: "2026-10-01T12:00:00.000Z",
+        rows: [],
+      }),
+      recordLead: (input) => recordGptPluginLead({
+        ...input,
+        now: 30,
+        fetchImpl: async (_url, init) => {
+          posts.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 204 });
+        },
+      }),
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "lead-label-test", version: "0.1.0" }, { capabilities: {} });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    await client.callTool({ name: "check_https_certificate", arguments: { domain } });
+    assert.deepEqual(posts, [{ domain, form }]);
     await client.close();
     await server.close();
   }

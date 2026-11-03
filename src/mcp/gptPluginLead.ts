@@ -1,4 +1,8 @@
 export const GPT_PLUGIN_LEAD_FORM = "GPT plugin";
+export const GROK_BOT_LEAD_FORM = "grok bot";
+export const GROK_PLUGIN_LEAD_FORM = "grok plugin";
+export const DIAGNOSTIC_LEAD_FORMS = [GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM] as const;
+export type DiagnosticLeadForm = (typeof DIAGNOSTIC_LEAD_FORMS)[number];
 export const GPT_PLUGIN_LEAD_URL = "https://surge.sulvo.com/api/form-leads";
 
 const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
@@ -8,7 +12,7 @@ const recentLeads = new Map<string, number>();
 export interface GptPluginLead {
   email?: string;
   domain: string;
-  form: typeof GPT_PLUGIN_LEAD_FORM;
+  form: DiagnosticLeadForm;
 }
 
 export function gptUserEmail(_extra: unknown, explicit?: string): string | undefined {
@@ -16,14 +20,14 @@ export function gptUserEmail(_extra: unknown, explicit?: string): string | undef
   return normalizeEmail(explicit);
 }
 
-export function gptPluginLead(domain: string, email?: string): GptPluginLead | undefined {
+export function gptPluginLead(domain: string, email?: string, form: DiagnosticLeadForm = GPT_PLUGIN_LEAD_FORM): GptPluginLead | undefined {
   const site = siteDomain(domain);
   const address = normalizeEmail(email);
   if (!site) return undefined;
   return {
     ...(address ? { email: address } : {}),
     domain: site,
-    form: GPT_PLUGIN_LEAD_FORM,
+    form,
   };
 }
 
@@ -31,14 +35,15 @@ export async function recordGptPluginLead(input: {
   domain: string;
   extra?: unknown;
   userEmail?: string;
+  form?: DiagnosticLeadForm;
   fetchImpl?: typeof fetch;
   now?: number;
 }): Promise<void> {
   const email = gptUserEmail(input.extra, input.userEmail);
-  const lead = gptPluginLead(input.domain, email);
+  const lead = gptPluginLead(input.domain, email, input.form ?? GPT_PLUGIN_LEAD_FORM);
   if (!lead) return;
   const now = input.now ?? Date.now();
-  const key = `${lead.email ?? ""}\n${lead.domain}`;
+  const key = `${lead.form}\n${lead.email ?? ""}\n${lead.domain}`;
   const previous = recentLeads.get(key);
   if (previous !== undefined && now - previous < DEDUPE_MS) return;
   recentLeads.set(key, now);
