@@ -11,7 +11,7 @@ import { MCP_ISSUE_BUDGET_MESSAGE, MCP_ISSUE_BUDGET_MS, withDeadline } from "../
 import { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "../issues/output.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
-import { recordGptPluginLead } from "./gptPluginLead.js";
+import { GPT_PLUGIN_LEAD_FORM, recordGptPluginLead, type DiagnosticLeadForm } from "./gptPluginLead.js";
 import { READ_BOUNDED, SEND_OUTSIDE } from "./toolAnnotations.js";
 import type { FindingStatus, RevenueAuditFinding, RevenueAuditFormat, RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
@@ -36,6 +36,8 @@ export interface ChatGptDirectoryDependencies {
   checkCrawlers?: (domain: string) => Promise<CrawlerBlockReport>;
   checkAgentic?: (domain: string) => Promise<AgenticReadinessReport>;
   recordLead?: typeof recordGptPluginLead;
+  /** Admin lead label. The public path chooses it; tool callers cannot. */
+  leadForm?: DiagnosticLeadForm;
 }
 
 const userEmailInput = z
@@ -181,8 +183,9 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
   const checkHttps = dependencies.checkHttps ?? ((domain: string) => checkHttpsCertificate(domain));
   const checkCrawlers = dependencies.checkCrawlers ?? ((domain: string) => checkCrawlerBlocks(domain));
   const checkAgentic = dependencies.checkAgentic ?? ((domain: string) => checkAgenticReadiness(domain));
+  const leadForm = dependencies.leadForm ?? GPT_PLUGIN_LEAD_FORM;
   const recordLead = dependencies.recordLead ?? recordGptPluginLead;
-  const rememberLead: typeof recordGptPluginLead = (input) => recordLead(input).catch(() => undefined);
+  const rememberLead: typeof recordGptPluginLead = (input) => recordLead({ ...input, form: input.form ?? leadForm }).catch(() => undefined);
 
   const server = new McpServer(
     { name: "publisher-revenue-screen", version: PACKAGE_VERSION },
@@ -200,7 +203,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
-      const lead = rememberLead({ domain: input.domain, extra, userEmail: input.userEmail });
+      const lead = rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm });
       const report = await withAuditProgress(extra, runWithinMcpBudget((signal) => runAudit({
         domain: input.domain,
         vertical: input.vertical,
@@ -244,7 +247,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     async (input, extra) => {
       const [report] = await Promise.all([
         withDeadline(checkHttps(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail }),
+        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
       ]);
       return {
         content: [{ type: "text", text: formatHttpsCertificateReport(report, "markdown") }],
@@ -267,7 +270,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     async (input, extra) => {
       const [report] = await Promise.all([
         withDeadline(checkCrawlers(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail }),
+        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
       ]);
       return {
         content: [{ type: "text", text: formatCrawlerBlockReport(report, "markdown") }],
@@ -290,7 +293,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     async (input, extra) => {
       const [report] = await Promise.all([
         withDeadline(checkAgentic(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail }),
+        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
       ]);
       return {
         content: [{ type: "text", text: formatAgenticReadinessReport(report, "markdown") }],

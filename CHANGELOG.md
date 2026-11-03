@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Public diagnostics are also mounted at `/grok-bot/mcp` and `/grok/mcp`. They need no account. A website check from those paths files the admin lead as `grok bot` or `grok plugin`. `/chatgpt/mcp` stays `GPT plugin`. The label comes from the path. Account tools on `/mcp` do not file that lead.
+- Account OAuth metadata is also served at `/mcp/.well-known/oauth-authorization-server` and `/mcp/.well-known/oauth-protected-resource`. The origin and public diagnostic discovery URLs stay 404.
+
 ## 0.3.6
 
 - A `demand.supply` loader or `demand-supply` slot counts as an active Sulvo tag. Pages that already run that tag are no longer reported as an AdSense conversion yield leak.

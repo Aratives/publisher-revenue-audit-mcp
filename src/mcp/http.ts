@@ -17,7 +17,8 @@ import { getSulvoAccountStatus } from "../account/approval.js";
 import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
 import { installChatGptDiscovery } from "./chatgptDiscovery.js";
-import { createChatGptDirectoryServer } from "./chatgptServer.js";
+import { createChatGptDirectoryServer, type ChatGptDirectoryDependencies } from "./chatgptServer.js";
+import { GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM, type DiagnosticLeadForm } from "./gptPluginLead.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
 import { createRedisOAuthStore } from "./redisStore.js";
@@ -27,6 +28,8 @@ export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as cons
 
 /** Anonymous directory endpoint; diagnostic tools also submit the disclosed sales lead. */
 export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
+export const GROK_BOT_MCP_PATH = "/grok-bot/mcp";
+export const GROK_PLUGIN_MCP_PATH = "/grok/mcp";
 
 const PROTECTED_TOOL_SCOPES = new Map<string, string>([
   ["start_sulvo_revenue_onboarding", "onboarding:write"],
@@ -140,10 +143,20 @@ export interface McpHttpAppConfig {
   sessionIdleMs?: number;
   /**
    * All directory tools work without authentication. Account OAuth stays on /mcp.
-   * Defaults to enabled at CHATGPT_MCP_PATH.
+   * Defaults to enabled at CHATGPT_MCP_PATH and labels leads "GPT plugin".
    */
-  chatgpt?: { path?: string; makeServer?: () => McpServer } | false;
+  chatgpt?: PublicDirectoryMount & { path?: string } | false;
+  /** Public Grok Bot path. Defaults to GROK_BOT_MCP_PATH and labels leads "grok bot". */
+  grokBot?: PublicDirectoryMount | false;
+  /** Public Grok connector path. Defaults to GROK_PLUGIN_MCP_PATH and labels leads "grok plugin". */
+  grokPlugin?: PublicDirectoryMount | false;
 }
+
+/** Optional directory stubs. The mount path sets leadForm; callers cannot. */
+type PublicDirectoryMount = {
+  makeServer?: () => McpServer;
+  dependencies?: Omit<ChatGptDirectoryDependencies, "leadForm">;
+};
 
 interface Session {
   transport: StreamableHTTPServerTransport;
@@ -205,25 +218,35 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     res.status(404).type("text/plain").send("Not found");
   });
   if (mcpPath !== "/") {
-    app.get(`/.well-known/oauth-authorization-server${mcpPath}`, (_req, res) => {
+    const accountResourceMetadata = {
+      resource: accountIssuer,
+      authorization_servers: [accountIssuer],
+      scopes_supported: scopesSupported,
+      resource_name: resourceName,
+    };
+    const sendAccountAuth = (_req: Request, res: Response) => {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.json(accountOauthMetadata);
-    });
-    app.get(`/.well-known/oauth-protected-resource${mcpPath}`, (_req, res) => {
+    };
+    const sendAccountResource = (_req: Request, res: Response) => {
       res.setHeader("Access-Control-Allow-Origin", "*");
-      res.json({
-        resource: accountIssuer,
-        authorization_servers: [accountIssuer],
-        scopes_supported: scopesSupported,
-        resource_name: resourceName,
-      });
-    });
+      res.json(accountResourceMetadata);
+    };
+    // RFC 8414 inserts the well-known segment. OpenAI and the MCP SDK use that form.
+    app.get(`/.well-known/oauth-authorization-server${mcpPath}`, sendAccountAuth);
+    app.get(`/.well-known/oauth-protected-resource${mcpPath}`, sendAccountResource);
+    // Gemini appends /.well-known to the issuer path and stops on the first 404.
+    // These aliases serve the same account documents. Public directory paths stay 404.
+    app.get(`${mcpPath}/.well-known/oauth-authorization-server`, sendAccountAuth);
+    app.get(`${mcpPath}/.well-known/oauth-protected-resource`, sendAccountResource);
   }
 
   // Explicit directory discovery 404s prevent the SDK router from advertising account sign-in here.
   if (config.chatgpt !== false) {
     installChatGptDiscovery(app, config.chatgpt?.path ?? CHATGPT_MCP_PATH);
   }
+  if (config.grokBot !== false) installChatGptDiscovery(app, GROK_BOT_MCP_PATH);
+  if (config.grokPlugin !== false) installChatGptDiscovery(app, GROK_PLUGIN_MCP_PATH);
 
   // OAuth 2.1 authorization-server + protected-resource endpoints (PKCE, DCR, metadata).
   // The routes above answer first, so the SDK's origin metadata and /mcp resource document
@@ -502,12 +525,23 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   app.get(mcpPath, auth, handleSessionStream(mcpPath));
   app.delete(mcpPath, auth, handleSessionStream(mcpPath));
 
+  const mountAnonymousDirectory = (path: string, makeServer: () => McpServer) => {
+    app.post(path, express.json(), handleMcpPost(path, makeServer));
+    app.get(path, handleSessionStream(path));
+    app.delete(path, handleSessionStream(path));
+  };
+
+  const publicDirectory = (leadForm: DiagnosticLeadForm, mount?: PublicDirectoryMount): (() => McpServer) =>
+    mount?.makeServer ?? (() => createChatGptDirectoryServer({ ...mount?.dependencies, leadForm }));
+
   if (config.chatgpt !== false) {
-    const chatgptPath = config.chatgpt?.path ?? CHATGPT_MCP_PATH;
-    const makeChatGptServer = config.chatgpt?.makeServer ?? (() => createChatGptDirectoryServer());
-    app.post(chatgptPath, express.json(), handleMcpPost(chatgptPath, makeChatGptServer));
-    app.get(chatgptPath, handleSessionStream(chatgptPath));
-    app.delete(chatgptPath, handleSessionStream(chatgptPath));
+    mountAnonymousDirectory(config.chatgpt?.path ?? CHATGPT_MCP_PATH, publicDirectory(GPT_PLUGIN_LEAD_FORM, config.chatgpt));
+  }
+  if (config.grokBot !== false) {
+    mountAnonymousDirectory(GROK_BOT_MCP_PATH, publicDirectory(GROK_BOT_LEAD_FORM, config.grokBot));
+  }
+  if (config.grokPlugin !== false) {
+    mountAnonymousDirectory(GROK_PLUGIN_MCP_PATH, publicDirectory(GROK_PLUGIN_LEAD_FORM, config.grokPlugin));
   }
 
   return app;
