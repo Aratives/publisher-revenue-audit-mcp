@@ -25,6 +25,9 @@ export default defineRailway(() => {
       SULVO_API_URL: preserve(),
       SULVO_CONNECTOR_AUTH_URL: preserve(),
       SULVO_OAUTH_ENC_KEY: preserve(),
+      SULVO_REPORT_SENDGRID_KEY: preserve(),
+      SULVO_REPORT_FROM_EMAIL: preserve(),
+      SULVO_REPORT_HMAC_KEY: preserve(),
     },
   });
   return project("publisher-revenue-audit", {

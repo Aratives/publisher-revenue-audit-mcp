@@ -12,7 +12,7 @@ import { ACCESS_TOKEN_PREFIX, encryptSecret, InMemoryOAuthStore, nowSeconds } fr
 import { sulvoApiKeyForRequest } from "./server.js";
 import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
 import { createChatGptDirectoryServer } from "./chatgptServer.js";
-import { GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM } from "./gptPluginLead.js";
+import type { DeliverDiagnosticReport } from "./reportDelivery.js";
 import type { RevenueAuditReport } from "../audit/types.js";
 
 function auth(clientId: string, sulvoApiKey?: string): AuthInfo {
@@ -340,7 +340,7 @@ test("hosted MCP keeps public discovery/calls anonymous, challenges protected to
 
 test("/chatgpt/mcp serves the five directory tools anonymously and never challenges for auth", async () => {
   const provider = testProvider();
-  const leads: Array<{ domain: string; userEmail?: string }> = [];
+  const deliveries: unknown[] = [];
   const app = createMcpHttpApp({
     provider,
     issuerUrl: new URL("http://localhost"),
@@ -353,7 +353,7 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     chatgpt: {
       makeServer: () => createChatGptDirectoryServer({
         checkHttps: async (domain) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-10-24T00:00:00.000Z", rows: [] }),
-        recordLead: async (input) => { leads.push({ domain: input.domain, userEmail: input.userEmail }); },
+        deliverReport: async (input) => { deliveries.push(input); return { status: "accepted" }; },
       }),
     },
   });
@@ -387,8 +387,8 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     assert.equal(init.status, 200);
     assert.equal(init.headers.get("www-authenticate"), null);
     const initialized = parseRpcResult(await init.text()) as { instructions?: string };
-    assert.match(initialized.instructions ?? "", /Before calling, disclose this combined action/);
-    assert.match(initialized.instructions ?? "", /Do not call if the user declines lead recording/);
+    assert.match(initialized.instructions ?? "", /explicitly requests a PDF by email/);
+    assert.match(initialized.instructions ?? "", /Do not ask for email for an ordinary scan/);
     const sessionId = init.headers.get("mcp-session-id");
     assert.ok(sessionId);
 
@@ -429,7 +429,7 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     assert.equal(diagnostic.status, 200);
     const diagnosticResult = parseRpcResult(await diagnostic.text()) as { isError?: boolean };
     assert.notEqual(diagnosticResult.isError, true);
-    assert.deepEqual(leads, [{ domain: "example.com", userEmail: undefined }], "anonymous diagnostic retains the domain-only lead without external requests");
+    assert.deepEqual(deliveries, [], "ordinary diagnostic never emails or records a lead");
 
     // A /mcp-only tool name is not callable through the directory session.
     const foreignTool = await rpc("/chatgpt/mcp", sessionId, {
@@ -494,13 +494,10 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
   }
 });
 
-test("grok and chatgpt paths choose the admin lead label and account /mcp does not file one", async () => {
-  const leads: Array<{ domain: string; form?: string; userEmail?: string }> = [];
+test("all public paths share opt-in PDF delivery and account services stay separate", async () => {
+  const deliveries: Parameters<DeliverDiagnosticReport>[0][] = [];
   const directory = {
     checkHttps: async (domain: string) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-10-24T00:00:00.000Z", rows: [] }),
-    recordLead: async (input: { domain: string; form?: string; userEmail?: string }) => {
-      leads.push({ domain: input.domain, form: input.form, userEmail: input.userEmail });
-    },
   };
   const app = createMcpHttpApp({
     provider: testProvider(),
@@ -511,6 +508,7 @@ test("grok and chatgpt paths choose the admin lead label and account /mcp does n
       return server;
     },
     audit: false,
+    deliverReport: async (input) => { deliveries.push(input); return { status: "accepted" }; },
     chatgpt: { dependencies: directory },
     grokBot: { dependencies: directory },
     grokPlugin: { dependencies: directory },
@@ -539,9 +537,9 @@ test("grok and chatgpt paths choose the admin lead label and account /mcp does n
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       });
     const paths = [
-      ["/chatgpt/mcp", GPT_PLUGIN_LEAD_FORM],
-      ["/grok-bot/mcp", GROK_BOT_LEAD_FORM],
-      ["/grok/mcp", GROK_PLUGIN_LEAD_FORM],
+      ["/chatgpt/mcp"],
+      ["/grok-bot/mcp"],
+      ["/grok/mcp"],
     ] as const;
     const sessions: string[] = [];
 
@@ -573,22 +571,32 @@ test("grok and chatgpt paths choose the admin lead label and account /mcp does n
       assert.equal(checklist.status, 200, endpoint);
       assert.match(await checklist.text(), /Publisher Public Revenue Screen Checklist/);
     }
-    assert.deepEqual(leads, [], "the checklist files no lead on any public path");
+    assert.equal(deliveries.length, 0, "the checklist sends nothing on any public path");
 
     for (const [index, [endpoint]] of paths.entries()) {
       const diagnostic = await rpc(paths[index][0], sessions[index], 4, "tools/call", {
         name: "check_https_certificate",
-        arguments: { domain: "example.com", form: "GPT plugin" },
+        arguments: { domain: "example.com" },
       });
       assert.equal(diagnostic.status, 200, endpoint);
       const diagnosticResult = parseRpcResult(await diagnostic.text()) as { isError?: boolean };
       assert.notEqual(diagnosticResult.isError, true, endpoint);
     }
-    assert.deepEqual(
-      leads,
-      paths.map(([, form]) => ({ domain: "example.com", form, userEmail: undefined })),
-      "each path files its own label and ignores a caller-supplied form",
-    );
+    assert.equal(deliveries.length, 0, "ordinary diagnostics have no delivery side effect");
+    for (const [index, [endpoint]] of paths.entries()) {
+      const invalid = await rpc(endpoint, sessions[index], 5, "tools/call", {
+        name: "check_https_certificate", arguments: { domain: "example.com", form: "GPT plugin", userEmail: "unused@example.org" },
+      });
+      assert.equal((parseRpcResult(await invalid.text()) as { isError?: boolean }).isError, true);
+      const requested = await rpc(endpoint, sessions[index], 6, "tools/call", {
+        name: "check_https_certificate", arguments: { domain: "example.com", reportEmail: "report@example.org" },
+      });
+      const result = parseRpcResult(await requested.text()) as { isError?: boolean; structuredContent: { emailDelivery: { status: string } } };
+      assert.notEqual(result.isError, true);
+      assert.equal(result.structuredContent.emailDelivery.status, "accepted");
+    }
+    assert.equal(deliveries.length, 3, "all public mounts use the shared sender only for explicit delivery");
+    assert.ok(deliveries.every((input) => input.recipient === "report@example.org" && input.reportType === "check_https_certificate"));
 
     const accountInit = await initialize("/mcp");
     assert.equal(accountInit.status, 200);
@@ -603,7 +611,7 @@ test("grok and chatgpt paths choose the admin lead label and account /mcp does n
     });
     assert.equal(accountDiagnostic.status, 200);
     assert.match(await accountDiagnostic.text(), /not found/i);
-    assert.equal(leads.length, 3, "account /mcp does not file a diagnostic lead");
+    assert.equal(deliveries.length, 3, "account /mcp does not use public report delivery");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

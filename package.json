@@ -1,6 +1,6 @@
 {
   "name": "publisher-revenue-audit-mcp",
-  "version": "0.3.8",
+  "version": "0.4.0",
   "mcpName": "com.sulvo.publisher-revenue-audit/audit",
   "description": "MCP server for directional public publisher revenue-readiness screening.",
   "type": "module",
@@ -149,6 +149,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "express": "^5.2.1",
     "ioredis": "^5.11.1",
+    "pdfkit": "^0.20.2",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
@@ -158,6 +159,7 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^20.0.0",
+    "@types/pdfkit": "^0.17.7",
     "tsx": "^4.22.4",
     "typescript": "^5.0.0"
   }

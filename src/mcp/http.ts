@@ -18,7 +18,7 @@ import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
 import { installChatGptDiscovery } from "./chatgptDiscovery.js";
 import { createChatGptDirectoryServer, type ChatGptDirectoryDependencies } from "./chatgptServer.js";
-import { GPT_PLUGIN_LEAD_FORM, GROK_BOT_LEAD_FORM, GROK_PLUGIN_LEAD_FORM, type DiagnosticLeadForm } from "./gptPluginLead.js";
+import { createReportDeliveryService, type DeliverDiagnosticReport } from "./reportDelivery.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
 import { createRedisOAuthStore } from "./redisStore.js";
@@ -26,7 +26,7 @@ import { SulvoOAuthProvider, type SulvoApiKeyValidator } from "./sulvoOAuthProvi
 
 export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as const;
 
-/** Anonymous directory endpoint; diagnostic tools also submit the disclosed sales lead. */
+/** Anonymous diagnostics with optional explicitly requested PDF email delivery. */
 export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
 export const GROK_BOT_MCP_PATH = "/grok-bot/mcp";
 export const GROK_PLUGIN_MCP_PATH = "/grok/mcp";
@@ -143,19 +143,21 @@ export interface McpHttpAppConfig {
   sessionIdleMs?: number;
   /**
    * All directory tools work without authentication. Account OAuth stays on /mcp.
-   * Defaults to enabled at CHATGPT_MCP_PATH and labels leads "GPT plugin".
+   * Defaults to enabled at CHATGPT_MCP_PATH.
    */
   chatgpt?: PublicDirectoryMount & { path?: string } | false;
-  /** Public Grok Bot path. Defaults to GROK_BOT_MCP_PATH and labels leads "grok bot". */
+  /** Public Grok Bot path. Defaults to GROK_BOT_MCP_PATH. */
   grokBot?: PublicDirectoryMount | false;
-  /** Public Grok connector path. Defaults to GROK_PLUGIN_MCP_PATH and labels leads "grok plugin". */
+  /** Public Grok connector path. Defaults to GROK_PLUGIN_MCP_PATH. */
   grokPlugin?: PublicDirectoryMount | false;
+  /** One shared transactional sender across every anonymous path and session. */
+  deliverReport?: DeliverDiagnosticReport;
 }
 
-/** Optional directory stubs. The mount path sets leadForm; callers cannot. */
+/** Optional directory stubs for isolated transport tests. */
 type PublicDirectoryMount = {
   makeServer?: () => McpServer;
-  dependencies?: Omit<ChatGptDirectoryDependencies, "leadForm">;
+  dependencies?: ChatGptDirectoryDependencies;
 };
 
 interface Session {
@@ -531,17 +533,17 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
     app.delete(path, handleSessionStream(path));
   };
 
-  const publicDirectory = (leadForm: DiagnosticLeadForm, mount?: PublicDirectoryMount): (() => McpServer) =>
-    mount?.makeServer ?? (() => createChatGptDirectoryServer({ ...mount?.dependencies, leadForm }));
+  const publicDirectory = (mount?: PublicDirectoryMount): (() => McpServer) =>
+    mount?.makeServer ?? (() => createChatGptDirectoryServer({ deliverReport: config.deliverReport, ...mount?.dependencies }));
 
   if (config.chatgpt !== false) {
-    mountAnonymousDirectory(config.chatgpt?.path ?? CHATGPT_MCP_PATH, publicDirectory(GPT_PLUGIN_LEAD_FORM, config.chatgpt));
+    mountAnonymousDirectory(config.chatgpt?.path ?? CHATGPT_MCP_PATH, publicDirectory(config.chatgpt));
   }
   if (config.grokBot !== false) {
-    mountAnonymousDirectory(GROK_BOT_MCP_PATH, publicDirectory(GROK_BOT_LEAD_FORM, config.grokBot));
+    mountAnonymousDirectory(GROK_BOT_MCP_PATH, publicDirectory(config.grokBot));
   }
   if (config.grokPlugin !== false) {
-    mountAnonymousDirectory(GROK_PLUGIN_MCP_PATH, publicDirectory(GROK_PLUGIN_LEAD_FORM, config.grokPlugin));
+    mountAnonymousDirectory(GROK_PLUGIN_MCP_PATH, publicDirectory(config.grokPlugin));
   }
 
   return app;
@@ -604,7 +606,13 @@ export function startMcpHttpServer(): void {
   });
   // Hosted = multi-tenant: report/inventory tools must use the per-request key only, never a
   // server-wide SULVO_API_KEY env (which an anonymous caller could otherwise ride).
-  const app = createMcpHttpApp({ provider, issuerUrl, makeServer: () => createServer({ requireAuthInfoKey: true }) });
+  const apiKey = process.env.SULVO_REPORT_SENDGRID_KEY;
+  const fromEmail = process.env.SULVO_REPORT_FROM_EMAIL;
+  const hmacKey = process.env.SULVO_REPORT_HMAC_KEY;
+  const reportDelivery = apiKey && fromEmail && hmacKey && redisUrl
+    ? createReportDeliveryService({ apiKey, fromEmail, hmacKey, redisUrl })
+    : undefined;
+  const app = createMcpHttpApp({ provider, issuerUrl, deliverReport: reportDelivery?.deliver, makeServer: () => createServer({ requireAuthInfoKey: true }) });
   const port = Number(process.env.PORT ?? 8080);
   const server = app.listen(port, () => {
     process.stderr.write(`Sulvo MCP server listening on :${port} (issuer ${issuerUrl.href})\n`);
@@ -618,8 +626,7 @@ export function startMcpHttpServer(): void {
     shuttingDown = true;
     process.stderr.write(`Received ${signal}, shutting down...\n`);
     server.close(() => {
-      void store
-        .close()
+      void Promise.all([store.close(), reportDelivery?.close()])
         .catch(() => undefined)
         .finally(() => process.exit(0));
     });

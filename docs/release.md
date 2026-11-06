@@ -87,3 +87,9 @@ Deploy the repository to Railway. The hosted MCP service's settings live in `.ra
 For desktop MCP clients that should upload signup evidence files, set `SULVO_SIGNUP_UPLOAD_ROOT` in the local MCP client environment. Do not set it on the hosted audit backend unless that backend also intentionally hosts local evidence files.
 
 After deploy, use the Railway service URL plus `/v1/publisher-revenue-audits` as `SULVO_AUDIT_API_URL` in CLI/MCP client configs.
+
+## Optional diagnostic PDF email delivery
+
+Hosted MCP 0.4.0 uses the existing SendGrid transactional sender. Configure `SULVO_REPORT_SENDGRID_KEY` with mail.send permission, `SULVO_REPORT_FROM_EMAIL` with a verified sender, and a random `SULVO_REPORT_HMAC_KEY` of at least 32 characters. The shared `REDIS_URL` is required for quotas and duplicate suppression. All four values are preserved by the Railway IaC partial; keep credentials outside source and logs.
+
+Missing delivery configuration or unavailable Redis disables sending without disabling inline diagnostics. Verify provider acceptance with a controlled mailbox and separately verify actual inbox receipt; a 202 alone is not receipt. A successful release must also confirm that all three public paths have no admin-lead writes, reject old userEmail/unused metric/history arguments, and preserve account OAuth discovery. Publish matching privacy disclosures and a new plugin archive/demo; do not reuse the old sales-lead demo.
