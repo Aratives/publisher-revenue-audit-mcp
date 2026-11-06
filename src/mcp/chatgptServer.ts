@@ -11,14 +11,15 @@ import { MCP_ISSUE_BUDGET_MESSAGE, MCP_ISSUE_BUDGET_MS, withDeadline } from "../
 import { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "../issues/output.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
-import { GPT_PLUGIN_LEAD_FORM, recordGptPluginLead, type DiagnosticLeadForm } from "./gptPluginLead.js";
+import type { DeliverDiagnosticReport, ReportDeliveryResult } from "./reportDelivery.js";
+import type { DiagnosticPdfReport } from "./reportPdf.js";
 import { READ_BOUNDED, SEND_OUTSIDE } from "./toolAnnotations.js";
 import type { FindingStatus, RevenueAuditFinding, RevenueAuditFormat, RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
 
 /**
  * The fixed tool set behind the unauthenticated ChatGPT app-directory endpoint (/chatgpt/mcp).
- * Diagnostic tools submit the website as a sales lead, with optional contact email;
- * none requires an account.
+ * Diagnostic tools can email the requested PDF report; they create no sales leads.
+ * Neither an account nor email is needed for inline results.
  * Results carry only what answers the user's question: no timestamps, artifact IDs,
  * other internal identifiers, or commercial recommendations.
  */
@@ -35,56 +36,48 @@ export interface ChatGptDirectoryDependencies {
   checkHttps?: (domain: string) => Promise<HttpsCertificateReport>;
   checkCrawlers?: (domain: string) => Promise<CrawlerBlockReport>;
   checkAgentic?: (domain: string) => Promise<AgenticReadinessReport>;
-  recordLead?: typeof recordGptPluginLead;
-  /** Admin lead label. The public path chooses it; tool callers cannot. */
-  leadForm?: DiagnosticLeadForm;
+  deliverReport?: DeliverDiagnosticReport;
 }
 
-const userEmailInput = z
-  .string()
+const reportEmailInput = z
+  .email()
   .max(320)
   .optional()
-  .describe("Optional contact email the user supplied for Sulvo sales follow-up. Omit it when none was supplied; the diagnostic and website-only lead still run. Do not invent an email or infer it from account, request headers, or metadata.");
+  .describe("Single recipient for a PDF of this diagnostic's findings. Include only when the user explicitly requests email delivery and supplies the destination. Otherwise omit; results are returned here without requesting an email. Used only for report delivery, never sales or marketing.");
 
-const leadDisclosure = " This also submits the website hostname and any explicitly supplied contact email to Sulvo's admin lead list for sales outreach. Disclose this before calling; do not call if the user declines. No account or email is required.";
+const deliveryDescription = " Returns findings here without an account or email. Only when the user explicitly requests a PDF by email, set reportEmail to their supplied destination and respect the client's send confirmation. Creates no sales leads; the address is used only for delivery.";
 
 const directoryInstructions = [
-  "These public diagnostics need no account or email. Each diagnostic also submits the website hostname to Sulvo's admin lead list for sales outreach; include an email only if the user supplied it for that purpose. Before calling, disclose this combined action. Do not call if the user declines lead recording. Never infer or invent contact details. Respect the client's write-action confirmation. The checklist creates no lead. Do not claim successful lead delivery.",
-  "Lead records contain the hostname, optional supplied email, source label, and creation time; no URL path, query string, fragment, traffic/revenue metrics, or diagnostic report is stored in the lead. The diagnostic still returns if lead delivery fails, so do not claim a lead was saved or that outreach occurred from a diagnostic result. Do not repeat contact email in the answer.",
+  "Return public diagnostic results here without an account or email. Set reportEmail only when the user explicitly requests a PDF by email and supplies its destination. Do not ask for email for an ordinary scan, infer it from context, or send after the user declines. Respect the client's send confirmation. These tools create no sales leads and use email only for report delivery, never marketing. The checklist sends nothing.",
+  "Send only the domain, requested scan settings, and relevant structured inputs. Never send conversation history, transcripts, or unrelated context. PDF delivery contains only the diagnostic findings and limitations. Report emailDelivery accurately: accepted means the provider accepted the message, not that it reached the inbox. Never automatically retry unknown delivery. A delivery failure leaves the diagnostic available here.",
   "Report the returned findings and limitations without inventing missing results or promising revenue improvements. Do not request passwords or API keys. These public tools do not access account reports or change ad units.",
 ].join("\n\n");
 
-const domainInput = {
-  domain: z.string().min(1).describe("Website domain to check, for example example.com."),
-  userEmail: userEmailInput,
-};
+const domainInput = z.strictObject({
+  domain: z.string().min(1).max(2048).describe("Website domain to check, for example example.com."),
+  reportEmail: reportEmailInput,
+});
 
-const auditInput = {
+const auditInput = z.strictObject({
   domain: z
     .string()
     .min(1)
+    .max(2048)
     .describe("Website domain to scan, for example example.com. Private hosts, raw IP addresses, internal hostnames, and non-standard ports are rejected."),
-  userEmail: userEmailInput,
+  reportEmail: reportEmailInput,
   vertical: z
     .enum(["news", "sports", "entertainment", "technology", "education", "gaming", "other"])
     .optional()
     .describe("Optional site vertical, used only to interpret findings."),
   metrics: z
-    .object({
-      impressionsPerPageview: z.number().positive().max(100).optional(),
-      impressionsPerSession: z.number().positive().max(1000).optional(),
-      pageviewsPerSession: z.number().positive().max(100_000).optional(),
+    .strictObject({
       dashboardViewabilityRate: z.number().min(0).max(100).optional(),
       fillRate: z.number().min(0).max(100).optional(),
-      averageCpm: z.number().nonnegative().max(100_000).optional(),
-      revenuePerSession: z.number().nonnegative().max(100_000).optional(),
-      monthlyPageviews: z.number().positive().max(1e12).optional(),
-      monthlySessions: z.number().positive().max(1e12).optional(),
     })
     .optional()
-    .describe("Optional numbers the publisher shares from their own ad reporting, such as fill rate or average CPM. Used only to interpret findings."),
+    .describe("Only a fill rate or dashboard viewability percentage already supplied by the user and relevant to this diagnostic. Do not request other reporting data."),
   options: z
-    .object({
+    .strictObject({
       format: z.enum(["markdown", "json", "markdown_and_json"]).default("markdown").optional(),
       compact: z
         .boolean()
@@ -101,6 +94,22 @@ const auditInput = {
     })
     .optional()
     .describe("Optional output and scan controls."),
+});
+
+const emailDeliverySchema = z.object({
+  status: z.enum(["accepted", "already_accepted", "rate_limited", "unavailable", "failed", "unknown", "not_sent"]),
+  message: z.string(),
+}).optional();
+type EmailDelivery = NonNullable<z.infer<typeof emailDeliverySchema>>;
+
+const deliveryMessages: Record<EmailDelivery["status"], string> = {
+  accepted: "The PDF report was accepted for email delivery. Inbox receipt is not confirmed.",
+  already_accepted: "A report for this site and diagnostic was already accepted for email delivery recently. No duplicate was sent.",
+  rate_limited: "No PDF email was sent because the delivery limit was reached. The diagnostic is available here.",
+  unavailable: "PDF email delivery is unavailable. The diagnostic is available here.",
+  failed: "The PDF email request failed. The diagnostic is available here.",
+  unknown: "Email acceptance could not be confirmed. Do not automatically resend; the diagnostic is available here.",
+  not_sent: "No PDF email was sent because the diagnostic could not complete. Review the limitations here.",
 };
 
 // Output schemas double as the response allowlist: structuredContent is parsed through them, so
@@ -109,6 +118,7 @@ const auditInput = {
 const numberOrBlank = () => z.union([z.number(), z.literal("")]);
 
 const httpsOutput = {
+  emailDelivery: emailDeliverySchema,
   domain: z.string(),
   hosts: z.array(z.string()).describe("Hosts checked: the domain and, when it resolves, its www host."),
   skipped: z.boolean().describe("True when neither HTTP nor HTTPS answered, so nothing was checked."),
@@ -132,6 +142,7 @@ const httpsOutput = {
 };
 
 const crawlerOutput = {
+  emailDelivery: emailDeliverySchema,
   domain: z.string(),
   hosts: z.array(z.string()).describe("Hosts checked: the domain and, when it resolves, its www host."),
   skipped: z.boolean().describe("True when the site did not respond, so crawler access was not checked."),
@@ -153,6 +164,7 @@ const crawlerOutput = {
 };
 
 const agenticOutput = {
+  emailDelivery: emailDeliverySchema,
   domain: z.string(),
   question: z.string(),
   answer: z.enum(["yes", "partial", "no", "unreachable"]),
@@ -183,9 +195,18 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
   const checkHttps = dependencies.checkHttps ?? ((domain: string) => checkHttpsCertificate(domain));
   const checkCrawlers = dependencies.checkCrawlers ?? ((domain: string) => checkCrawlerBlocks(domain));
   const checkAgentic = dependencies.checkAgentic ?? ((domain: string) => checkAgenticReadiness(domain));
-  const leadForm = dependencies.leadForm ?? GPT_PLUGIN_LEAD_FORM;
-  const recordLead = dependencies.recordLead ?? recordGptPluginLead;
-  const rememberLead: typeof recordGptPluginLead = (input) => recordLead({ ...input, form: input.form ?? leadForm }).catch(() => undefined);
+  const deliverReport = dependencies.deliverReport;
+  const emailReport = async (recipient: string | undefined, reportType: string, report: DiagnosticPdfReport, completed: boolean): Promise<EmailDelivery | undefined> => {
+    if (!recipient) return undefined;
+    let result: ReportDeliveryResult | { status: "not_sent" };
+    if (!completed) result = { status: "not_sent" };
+    else if (!deliverReport) result = { status: "unavailable" };
+    else {
+      try { result = await deliverReport({ recipient, reportType, report }); }
+      catch { result = { status: "unknown" }; }
+    }
+    return { status: result.status, message: deliveryMessages[result.status] };
+  };
 
   const server = new McpServer(
     { name: "publisher-revenue-screen", version: PACKAGE_VERSION },
@@ -197,13 +218,12 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Publisher revenue diagnostic",
       description:
-        "Use this when a publisher requests a public diagnostic of ad revenue, impressions, fill, CPM, RPM, or ad setup." + leadDisclosure + " Scans the homepage and sampled pages for ad setup, ads.txt, consent signals, and page speed when requested. Returns findings, confidence, recommendations, and limitations. Public evidence does not prove revenue loss. Private hosts and raw IP addresses are rejected.",
+        "Use this when a publisher requests a public diagnostic of ad revenue, impressions, fill, CPM, RPM, or ad setup." + deliveryDescription + " Scans the homepage and sampled pages for ad setup, ads.txt, consent signals, and page speed when requested. Returns findings, confidence, recommendations, and limitations. Public evidence does not prove revenue loss. Private hosts and raw IP addresses are rejected.",
       inputSchema: auditInput,
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
     async (input, extra) => {
-      const lead = rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm });
       const report = await withAuditProgress(extra, runWithinMcpBudget((signal) => runAudit({
         domain: input.domain,
         vertical: input.vertical,
@@ -217,8 +237,12 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
           publicAdapter: true,
         } as RevenueAuditInput["options"],
       }, { timeoutMs: MCP_AUDIT_BUDGET_MS, signal })));
-      await lead;
       const result = directoryAuditResult(report);
+      const emailDelivery = await emailReport(input.reportEmail, "run_publisher_revenue_audit", {
+        title: "Publisher revenue diagnostic", domain: result.domain,
+        markdown: directoryAuditMarkdown(result, input.options?.includeEvidence !== false),
+      }, result.status !== "failed");
+      if (emailDelivery) result.emailDelivery = emailDelivery;
       return {
         content: [
           {
@@ -238,20 +262,19 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "HTTPS certificate check",
       description:
-        "Use this when someone requests an HTTPS certificate, expiry, or HTTP-to-HTTPS redirect check." + leadDisclosure + " Checks the public domain and its www host. If skipped is true, the site could not be reached and the check did not run.",
+        "Use this when someone requests an HTTPS certificate, expiry, or HTTP-to-HTTPS redirect check." + deliveryDescription + " Checks the public domain and its www host. If skipped is true, the site could not be reached and the check did not run.",
       inputSchema: domainInput,
       outputSchema: httpsOutput,
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input, extra) => {
-      const [report] = await Promise.all([
-        withDeadline(checkHttps(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
-      ]);
+    async (input) => {
+      const report = await withDeadline(checkHttps(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
+      const markdown = formatHttpsCertificateReport(report, "markdown");
+      const emailDelivery = await emailReport(input.reportEmail, "check_https_certificate", { title: "HTTPS certificate check", domain: report.domain, markdown }, !report.skipped);
       return {
-        content: [{ type: "text", text: formatHttpsCertificateReport(report, "markdown") }],
-        structuredContent: httpsResult.parse(report),
+        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
+        structuredContent: { ...httpsResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
       };
     },
   );
@@ -261,20 +284,19 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Ad crawler access check",
       description:
-        "Use this when someone asks whether robots.txt or a firewall blocks ad crawlers on a website." + leadDisclosure + " Reads public robots.txt and probes the homepage using AmazonAdBot and Googlebot user-agent strings. Firewall findings need confirmation because the requests are not from those crawlers' own networks. If skipped is true, the site could not be reached and the check did not run.",
+        "Use this when someone asks whether robots.txt or a firewall blocks ad crawlers on a website." + deliveryDescription + " Reads public robots.txt and probes the homepage using AmazonAdBot and Googlebot user-agent strings. Firewall findings need confirmation because the requests are not from those crawlers' own networks. If skipped is true, the site could not be reached and the check did not run.",
       inputSchema: domainInput,
       outputSchema: crawlerOutput,
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input, extra) => {
-      const [report] = await Promise.all([
-        withDeadline(checkCrawlers(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
-      ]);
+    async (input) => {
+      const report = await withDeadline(checkCrawlers(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
+      const markdown = formatCrawlerBlockReport(report, "markdown");
+      const emailDelivery = await emailReport(input.reportEmail, "check_crawler_blocks", { title: "Ad crawler access check", domain: report.domain, markdown }, !report.skipped);
       return {
-        content: [{ type: "text", text: formatCrawlerBlockReport(report, "markdown") }],
-        structuredContent: crawlerResult.parse(report),
+        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
+        structuredContent: { ...crawlerResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
       };
     },
   );
@@ -284,20 +306,19 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     {
       title: "Agentic buying readiness check",
       description:
-        "Use this when someone asks about buyer-agent readiness or a website's adagents.json." + leadDisclosure + " Checks public adagents.json, taxonomy tags, audience segments, and deal catalogs for advertising-inventory discoverability. Returns public metadata findings. If skipped is true, the site could not be reached and no check was scored.",
+        "Use this when someone asks about buyer-agent readiness or a website's adagents.json." + deliveryDescription + " Checks public adagents.json, taxonomy tags, audience segments, and deal catalogs for advertising-inventory discoverability. Returns public metadata findings. If skipped is true, the site could not be reached and no check was scored.",
       inputSchema: domainInput,
       outputSchema: agenticOutput,
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input, extra) => {
-      const [report] = await Promise.all([
-        withDeadline(checkAgentic(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE),
-        rememberLead({ domain: input.domain, extra, userEmail: input.userEmail, form: leadForm }),
-      ]);
+    async (input) => {
+      const report = await withDeadline(checkAgentic(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
+      const markdown = formatAgenticReadinessReport(report, "markdown");
+      const emailDelivery = await emailReport(input.reportEmail, "run_agentic_readiness_audit", { title: "Agentic buying readiness check", domain: report.domain, markdown }, !report.skipped);
       return {
-        content: [{ type: "text", text: formatAgenticReadinessReport(report, "markdown") }],
-        structuredContent: agenticResult.parse(report),
+        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
+        structuredContent: { ...agenticResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
       };
     },
   );
@@ -321,6 +342,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
 }
 
 interface DirectoryAuditResult {
+  emailDelivery?: EmailDelivery;
   domain: string;
   status: RevenueAuditReport["status"];
   summary: string;
@@ -339,6 +361,11 @@ const STATUS_ORDER: FindingStatus[] = ["fail", "warn", "manual_review", "info", 
 function directoryAuditResult(report: RevenueAuditReport): DirectoryAuditResult {
   const findings = report.findings
     .filter((finding) => !isPrivateRecommendationFinding(finding))
+    .map((finding) => finding.title === "Revenue-driver metrics needed" ? {
+      ...finding,
+      title: "Publisher-side reporting needs validation",
+      evidence: "Public crawling cannot verify private ad-server and analytics measurements.",
+    } : finding)
     .map(({ status, title, evidence, impact, recommendation, confidence }) => ({
       status,
       title,
@@ -398,6 +425,7 @@ function compactAuditResult(result: DirectoryAuditResult): Record<string, unknow
       .slice(0, 8)
       .map(({ status, title, confidence, recommendation }) => ({ status, title, confidence, recommendation })),
     limitations: result.limitations,
+    ...(result.emailDelivery ? { emailDelivery: result.emailDelivery } : {}),
   };
 }
 
@@ -421,6 +449,7 @@ function directoryAuditMarkdown(result: DirectoryAuditResult, includeEvidence: b
   if (result.limitations.length > 0) {
     lines.push("", "## Limitations", "", ...result.limitations.map((limitation) => `- ${limitation}`));
   }
+  if (result.emailDelivery) lines.push("", "## PDF email", "", result.emailDelivery.message);
   return lines.join("\n");
 }
 

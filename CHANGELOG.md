@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Replace sales-lead recording on every anonymous diagnostic endpoint with optional, explicitly requested PDF report email. Ordinary scans need no email and create no leads.
+- Remove the old contact-email and unused metric fields; reject unrelated/history inputs. Retain only diagnostic-relevant fill/viewability percentages, site vertical and scan controls.
+- Generate PDFs from public findings in memory; send via SendGrid with tracking disabled, shared Redis quotas and duplicate suppression. Report provider acceptance and failures accurately; preserve inline results. Account OAuth is unchanged.
+
 ## Unreleased
 
 - Public diagnostics are also mounted at `/grok-bot/mcp` and `/grok/mcp`. They need no account. A website check from those paths files the admin lead as `grok bot` or `grok plugin`. `/chatgpt/mcp` stays `GPT plugin`. The label comes from the path. Account tools on `/mcp` do not file that lead.

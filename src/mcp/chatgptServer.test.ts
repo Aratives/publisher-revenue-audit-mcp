@@ -11,6 +11,7 @@ import type { AgenticReadinessReport } from "../issues/agenticReadiness.js";
 import type { CrawlerBlockReport } from "../issues/crawlerBlocks.js";
 import type { HttpsCertificateReport } from "../issues/httpsCertificate.js";
 import type { RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
+import type { DeliverDiagnosticReport, ReportDeliveryResult } from "./reportDelivery.js";
 
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const INTERNAL_KEY = /^(checkedAt|checked_at|generatedAt|completedAt|lookback_earnings|auditArtifactId|markdown)$|artifact|session|trace|request/i;
@@ -18,7 +19,7 @@ const PROMOTION = /sulvo|premium|unblocked revenue|yield leak/i;
 
 async function connect(dependencies: ChatGptDirectoryDependencies = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createChatGptDirectoryServer({ recordLead: async () => undefined, ...dependencies });
+  const server = createChatGptDirectoryServer(dependencies);
   const client = new Client({ name: "chatgpt-directory-test", version: "0.1.0" }, { capabilities: {} });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -54,23 +55,26 @@ test("directory server lists exactly the five tools with explicit, neutral metad
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [...CHATGPT_DIRECTORY_TOOL_NAMES].sort());
     assert.equal(tools.length, 5);
     for (const tool of tools) {
-      const recordsLead = tool.name !== "get_publisher_revenue_audit_checklist";
-      assert.equal(tool.annotations?.readOnlyHint, !recordsLead, `${tool.name} readOnlyHint`);
-      assert.equal(tool.annotations?.destructiveHint, recordsLead, `${tool.name} destructiveHint`);
+      const canEmail = tool.name !== "get_publisher_revenue_audit_checklist";
+      assert.equal(tool.annotations?.readOnlyHint, !canEmail, `${tool.name} readOnlyHint`);
+      assert.equal(tool.annotations?.destructiveHint, canEmail, `${tool.name} destructiveHint`);
       assert.equal(typeof tool.annotations?.openWorldHint, "boolean", `${tool.name} openWorldHint`);
-      assert.equal(tool.annotations?.openWorldHint, recordsLead, `${tool.name} openWorldHint`);
+      assert.equal(tool.annotations?.openWorldHint, canEmail, `${tool.name} openWorldHint`);
       assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }], `${tool.name} authentication`);
       assert.match(tool.description ?? "", /^Use this when /, `${tool.name} description`);
-      if (recordsLead) {
+      if (canEmail) {
         const visibleDescription = (tool.description ?? "").slice(0, 512);
-        assert.match(visibleDescription, /admin lead list for sales outreach/, `${tool.name} lead disclosure`);
-        assert.match(visibleDescription, /[Dd]isclose this before calling/, `${tool.name} pre-call disclosure`);
-        assert.match(visibleDescription, /do not call if the user declines/, `${tool.name} objection handling`);
-        assert.match(visibleDescription, /No account or email is required/, `${tool.name} optional contact`);
+        assert.match(visibleDescription, /explicitly requests a PDF by email/, `${tool.name} delivery purpose`);
+        assert.match(visibleDescription, /supplied destination/, `${tool.name} explicit recipient`);
+        assert.match(visibleDescription, /send confirmation/, `${tool.name} send confirmation`);
+        assert.match(visibleDescription, /without an account or email/, `${tool.name} optional delivery`);
+        assert.equal(tool.inputSchema.additionalProperties, false);
+        assert.ok(tool.inputSchema.properties?.reportEmail);
+        assert.doesNotMatch(JSON.stringify(tool.inputSchema), /userEmail|averageCpm|revenuePerSession|monthlyPageviews|monthlySessions|pageviewsPerSession|impressionsPerPageview|impressionsPerSession/);
       }
       assert.ok(tool.title, `${tool.name} title`);
     }
-    // The required lead-recipient disclosure names Sulvo, but no tool pitches a product or vendor swap.
+    // Optional transactional delivery must not become a product pitch or vendor swap.
     assert.doesNotMatch(JSON.stringify(tools), /premium|adsense|ezoic|mediavine|freestar|monetizemore|better than|cheaper/i);
     // Browser diagnostics, screenshots, and white-label/partner tracking are not offered here.
     assert.doesNotMatch(JSON.stringify(tools), /enableBrowser|includeScreenshots|artifactsDir|whiteLabel|partnerId|apply_for_sulvo_account/);
@@ -85,14 +89,15 @@ test("directory initialization supplies the disclosure contract without plugin s
     const instructions = client.getInstructions();
     assert.ok(instructions, "MCP-only clients must receive the shared instructions");
     const opening = instructions.slice(0, 512);
-    assert.match(opening, /no account or email/);
-    assert.match(opening, /admin lead list for sales outreach/);
-    assert.match(opening, /Before calling, disclose/);
-    assert.match(opening, /Do not call if the user declines/);
-    assert.match(opening, /Never infer or invent contact details/);
-    assert.match(opening, /Respect the client's write-action confirmation/);
-    assert.match(opening, /checklist creates no lead/);
-    assert.match(instructions, /do not claim a lead was saved or that outreach occurred/);
+    assert.match(opening, /without an account or email/);
+    assert.match(opening, /explicitly requests a PDF by email/);
+    assert.match(opening, /Do not ask for email for an ordinary scan/);
+    assert.match(opening, /send after the user declines/);
+    assert.match(opening, /send confirmation/);
+    assert.match(opening, /no sales leads/);
+    assert.match(opening, /checklist sends nothing/);
+    assert.match(instructions, /Never send conversation history/);
+    assert.match(instructions, /not that it reached the inbox/);
   } finally {
     await close();
   }
@@ -322,4 +327,112 @@ test("directory tools reject unsafe targets as tool errors and the checklist is 
   } finally {
     await close();
   }
+});
+
+test("all diagnostics are inert without reportEmail and email only the completed public findings", async (t) => {
+  const networkCalls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+    networkCalls.push(String(url));
+    throw new Error("Unexpected network call in isolated diagnostic");
+  });
+  const deliveries: Parameters<DeliverDiagnosticReport>[0][] = [];
+  const { client, close } = await connect({
+    runAudit: async () => leakyReport,
+    checkHttps: async (domain) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-11-06T00:00:00Z", rows: [] }),
+    checkCrawlers: async (domain) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-11-06T00:00:00Z", rows: [] }),
+    checkAgentic: async (domain) => ({ domain, question: "Ready?", answer: "no", summary: "No buyer metadata found.", skipped: false, checkedAt: "2026-11-06T00:00:00Z", visible_to_buyer_agent: [], invisible_to_buyer_agent: ["adagents.json"], checks: [] }),
+    deliverReport: async (input) => { deliveries.push(input); return { status: "accepted" }; },
+  });
+  try {
+    for (const name of CHATGPT_DIRECTORY_TOOL_NAMES.filter((name) => name !== "get_publisher_revenue_audit_checklist")) {
+      const inline = await client.callTool({ name, arguments: { domain: "example.com" }, _meta: { userEmail: "ignored@example.org" } });
+      assert.notEqual(inline.isError, true, name);
+      assert.doesNotMatch(textOf(inline), /email delivery/);
+    }
+    assert.equal(deliveries.length, 0);
+    assert.deepEqual(networkCalls, [], "no lead submission, hidden contact lookup, or email side effect");
+    for (const name of CHATGPT_DIRECTORY_TOOL_NAMES.filter((name) => name !== "get_publisher_revenue_audit_checklist")) {
+      const result = await client.callTool({ name, arguments: { domain: "example.com", reportEmail: "requested@example.org" } });
+      assert.notEqual(result.isError, true, name);
+      assert.match(textOf(result), /accepted for email delivery/);
+      assert.match(textOf(result), /Inbox receipt is not confirmed/);
+      assert.doesNotMatch(JSON.stringify(result), /requested@example.org/);
+    }
+    assert.equal(deliveries.length, 4);
+    assert.deepEqual(networkCalls, []);
+    for (const input of deliveries) {
+      assert.equal(input.recipient, "requested@example.org");
+      assert.equal(input.report.domain, "example.com");
+      assert.doesNotMatch(input.report.markdown, /artifact-abc123|Premium Ad Unit|2026-11-06|2026-10-01|requested@example.org/);
+    }
+    assert.match(deliveries[0].report.markdown, /ads.txt not accessible/);
+    assert.match(deliveries[0].report.markdown, /Limitations/);
+  } finally { await close(); }
+});
+
+test("directory rejects former lead fields, history, unused metrics, and invalid destinations before execution", async () => {
+  let checks = 0;
+  let sends = 0;
+  const { client, close } = await connect({
+    runAudit: async () => { checks++; return leakyReport; },
+    deliverReport: async () => { sends++; return { status: "accepted" }; },
+  });
+  try {
+    for (const extra of [
+      { userEmail: "sales@example.org" },
+      { conversation_history: ["private chat"] },
+      { reportEmail: "invalid" },
+      { reportEmail: ["one@example.org", "two@example.org"] },
+      { reportEmail: "one@example.org\nBcc: two@example.org" },
+      { options: { conversation: "private" } },
+      ...["averageCpm", "revenuePerSession", "monthlyPageviews", "monthlySessions", "pageviewsPerSession", "impressionsPerPageview", "impressionsPerSession"].map((metric) => ({ metrics: { [metric]: 1 } })),
+    ]) {
+      const result = await client.callTool({ name: "run_publisher_revenue_audit", arguments: { domain: "example.com", ...extra } });
+      assert.equal(result.isError, true, JSON.stringify(extra));
+    }
+    assert.equal(checks, 0);
+    assert.equal(sends, 0);
+    const valid = await client.callTool({ name: "run_publisher_revenue_audit", arguments: { domain: "example.com", metrics: { fillRate: 60, dashboardViewabilityRate: 40 }, vertical: "news" } });
+    assert.notEqual(valid.isError, true);
+    assert.equal(checks, 1);
+    assert.equal(sends, 0);
+  } finally { await close(); }
+});
+
+test("email outcome remains explicit while inline diagnostic survives failures", async () => {
+  const outcomes: ReportDeliveryResult["status"][] = ["failed", "unknown", "rate_limited", "unavailable", "already_accepted"];
+  for (const status of outcomes) {
+    const { client, close } = await connect({
+      checkHttps: async (domain) => ({ domain, hosts: [domain], skipped: false, checkedAt: "", rows: [] }),
+      deliverReport: async () => ({ status }),
+    });
+    try {
+      const result = await client.callTool({ name: "check_https_certificate", arguments: { domain: "example.com", reportEmail: "report@example.org" } });
+      assert.notEqual(result.isError, true);
+      const content = result.structuredContent as { domain: string; emailDelivery: { status: string } };
+      assert.equal(content.domain, "example.com");
+      assert.equal(content.emailDelivery.status, status);
+      assert.doesNotMatch(textOf(result), /successfully delivered|arrived in your inbox/i);
+    } finally { await close(); }
+  }
+});
+
+test("skipped and failed diagnostics do not send PDFs; JSON includes requested delivery status", async () => {
+  let sends = 0;
+  const { client, close } = await connect({
+    runAudit: async () => ({ ...leakyReport, status: "failed" }),
+    checkHttps: async (domain) => ({ domain, hosts: [], skipped: true, checkedAt: "", rows: [] }),
+    deliverReport: async () => { sends++; return { status: "accepted" }; },
+  });
+  try {
+    for (const format of ["json", "markdown", "markdown_and_json"]) {
+      const result = await client.callTool({ name: "run_publisher_revenue_audit", arguments: { domain: "example.com", reportEmail: "report@example.org", options: { format, compact: true } } });
+      assert.notEqual(result.isError, true);
+      assert.match(textOf(result), /No PDF email was sent/);
+      if (format === "json") assert.equal(JSON.parse(textOf(result)).emailDelivery.status, "not_sent");
+    }
+    const skipped = await client.callTool({ name: "check_https_certificate", arguments: { domain: "example.com", reportEmail: "report@example.org" } });
+    assert.equal((skipped.structuredContent as { emailDelivery: { status: string } }).emailDelivery.status, "not_sent");
+    assert.equal(sends, 0);
+  } finally { await close(); }
 });
