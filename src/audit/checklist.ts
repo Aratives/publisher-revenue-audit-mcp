@@ -1,6 +1,8 @@
 export interface AuditChecklistOptions {
   /** Default true. False drops the lines that only apply when live browser diagnostics run. */
   includeBrowserChecks?: boolean;
+  /** Directory tools accept only fill and viewability figures supplied for the check. */
+  limitedMetrics?: boolean;
 }
 
 export function getAuditChecklist(options: AuditChecklistOptions = {}): string {
@@ -29,7 +31,9 @@ export function getAuditChecklist(options: AuditChecklistOptions = {}): string {
           "- Rendered Prebid auction health: wrapper version, bidder timeout, price granularity, floors configured, ad-unit and bidder counts, how many bidders returned bids, and user-ID/EID counts",
         ]
       : []),
-    "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
+    options.limitedMetrics
+      ? "- Optional relevant figures already supplied by the user: dashboard fill rate and viewability percentage"
+      : "- Optional caller-supplied revenue-driver inputs: ad density, page depth, dashboard viewability/fill balance, and session depth",
     "- Policy and trust signals: legal pages, restricted keywords, thin content, and social/contact links for manual review",
     "",
     "Interpretation notes:",

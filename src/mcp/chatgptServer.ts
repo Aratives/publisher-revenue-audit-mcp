@@ -334,7 +334,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     },
     async () => ({
       // Browser diagnostics are not offered on this endpoint, so the checklist omits them.
-      content: [{ type: "text", text: getAuditChecklist({ includeBrowserChecks: false }) }],
+      content: [{ type: "text", text: getAuditChecklist({ includeBrowserChecks: false, limitedMetrics: true }) }],
     }),
   );
 

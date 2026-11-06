@@ -323,6 +323,8 @@ test("directory tools reject unsafe targets as tool errors and the checklist is 
     assert.match(text, /ads\.txt accessibility/);
     // Browser diagnostics are not offered on this endpoint, so the checklist must not claim them.
     assert.doesNotMatch(text, /Rendered ad-like slot|Live browser samples/);
+    assert.doesNotMatch(text, /session depth|page depth|caller-supplied revenue-driver/);
+    assert.match(text, /already supplied by the user: dashboard fill rate and viewability/);
     assert.doesNotMatch(text, PROMOTION);
   } finally {
     await close();
