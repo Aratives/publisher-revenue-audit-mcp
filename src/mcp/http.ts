@@ -224,6 +224,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       resource: accountIssuer,
       authorization_servers: [accountIssuer],
       scopes_supported: scopesSupported,
+      bearer_methods_supported: ["header"],
       resource_name: resourceName,
     };
     const sendAccountAuth = (_req: Request, res: Response) => {

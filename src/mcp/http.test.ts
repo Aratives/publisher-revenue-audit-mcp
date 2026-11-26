@@ -472,8 +472,9 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
     }
     const accountResource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
     assert.equal(accountResource.status, 200);
-    const accountResourceBody = (await accountResource.json()) as { authorization_servers?: string[] };
+    const accountResourceBody = (await accountResource.json()) as { authorization_servers?: string[]; bearer_methods_supported?: string[] };
     assert.deepEqual(accountResourceBody.authorization_servers, ["http://localhost/mcp"]);
+    assert.deepEqual(accountResourceBody.bearer_methods_supported, ["header"]);
     const accountAuth = await fetch(`${base}/.well-known/oauth-authorization-server/mcp`);
     assert.equal(accountAuth.status, 200);
     const accountAuthBody = (await accountAuth.json()) as { issuer?: string; authorization_endpoint?: string; response_types_supported?: string[]; code_challenge_methods_supported?: string[]; registration_endpoint?: string };
