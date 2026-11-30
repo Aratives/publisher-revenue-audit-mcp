@@ -41,6 +41,7 @@ import "./mcp/reportDelivery.test.js";
 import "./mcp/onboardingTools.test.js";
 import "./mcp/nextActionVocabulary.test.js";
 import "./mcp/http.test.js";
+import "./mcp/mcpRunLogger.test.js";
 import "./mcp/sulvoOAuthProvider.test.js";
 import "./mcp/redisStore.test.js";
 import "./publicPackageCheck.test.js";

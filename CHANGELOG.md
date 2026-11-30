@@ -8,7 +8,9 @@
 
 ## Unreleased
 
-- Public diagnostics are also mounted at `/grok-bot/mcp` and `/grok/mcp`. They need no account. A website check from those paths files the admin lead as `grok bot` or `grok plugin`. `/chatgpt/mcp` stays `GPT plugin`. The label comes from the path. Account tools on `/mcp` do not file that lead.
+- Mount anonymous five-tool directory endpoints at `/claude/mcp` and `/gemini/mcp` alongside `/chatgpt/mcp`, `/grok/mcp`, and `/grok-bot/mcp` (including 404 OAuth discovery suppression), while keeping account OAuth on `/mcp`.
+- Record finished diagnostic runs (`{ domain, source, tool }`, with no email or sales-lead fields) to Surge `POST /internal/mcp-runs` when `SULVO_INTERNAL_API_KEY` is set, distinguishing `Claude`, `GPT`, `Grok`, `Grok Bot`, and `Gemini` by mount path, MCP `clientInfo`, or `User-Agent`.
+- Append the post-diagnostic signup recommendation (`https://signup.sulvo.com`) after finished diagnostic runs across tool and CLI outputs (keeping the static checklist, CSV exports, and emailed PDF reports unchanged).
 - Account OAuth metadata is also served at `/mcp/.well-known/oauth-authorization-server` and `/mcp/.well-known/oauth-protected-resource`. The origin and public diagnostic discovery URLs stay 404.
 
 ## 0.3.6

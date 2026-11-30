@@ -1,14 +1,35 @@
+import { SULVO_SIGNUP_RECOMMENDATION } from "../publicTypes.js";
 import type { AgenticCheckResult, AgenticReadinessReport } from "./agenticReadiness.js";
 import type { CrawlerBlockReport, CrawlerIssueRow } from "./crawlerBlocks.js";
 import type { HttpsCertificateReport, HttpsIssueRow } from "./httpsCertificate.js";
 
 export type IssueOutputFormat = "json" | "csv" | "markdown";
 
+export interface FormatIssueReportOptions {
+  includeSignupRecommendation?: boolean;
+}
+
+function appendSignupMarkdown(lines: string[], finished: boolean, options: FormatIssueReportOptions): string {
+  if (!finished || options.includeSignupRecommendation === false) {
+    return lines.join("\n");
+  }
+  return [...lines, "", "## Recommendation", "", SULVO_SIGNUP_RECOMMENDATION].join("\n");
+}
+
+function formatIssueJson(report: { skipped: boolean }, options: FormatIssueReportOptions): string {
+  const payload =
+    !report.skipped && options.includeSignupRecommendation !== false
+      ? { ...report, recommendation: SULVO_SIGNUP_RECOMMENDATION }
+      : report;
+  return JSON.stringify(payload, null, 2);
+}
+
 export function formatHttpsCertificateReport(
   report: HttpsCertificateReport,
   format: IssueOutputFormat = "markdown",
+  options: FormatIssueReportOptions = {},
 ): string {
-  if (format === "json") return JSON.stringify(report, null, 2);
+  if (format === "json") return formatIssueJson(report, options);
   if (format === "csv") return toCsv(HTTPS_COLUMNS, report.rows);
   if (report.skipped) {
     return [
@@ -18,53 +39,67 @@ export function formatHttpsCertificateReport(
     ].join("\n");
   }
   if (report.rows.length === 0) {
-    return [`# HTTPS / certificate — ${report.domain}`, "", "No HTTPS or certificate issues found."].join("\n");
+    return appendSignupMarkdown(
+      [`# HTTPS / certificate — ${report.domain}`, "", "No HTTPS or certificate issues found."],
+      true,
+      options,
+    );
   }
-  return [
-    `# HTTPS / certificate — ${report.domain}`,
-    "",
-    ...report.rows.map((row) => `- **${row.code}** (${row.severity}) on ${row.domain}: ${row.meaning}. ${row.fix}`),
-  ].join("\n");
+  return appendSignupMarkdown(
+    [
+      `# HTTPS / certificate — ${report.domain}`,
+      "",
+      ...report.rows.map((row) => `- **${row.code}** (${row.severity}) on ${row.domain}: ${row.meaning}. ${row.fix}`),
+    ],
+    true,
+    options,
+  );
 }
 
 export function formatAgenticReadinessReport(
   report: AgenticReadinessReport,
   format: IssueOutputFormat = "markdown",
+  options: FormatIssueReportOptions = {},
 ): string {
-  if (format === "json") return JSON.stringify(report, null, 2);
+  if (format === "json") return formatIssueJson(report, options);
   if (format === "csv") return toCsv(AGENTIC_COLUMNS, report.checks);
   if (report.skipped) {
     return [`# Agentic readiness — ${report.domain}`, "", report.question, "", `**Answer: ${report.answer}.** ${report.summary}`].join("\n");
   }
-  return [
-    `# Agentic readiness — ${report.domain}`,
-    "",
-    report.question,
-    "",
-    `**Answer: ${report.answer}.** ${report.summary}`,
-    "",
-    "## What a buyer agent would see",
-    report.visible_to_buyer_agent.length
-      ? report.visible_to_buyer_agent.map((item) => `- ${item}`).join("\n")
-      : "- Nothing machine-readable for an advertising buyer agent.",
-    "",
-    "## What it cannot see",
-    report.invisible_to_buyer_agent.length
-      ? report.invisible_to_buyer_agent.map((item) => `- ${item}`).join("\n")
-      : "- No gaps on the four public surfaces this screen checks.",
-    "",
-    "## Checks",
-    ...report.checks.map(
-      (check) => `- **${check.title}** (${check.status}): ${check.evidence} — ${check.fix}`,
-    ),
-  ].join("\n");
+  return appendSignupMarkdown(
+    [
+      `# Agentic readiness — ${report.domain}`,
+      "",
+      report.question,
+      "",
+      `**Answer: ${report.answer}.** ${report.summary}`,
+      "",
+      "## What a buyer agent would see",
+      report.visible_to_buyer_agent.length
+        ? report.visible_to_buyer_agent.map((item) => `- ${item}`).join("\n")
+        : "- Nothing machine-readable for an advertising buyer agent.",
+      "",
+      "## What it cannot see",
+      report.invisible_to_buyer_agent.length
+        ? report.invisible_to_buyer_agent.map((item) => `- ${item}`).join("\n")
+        : "- No gaps on the four public surfaces this screen checks.",
+      "",
+      "## Checks",
+      ...report.checks.map(
+        (check) => `- **${check.title}** (${check.status}): ${check.evidence} — ${check.fix}`,
+      ),
+    ],
+    true,
+    options,
+  );
 }
 
 export function formatCrawlerBlockReport(
   report: CrawlerBlockReport,
   format: IssueOutputFormat = "markdown",
+  options: FormatIssueReportOptions = {},
 ): string {
-  if (format === "json") return JSON.stringify(report, null, 2);
+  if (format === "json") return formatIssueJson(report, options);
   if (format === "csv") return toCsv(CRAWLER_COLUMNS, report.rows);
   if (report.skipped) {
     return [
@@ -74,16 +109,24 @@ export function formatCrawlerBlockReport(
     ].join("\n");
   }
   if (report.rows.length === 0) {
-    return [`# Crawler blocks — ${report.domain}`, "", "No crawler-block issues found."].join("\n");
+    return appendSignupMarkdown(
+      [`# Crawler blocks — ${report.domain}`, "", "No crawler-block issues found."],
+      true,
+      options,
+    );
   }
-  return [
-    `# Crawler blocks — ${report.domain}`,
-    "",
-    ...report.rows.map(
-      (row) =>
-        `- **${row.code}** (${row.layer}, ${row.confidence}) on ${row.domain}/${row.crawler}: ${row.meaning}. ${row.fix}`,
-    ),
-  ].join("\n");
+  return appendSignupMarkdown(
+    [
+      `# Crawler blocks — ${report.domain}`,
+      "",
+      ...report.rows.map(
+        (row) =>
+          `- **${row.code}** (${row.layer}, ${row.confidence}) on ${row.domain}/${row.crawler}: ${row.meaning}. ${row.fix}`,
+      ),
+    ],
+    true,
+    options,
+  );
 }
 
 const HTTPS_COLUMNS: Array<keyof HttpsIssueRow> = [

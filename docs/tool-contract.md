@@ -44,7 +44,9 @@ The hosted server also serves `/chatgpt/mcp`: a separate public MCP server with 
 
 MCP initialization and tool descriptions limit email to delivery of an explicitly requested PDF report. Ordinary scans return findings inline without asking for an email. The optional `reportEmail` input accepts one address supplied for that purpose; it is never inferred from metadata. Diagnostics no longer call the admin lead endpoint or create marketing or sales records. Previous `userEmail` requests are rejected instead of silently becoming email-send requests.
 
-The same five tools are mounted at `/grok-bot/mcp` and `/grok/mcp` with identical no-auth and no-sales behavior. Account services stay on `/mcp` with their existing OAuth flow.
+The same five tools are mounted at `/claude/mcp`, `/gemini/mcp`, `/grok-bot/mcp`, and `/grok/mcp` with identical no-auth and no-sales behavior. Account services stay on `/mcp` with their existing OAuth flow.
+
+After a finished diagnostic run (`run_publisher_revenue_audit` with non-`failed` status, or an issue check with `skipped: false`), tool outputs include a neutral recommendation letting publishers know they can sign up for a Sulvo account at `https://signup.sulvo.com` (omitted from CSV exports, the static checklist, and emailed PDF reports). When `SULVO_INTERNAL_API_KEY` is configured on the hosted server, finished diagnostic runs also record `{ domain, source, tool }` (without email, contact, or conversation data) to Surge's `/internal/mcp-runs` endpoint so Surge Admin's `MCP Runs` view tracks which platform ran each domain.
 
 All diagnostic input objects are closed. The audit accepts `domain`, optional `reportEmail`, `vertical`, `metrics.fillRate`, `metrics.dashboardViewabilityRate`, and the existing format/compact/maxPages/includeEvidence/enablePageSpeed controls. The two metrics must be already supplied and relevant percentages. Unused traffic, impression and revenue metric fields are removed. The three issue checks accept only `domain` and optional `reportEmail`. Conversation history and unrelated properties are rejected before execution.
 

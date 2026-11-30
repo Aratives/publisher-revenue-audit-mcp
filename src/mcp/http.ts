@@ -18,6 +18,15 @@ import { type SulvoClientOptions } from "../account/sulvoSession.js";
 import { createAuditHttpRequestHandler, type AuditHttpServerOptions } from "../http.js";
 import { installChatGptDiscovery } from "./chatgptDiscovery.js";
 import { createChatGptDirectoryServer, type ChatGptDirectoryDependencies } from "./chatgptServer.js";
+import {
+  createMcpRunLogger,
+  detectMcpSource,
+  extractInitializeClientInfo,
+  runWithMcpSource,
+  type McpClientInfo,
+  type McpRunSource,
+  type RecordMcpRun,
+} from "./mcpRunLogger.js";
 import { createReportDeliveryService, type DeliverDiagnosticReport } from "./reportDelivery.js";
 import { createServer } from "./server.js";
 import { ACCESS_TOKEN_PREFIX, InMemoryOAuthStore, type OAuthStore } from "./oauthStore.js";
@@ -28,6 +37,8 @@ export const ONBOARDING_SCOPES = ["onboarding:read", "onboarding:write"] as cons
 
 /** Anonymous diagnostics with optional explicitly requested PDF email delivery. */
 export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
+export const CLAUDE_MCP_PATH = "/claude/mcp";
+export const GEMINI_MCP_PATH = "/gemini/mcp";
 export const GROK_BOT_MCP_PATH = "/grok-bot/mcp";
 export const GROK_PLUGIN_MCP_PATH = "/grok/mcp";
 
@@ -146,12 +157,18 @@ export interface McpHttpAppConfig {
    * Defaults to enabled at CHATGPT_MCP_PATH.
    */
   chatgpt?: PublicDirectoryMount & { path?: string } | false;
+  /** Public Claude connector path. Defaults to CLAUDE_MCP_PATH. */
+  claude?: PublicDirectoryMount | false;
+  /** Public Gemini connector path. Defaults to GEMINI_MCP_PATH. */
+  gemini?: PublicDirectoryMount | false;
   /** Public Grok Bot path. Defaults to GROK_BOT_MCP_PATH. */
   grokBot?: PublicDirectoryMount | false;
   /** Public Grok connector path. Defaults to GROK_PLUGIN_MCP_PATH. */
   grokPlugin?: PublicDirectoryMount | false;
   /** One shared transactional sender across every anonymous path and session. */
   deliverReport?: DeliverDiagnosticReport;
+  /** Optional non-PII diagnostic run logger for Surge Admin `MCP Runs`. */
+  recordRun?: RecordMcpRun;
 }
 
 /** Optional directory stubs for isolated transport tests. */
@@ -167,6 +184,12 @@ interface Session {
   lastSeen: number;
   /** MCP path that created the session; the session id is honored on that path only. */
   path: string;
+  /** Platform classification resolved for this session's diagnostic run logging. */
+  source: McpRunSource;
+  /** Optional initialize clientInfo held in memory for fallback source refinement. */
+  clientInfo?: McpClientInfo;
+  /** Initial User-Agent held in memory for fallback source refinement. */
+  userAgent?: string;
 }
 
 /**
@@ -248,6 +271,8 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   if (config.chatgpt !== false) {
     installChatGptDiscovery(app, config.chatgpt?.path ?? CHATGPT_MCP_PATH);
   }
+  if (config.claude !== false) installChatGptDiscovery(app, CLAUDE_MCP_PATH);
+  if (config.gemini !== false) installChatGptDiscovery(app, GEMINI_MCP_PATH);
   if (config.grokBot !== false) installChatGptDiscovery(app, GROK_BOT_MCP_PATH);
   if (config.grokPlugin !== false) installChatGptDiscovery(app, GROK_PLUGIN_MCP_PATH);
 
@@ -457,7 +482,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
    * created on another MCP path (a /mcp session never runs against the directory tool set, or
    * the reverse).
    */
-  const ownedSession = (req: Request, res: Response, path: string): StreamableHTTPServerTransport | undefined => {
+  const ownedSession = (req: Request, res: Response, path: string): Session | undefined => {
     const sessionId = req.headers["mcp-session-id"];
     const session = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
     if (!session || session.path !== path) {
@@ -472,15 +497,26 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       return undefined;
     }
     session.lastSeen = Date.now();
-    return session.transport;
+    return session;
   };
+
+  const chatgptPath = config.chatgpt === false ? CHATGPT_MCP_PATH : (config.chatgpt?.path ?? CHATGPT_MCP_PATH);
 
   const handleMcpPost = (path: string, makeServer: () => McpServer): RequestHandler => async (req, res) => {
     const sessionId = req.headers["mcp-session-id"];
+    const userAgent = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
     if (typeof sessionId === "string" && sessions.has(sessionId)) {
-      const transport = ownedSession(req, res, path);
-      if (!transport) return; // 404 already sent (unknown, other path, or not owned by this principal)
-      await transport.handleRequest(req, res, req.body);
+      const session = ownedSession(req, res, path);
+      if (!session) return; // 404 already sent (unknown, other path, or not owned by this principal)
+      const requestSource =
+        session.source === "Unknown" || (path === chatgptPath && session.source === "GPT")
+          ? detectMcpSource({
+              path: path === chatgptPath ? CHATGPT_MCP_PATH : path,
+              clientInfo: session.clientInfo,
+              userAgent: userAgent ?? session.userAgent,
+            })
+          : session.source;
+      await runWithMcpSource(requestSource, () => session.transport.handleRequest(req, res, req.body));
       return;
     }
     if (!isInitializeRequest(req.body)) {
@@ -497,18 +533,26 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
       return;
     }
     const owner = req.auth ? ownerSubject(req.auth) : undefined;
+    const clientInfo = extractInitializeClientInfo(req.body);
+    const source = detectMcpSource({
+      path: path === chatgptPath ? CHATGPT_MCP_PATH : path,
+      clientInfo,
+      userAgent,
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
-        sessions.set(sid, { transport, owner, lastSeen: Date.now(), path });
+        sessions.set(sid, { transport, owner, lastSeen: Date.now(), path, source, clientInfo, userAgent });
       },
     });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
     try {
-      await makeServer().connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      await runWithMcpSource(source, async () => {
+        await makeServer().connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      });
     } catch {
       // Don't leak a half-open session if init fails; evict it and report cleanly.
       void Promise.resolve(transport.close()).catch(() => undefined);
@@ -519,9 +563,9 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   };
 
   const handleSessionStream = (path: string): RequestHandler => async (req, res) => {
-    const transport = ownedSession(req, res, path);
-    if (!transport) return;
-    await transport.handleRequest(req, res);
+    const session = ownedSession(req, res, path);
+    if (!session) return;
+    await runWithMcpSource(session.source, () => session.transport.handleRequest(req, res));
   };
 
   app.post(mcpPath, express.json(), mcpAuth, handleMcpPost(mcpPath, config.makeServer));
@@ -535,10 +579,20 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   };
 
   const publicDirectory = (mount?: PublicDirectoryMount): (() => McpServer) =>
-    mount?.makeServer ?? (() => createChatGptDirectoryServer({ deliverReport: config.deliverReport, ...mount?.dependencies }));
+    mount?.makeServer ?? (() => createChatGptDirectoryServer({
+      deliverReport: config.deliverReport,
+      recordRun: config.recordRun,
+      ...mount?.dependencies,
+    }));
 
   if (config.chatgpt !== false) {
-    mountAnonymousDirectory(config.chatgpt?.path ?? CHATGPT_MCP_PATH, publicDirectory(config.chatgpt));
+    mountAnonymousDirectory(chatgptPath, publicDirectory(config.chatgpt));
+  }
+  if (config.claude !== false) {
+    mountAnonymousDirectory(CLAUDE_MCP_PATH, publicDirectory(config.claude));
+  }
+  if (config.gemini !== false) {
+    mountAnonymousDirectory(GEMINI_MCP_PATH, publicDirectory(config.gemini));
   }
   if (config.grokBot !== false) {
     mountAnonymousDirectory(GROK_BOT_MCP_PATH, publicDirectory(config.grokBot));
@@ -613,7 +667,14 @@ export function startMcpHttpServer(): void {
   const reportDelivery = apiKey && fromEmail && hmacKey && redisUrl
     ? createReportDeliveryService({ apiKey, fromEmail, hmacKey, redisUrl })
     : undefined;
-  const app = createMcpHttpApp({ provider, issuerUrl, deliverReport: reportDelivery?.deliver, makeServer: () => createServer({ requireAuthInfoKey: true }) });
+  const recordRun = createMcpRunLogger();
+  const app = createMcpHttpApp({
+    provider,
+    issuerUrl,
+    deliverReport: reportDelivery?.deliver,
+    recordRun,
+    makeServer: () => createServer({ requireAuthInfoKey: true, recordRun }),
+  });
   const port = Number(process.env.PORT ?? 8080);
   const server = app.listen(port, () => {
     process.stderr.write(`Sulvo MCP server listening on :${port} (issuer ${issuerUrl.href})\n`);
