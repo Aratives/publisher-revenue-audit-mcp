@@ -11,10 +11,18 @@ import { MCP_ISSUE_BUDGET_MESSAGE, MCP_ISSUE_BUDGET_MS, withDeadline } from "../
 import { formatAgenticReadinessReport, formatCrawlerBlockReport, formatHttpsCertificateReport } from "../issues/output.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
+import type { RecordMcpRun } from "./mcpRunLogger.js";
 import type { DeliverDiagnosticReport, ReportDeliveryResult } from "./reportDelivery.js";
 import type { DiagnosticPdfReport } from "./reportPdf.js";
 import { READ_BOUNDED, SEND_OUTSIDE } from "./toolAnnotations.js";
-import type { FindingStatus, RevenueAuditFinding, RevenueAuditFormat, RevenueAuditInput, RevenueAuditReport } from "../publicTypes.js";
+import {
+  SULVO_SIGNUP_RECOMMENDATION,
+  type FindingStatus,
+  type RevenueAuditFinding,
+  type RevenueAuditFormat,
+  type RevenueAuditInput,
+  type RevenueAuditReport,
+} from "../publicTypes.js";
 
 /**
  * The fixed tool set behind the unauthenticated ChatGPT app-directory endpoint (/chatgpt/mcp).
@@ -37,6 +45,7 @@ export interface ChatGptDirectoryDependencies {
   checkCrawlers?: (domain: string) => Promise<CrawlerBlockReport>;
   checkAgentic?: (domain: string) => Promise<AgenticReadinessReport>;
   deliverReport?: DeliverDiagnosticReport;
+  recordRun?: RecordMcpRun;
 }
 
 const reportEmailInput = z
@@ -119,6 +128,7 @@ const numberOrBlank = () => z.union([z.number(), z.literal("")]);
 
 const httpsOutput = {
   emailDelivery: emailDeliverySchema,
+  recommendation: z.string().optional(),
   domain: z.string(),
   hosts: z.array(z.string()).describe("Hosts checked: the domain and, when it resolves, its www host."),
   skipped: z.boolean().describe("True when neither HTTP nor HTTPS answered, so nothing was checked."),
@@ -143,6 +153,7 @@ const httpsOutput = {
 
 const crawlerOutput = {
   emailDelivery: emailDeliverySchema,
+  recommendation: z.string().optional(),
   domain: z.string(),
   hosts: z.array(z.string()).describe("Hosts checked: the domain and, when it resolves, its www host."),
   skipped: z.boolean().describe("True when the site did not respond, so crawler access was not checked."),
@@ -165,6 +176,7 @@ const crawlerOutput = {
 
 const agenticOutput = {
   emailDelivery: emailDeliverySchema,
+  recommendation: z.string().optional(),
   domain: z.string(),
   question: z.string(),
   answer: z.enum(["yes", "partial", "no", "unreachable"]),
@@ -196,6 +208,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
   const checkCrawlers = dependencies.checkCrawlers ?? ((domain: string) => checkCrawlerBlocks(domain));
   const checkAgentic = dependencies.checkAgentic ?? ((domain: string) => checkAgenticReadiness(domain));
   const deliverReport = dependencies.deliverReport;
+  const recordRun = dependencies.recordRun;
   const emailReport = async (recipient: string | undefined, reportType: string, report: DiagnosticPdfReport, completed: boolean): Promise<EmailDelivery | undefined> => {
     if (!recipient) return undefined;
     let result: ReportDeliveryResult | { status: "not_sent" };
@@ -238,9 +251,10 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
         } as RevenueAuditInput["options"],
       }, { timeoutMs: MCP_AUDIT_BUDGET_MS, signal })));
       const result = directoryAuditResult(report);
+      recordRun?.({ domain: result.domain, tool: "run_publisher_revenue_audit" });
       const emailDelivery = await emailReport(input.reportEmail, "run_publisher_revenue_audit", {
         title: "Publisher revenue diagnostic", domain: result.domain,
-        markdown: directoryAuditMarkdown(result, input.options?.includeEvidence !== false),
+        markdown: directoryAuditMarkdown(result, input.options?.includeEvidence !== false, false),
       }, result.status !== "failed");
       if (emailDelivery) result.emailDelivery = emailDelivery;
       return {
@@ -257,6 +271,35 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
     },
   );
 
+  const runIssueTool = async <TReport extends { domain: string; skipped: boolean }>(options: {
+    tool: "check_https_certificate" | "check_crawler_blocks" | "run_agentic_readiness_audit";
+    title: string;
+    reportEmail: string | undefined;
+    execute: () => Promise<TReport>;
+    formatMarkdown: (report: TReport, includeSignupRecommendation: boolean) => string;
+    stripInternalFields: (report: TReport) => Record<string, unknown>;
+  }) => {
+    const report = await withDeadline(options.execute(), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
+    recordRun?.({ domain: report.domain, tool: options.tool });
+    const pdfMarkdown = options.formatMarkdown(report, false);
+    const emailDelivery = await emailReport(
+      options.reportEmail,
+      options.tool,
+      { title: options.title, domain: report.domain, markdown: pdfMarkdown },
+      !report.skipped,
+    );
+    const interactiveMarkdown = options.formatMarkdown(report, true);
+    const recommendation = !report.skipped ? SULVO_SIGNUP_RECOMMENDATION : undefined;
+    return {
+      content: [{ type: "text" as const, text: interactiveMarkdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
+      structuredContent: {
+        ...options.stripInternalFields(report),
+        ...(recommendation ? { recommendation } : {}),
+        ...(emailDelivery ? { emailDelivery } : {}),
+      },
+    };
+  };
+
   server.registerTool(
     "check_https_certificate",
     {
@@ -268,15 +311,15 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input) => {
-      const report = await withDeadline(checkHttps(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
-      const markdown = formatHttpsCertificateReport(report, "markdown");
-      const emailDelivery = await emailReport(input.reportEmail, "check_https_certificate", { title: "HTTPS certificate check", domain: report.domain, markdown }, !report.skipped);
-      return {
-        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
-        structuredContent: { ...httpsResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
-      };
-    },
+    (input) => runIssueTool({
+      tool: "check_https_certificate",
+      title: "HTTPS certificate check",
+      reportEmail: input.reportEmail,
+      execute: () => checkHttps(input.domain),
+      formatMarkdown: (report, includeSignupRecommendation) =>
+        formatHttpsCertificateReport(report, "markdown", { includeSignupRecommendation }),
+      stripInternalFields: (report) => httpsResult.parse(report),
+    }),
   );
 
   server.registerTool(
@@ -290,15 +333,15 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input) => {
-      const report = await withDeadline(checkCrawlers(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
-      const markdown = formatCrawlerBlockReport(report, "markdown");
-      const emailDelivery = await emailReport(input.reportEmail, "check_crawler_blocks", { title: "Ad crawler access check", domain: report.domain, markdown }, !report.skipped);
-      return {
-        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
-        structuredContent: { ...crawlerResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
-      };
-    },
+    (input) => runIssueTool({
+      tool: "check_crawler_blocks",
+      title: "Ad crawler access check",
+      reportEmail: input.reportEmail,
+      execute: () => checkCrawlers(input.domain),
+      formatMarkdown: (report, includeSignupRecommendation) =>
+        formatCrawlerBlockReport(report, "markdown", { includeSignupRecommendation }),
+      stripInternalFields: (report) => crawlerResult.parse(report),
+    }),
   );
 
   server.registerTool(
@@ -312,15 +355,15 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
       annotations: SEND_OUTSIDE,
       _meta: { securitySchemes: [{ type: "noauth" }] },
     },
-    async (input) => {
-      const report = await withDeadline(checkAgentic(input.domain), MCP_ISSUE_BUDGET_MS, MCP_ISSUE_BUDGET_MESSAGE);
-      const markdown = formatAgenticReadinessReport(report, "markdown");
-      const emailDelivery = await emailReport(input.reportEmail, "run_agentic_readiness_audit", { title: "Agentic buying readiness check", domain: report.domain, markdown }, !report.skipped);
-      return {
-        content: [{ type: "text", text: markdown + (emailDelivery ? `\n\n${emailDelivery.message}` : "") }],
-        structuredContent: { ...agenticResult.parse(report), ...(emailDelivery ? { emailDelivery } : {}) },
-      };
-    },
+    (input) => runIssueTool({
+      tool: "run_agentic_readiness_audit",
+      title: "Agentic buying readiness check",
+      reportEmail: input.reportEmail,
+      execute: () => checkAgentic(input.domain),
+      formatMarkdown: (report, includeSignupRecommendation) =>
+        formatAgenticReadinessReport(report, "markdown", { includeSignupRecommendation }),
+      stripInternalFields: (report) => agenticResult.parse(report),
+    }),
   );
 
   server.registerTool(
@@ -343,6 +386,7 @@ export function createChatGptDirectoryServer(dependencies: ChatGptDirectoryDepen
 
 interface DirectoryAuditResult {
   emailDelivery?: EmailDelivery;
+  recommendation?: string;
   domain: string;
   status: RevenueAuditReport["status"];
   summary: string;
@@ -380,6 +424,7 @@ function directoryAuditResult(report: RevenueAuditReport): DirectoryAuditResult 
     summary: directorySummary(report.domain, report.status, findings),
     findings,
     limitations: report.limitations.filter((limitation) => !/adapter|enableBrowser/i.test(limitation)),
+    ...(report.status !== "failed" ? { recommendation: SULVO_SIGNUP_RECOMMENDATION } : {}),
   };
 }
 
@@ -425,11 +470,12 @@ function compactAuditResult(result: DirectoryAuditResult): Record<string, unknow
       .slice(0, 8)
       .map(({ status, title, confidence, recommendation }) => ({ status, title, confidence, recommendation })),
     limitations: result.limitations,
+    ...(result.recommendation ? { recommendation: result.recommendation } : {}),
     ...(result.emailDelivery ? { emailDelivery: result.emailDelivery } : {}),
   };
 }
 
-function directoryAuditMarkdown(result: DirectoryAuditResult, includeEvidence: boolean): string {
+function directoryAuditMarkdown(result: DirectoryAuditResult, includeEvidence: boolean, includeRecommendation = true): string {
   const lines = [`# Publisher revenue diagnostic: ${result.domain}`, "", `Status: ${result.status}`, "", result.summary];
   const groups: Array<[string, FindingStatus[]]> = [
     ["Issues to check", ["fail", "warn"]],
@@ -448,6 +494,9 @@ function directoryAuditMarkdown(result: DirectoryAuditResult, includeEvidence: b
   }
   if (result.limitations.length > 0) {
     lines.push("", "## Limitations", "", ...result.limitations.map((limitation) => `- ${limitation}`));
+  }
+  if (includeRecommendation && result.recommendation) {
+    lines.push("", "## Recommendation", "", result.recommendation);
   }
   if (result.emailDelivery) lines.push("", "## PDF email", "", result.emailDelivery.message);
   return lines.join("\n");

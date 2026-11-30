@@ -1,7 +1,8 @@
-import type { RevenueAuditFinding, RevenueAuditFormat, RevenueAuditReport } from "../publicTypes.js";
+import { SULVO_SIGNUP_RECOMMENDATION, type RevenueAuditFinding, type RevenueAuditFormat, type RevenueAuditReport } from "../publicTypes.js";
 
 export interface FormatRevenueAuditReportOptions {
   compact?: boolean;
+  includeSignupRecommendation?: boolean;
 }
 
 export function formatRevenueAuditReport(
@@ -9,23 +10,41 @@ export function formatRevenueAuditReport(
   format: RevenueAuditFormat = "markdown",
   options: FormatRevenueAuditReportOptions = {},
 ): string {
+  const recommendation =
+    report.status !== "failed" && options.includeSignupRecommendation !== false
+      ? SULVO_SIGNUP_RECOMMENDATION
+      : undefined;
+  const withRecommendation = (value: Record<string, unknown>): Record<string, unknown> =>
+    recommendation ? { ...value, recommendation } : value;
+
   if (format === "json") {
-    return JSON.stringify(options.compact ? compactReport(report) : report, null, 2);
+    return JSON.stringify(
+      options.compact ? withRecommendation(compactReport(report)) : withRecommendation(report as unknown as Record<string, unknown>),
+      null,
+      2,
+    );
   }
+  const markdownBody = [
+    report.markdown,
+    ...(report.auditArtifactId ? [`Audit artifact ID: \`${report.auditArtifactId}\``] : []),
+    ...(recommendation ? [`## Recommendation\n\n${recommendation}`] : []),
+  ].join("\n\n");
   if (format === "markdown_and_json") {
     return [
-      report.markdown,
+      markdownBody,
       "",
       "## Structured JSON",
       "",
       "```json",
-      JSON.stringify(options.compact ? compactReport(report) : report, null, 2),
+      JSON.stringify(
+        options.compact ? withRecommendation(compactReport(report)) : withRecommendation(report as unknown as Record<string, unknown>),
+        null,
+        2,
+      ),
       "```",
     ].join("\n");
   }
-  return report.auditArtifactId
-    ? `${report.markdown}\n\nAudit artifact ID: \`${report.auditArtifactId}\``
-    : report.markdown;
+  return markdownBody;
 }
 
 function compactReport(report: RevenueAuditReport): Record<string, unknown> {

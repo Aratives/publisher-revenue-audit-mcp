@@ -41,6 +41,7 @@ import { registerIssueTools } from "../issues/register.js";
 import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
+import type { RecordMcpRun } from "./mcpRunLogger.js";
 import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE, WRITE_DESTRUCTIVE } from "./toolAnnotations.js";
 import type { SulvoAccountApplicationOptions, SulvoAccountApplicationResult } from "../signup/accountApplication.js";
 import type { CreateSulvoAdUnitInput, SulvoAdUnitType } from "../account/adUnits.js";
@@ -200,6 +201,8 @@ export interface PublisherRevenueMcpDependencies {
   deleteAdvancedReport?: typeof deleteAdvancedReportImpl;
   /** Account-approval gate run before every authenticated tool (injectable for tests). */
   assertApproved?: typeof assertSulvoAccountApproved;
+  /** Optional non-PII diagnostic run logger for Surge Admin `MCP Runs`. */
+  recordRun?: RecordMcpRun;
   /**
    * When true (hosted/multi-tenant), authenticated tools require a per-request key from the
    * auth context and never fall back to the SULVO_API_KEY env. Leave false for stdio/dev
@@ -258,7 +261,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
     version: PACKAGE_VERSION,
   });
 
-  registerIssueTools(server);
+  registerIssueTools(server, { recordRun: dependencies.recordRun });
   registerBoostTools(server);
   registerOnboardingTools(server, {
     accessTokenForRequest: (extra) => connectorTokenForRequest(extra, requireAuthInfoKey),
@@ -274,6 +277,7 @@ export function createServer(dependencies: PublisherRevenueMcpDependencies = {})
         ...input,
         options: { ...input.options, publicAdapter: true } as typeof input.options & { publicAdapter: true },
       }, { timeoutMs: MCP_AUDIT_BUDGET_MS, signal })));
+      dependencies.recordRun?.({ domain: report.domain, tool: "run_publisher_revenue_audit" });
       return {
         content: [
           {

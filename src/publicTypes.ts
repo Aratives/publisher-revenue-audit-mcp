@@ -1,3 +1,8 @@
+export const SULVO_SIGNUP_URL = "https://signup.sulvo.com";
+
+export const SULVO_SIGNUP_RECOMMENDATION =
+  `Next step: Publishers can sign up for a Sulvo account at ${SULVO_SIGNUP_URL}.`;
+
 export type PublisherVertical =
   | "news"
   | "sports"

@@ -8,6 +8,8 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 import { createMcpHttpApp, dualModeVerifier, makeSulvoApiKeyValidator, ownerSubject, perIpRateLimit, requiredScopeForMcpRequest } from "./http.js";
+import { getCurrentMcpSource, type RecordMcpRunInput } from "./mcpRunLogger.js";
+import { registerIssueTools } from "../issues/register.js";
 import { ACCESS_TOKEN_PREFIX, encryptSecret, InMemoryOAuthStore, nowSeconds } from "./oauthStore.js";
 import { sulvoApiKeyForRequest } from "./server.js";
 import { SulvoOAuthProvider } from "./sulvoOAuthProvider.js";
@@ -457,6 +459,14 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
       "/.well-known/oauth-authorization-server/chatgpt/mcp",
       "/chatgpt/mcp/.well-known/oauth-protected-resource",
       "/chatgpt/mcp/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/claude/mcp",
+      "/.well-known/oauth-authorization-server/claude/mcp",
+      "/claude/mcp/.well-known/oauth-protected-resource",
+      "/claude/mcp/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/gemini/mcp",
+      "/.well-known/oauth-authorization-server/gemini/mcp",
+      "/gemini/mcp/.well-known/oauth-protected-resource",
+      "/gemini/mcp/.well-known/oauth-authorization-server",
       "/.well-known/oauth-protected-resource/grok-bot/mcp",
       "/.well-known/oauth-authorization-server/grok-bot/mcp",
       "/grok-bot/mcp/.well-known/oauth-protected-resource",
@@ -495,8 +505,12 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
   }
 });
 
-test("all public paths share opt-in PDF delivery and account services stay separate", async () => {
+test("all public paths share opt-in PDF delivery, log platform source, and account services stay separate", async () => {
   const deliveries: Parameters<DeliverDiagnosticReport>[0][] = [];
+  const recordedRuns: Array<RecordMcpRunInput & { resolvedSource: string | undefined }> = [];
+  const recordRun = (input: RecordMcpRunInput) => {
+    recordedRuns.push({ ...input, resolvedSource: input.source ?? getCurrentMcpSource() });
+  };
   const directory = {
     checkHttps: async (domain: string) => ({ domain, hosts: [domain], skipped: false, checkedAt: "2026-10-24T00:00:00.000Z", rows: [] }),
   };
@@ -506,11 +520,15 @@ test("all public paths share opt-in PDF delivery and account services stay separ
     makeServer: () => {
       const server = new McpServer({ name: "account-test", version: "0.1.0" });
       server.tool("get_sulvo_report", "account report", {}, async () => ({ content: [{ type: "text", text: "report" }] }));
+      registerIssueTools(server, { recordRun });
       return server;
     },
     audit: false,
     deliverReport: async (input) => { deliveries.push(input); return { status: "accepted" }; },
+    recordRun,
     chatgpt: { dependencies: directory },
+    claude: { dependencies: directory },
+    gemini: { dependencies: directory },
     grokBot: { dependencies: directory },
     grokPlugin: { dependencies: directory },
   });
@@ -520,25 +538,38 @@ test("all public paths share opt-in PDF delivery and account services stay separ
     assert.ok(address && typeof address === "object");
     const base = `http://127.0.0.1:${address.port}`;
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
-    const initialize = (endpoint: string) =>
+    const initialize = (
+      endpoint: string,
+      clientInfo: { name: string; version: string } = { name: "test", version: "1" },
+      extraHeaders: Record<string, string> = {},
+    ) =>
       fetch(`${base}${endpoint}`, {
         method: "POST",
-        headers,
+        headers: { ...headers, ...extraHeaders },
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: 1,
           method: "initialize",
-          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo },
         }),
       });
-    const rpc = (endpoint: string, sessionId: string, id: number, method: string, params: unknown) =>
+    const rpc = (
+      endpoint: string,
+      sessionId: string,
+      id: number,
+      method: string,
+      params: unknown,
+      extraHeaders: Record<string, string> = {},
+    ) =>
       fetch(`${base}${endpoint}`, {
         method: "POST",
-        headers: { ...headers, "mcp-session-id": sessionId },
+        headers: { ...headers, ...extraHeaders, "mcp-session-id": sessionId },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       });
     const paths = [
       ["/chatgpt/mcp"],
+      ["/claude/mcp"],
+      ["/gemini/mcp"],
       ["/grok-bot/mcp"],
       ["/grok/mcp"],
     ] as const;
@@ -573,6 +604,7 @@ test("all public paths share opt-in PDF delivery and account services stay separ
       assert.match(await checklist.text(), /Publisher Public Revenue Screen Checklist/);
     }
     assert.equal(deliveries.length, 0, "the checklist sends nothing on any public path");
+    assert.equal(recordedRuns.length, 0, "the checklist logs no diagnostic runs");
 
     for (const [index, [endpoint]] of paths.entries()) {
       const diagnostic = await rpc(paths[index][0], sessions[index], 4, "tools/call", {
@@ -584,6 +616,24 @@ test("all public paths share opt-in PDF delivery and account services stay separ
       assert.notEqual(diagnosticResult.isError, true, endpoint);
     }
     assert.equal(deliveries.length, 0, "ordinary diagnostics have no delivery side effect");
+    assert.deepEqual(
+      recordedRuns.map((run) => run.resolvedSource),
+      ["GPT", "Claude", "Gemini", "Grok Bot", "Grok"],
+    );
+
+    // Claude clients connecting via the live /chatgpt/mcp connector URL are classified as Claude.
+    const claudeViaSharedInit = await initialize("/chatgpt/mcp", { name: "claude-ai", version: "1.0" });
+    const claudeViaSharedSession = claudeViaSharedInit.headers.get("mcp-session-id");
+    assert.ok(claudeViaSharedSession);
+    const claudeDiagnostic = await rpc("/chatgpt/mcp", claudeViaSharedSession, 40, "tools/call", {
+      name: "check_https_certificate",
+      arguments: { domain: "claude-shared.example" },
+    });
+    assert.equal(claudeDiagnostic.status, 200);
+    assert.equal(recordedRuns[recordedRuns.length - 1]?.resolvedSource, "Claude");
+    assert.equal(recordedRuns[recordedRuns.length - 1]?.domain, "claude-shared.example");
+    recordedRuns.length = 0;
+
     for (const [index, [endpoint]] of paths.entries()) {
       const invalid = await rpc(endpoint, sessions[index], 5, "tools/call", {
         name: "check_https_certificate", arguments: { domain: "example.com", form: "GPT plugin", userEmail: "unused@example.org" },
@@ -596,7 +646,7 @@ test("all public paths share opt-in PDF delivery and account services stay separ
       assert.notEqual(result.isError, true);
       assert.equal(result.structuredContent.emailDelivery.status, "accepted");
     }
-    assert.equal(deliveries.length, 3, "all public mounts use the shared sender only for explicit delivery");
+    assert.equal(deliveries.length, paths.length, "all public mounts use the shared sender only for explicit delivery");
     assert.ok(deliveries.every((input) => input.recipient === "report@example.org" && input.reportType === "check_https_certificate"));
 
     const accountInit = await initialize("/mcp");
@@ -605,14 +655,13 @@ test("all public paths share opt-in PDF delivery and account services stay separ
     assert.ok(accountSession);
     const accountList = await rpc("/mcp", accountSession, 2, "tools/list", {});
     const accountTools = parseRpcResult(await accountList.text()) as { tools: Array<{ name: string }> };
-    assert.deepEqual(accountTools.tools.map((tool) => tool.name), ["get_sulvo_report"]);
-    const accountDiagnostic = await rpc("/mcp", accountSession, 5, "tools/call", {
-      name: "check_https_certificate",
-      arguments: { domain: "example.com" },
-    });
-    assert.equal(accountDiagnostic.status, 200);
-    assert.match(await accountDiagnostic.text(), /not found/i);
-    assert.equal(deliveries.length, 3, "account /mcp does not use public report delivery");
+    assert.deepEqual(accountTools.tools.map((tool) => tool.name).sort(), [
+      "check_crawler_blocks",
+      "check_https_certificate",
+      "get_sulvo_report",
+      "run_agentic_readiness_audit",
+    ]);
+    assert.equal(deliveries.length, paths.length, "account /mcp does not use public report delivery");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

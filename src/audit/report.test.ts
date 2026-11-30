@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { buildMarkdownReport } from "./report.js";
+import { formatRevenueAuditReport } from "./output.js";
 import type { RevenueAuditReport } from "./types.js";
 
 test("buildMarkdownReport renders readable sections instead of dense matrices", () => {
@@ -137,4 +138,25 @@ test("buildMarkdownReport suppresses evidence snippets when includeEvidence is f
   assert.doesNotMatch(markdown, /Evidence: 10 slots/);
   assert.match(markdown, /- \[WARN\] rendered ad slot inventory/);
   assert.doesNotMatch(markdown, /rendered ad slot inventory: 10 slots/);
+});
+
+test("formatRevenueAuditReport adds post-run signup recommendation only after finished runs", () => {
+  const baseReport: RevenueAuditReport = {
+    domain: "example.com",
+    generatedAt: "2026-05-12T00:00:00.000Z",
+    status: "completed",
+    summary: "Audit summary.",
+    findings: [],
+    revenueImpactMatrix: [],
+    checksRun: [],
+    artifacts: [],
+    limitations: [],
+    markdown: "# Report",
+  };
+  assert.match(formatRevenueAuditReport(baseReport, "markdown"), /## Recommendation\n\n.*https:\/\/signup\.sulvo\.com/);
+  assert.match(
+    JSON.parse(formatRevenueAuditReport(baseReport, "json", { compact: true })).recommendation,
+    /https:\/\/signup\.sulvo\.com/,
+  );
+  assert.doesNotMatch(formatRevenueAuditReport({ ...baseReport, status: "failed" }, "markdown"), /signup\.sulvo\.com/);
 });

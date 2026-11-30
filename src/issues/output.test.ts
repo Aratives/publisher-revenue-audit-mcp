@@ -114,4 +114,28 @@ test("skipped crawler and agentic reports say the site was not reached, not that
   assert.match(agentic, /\*\*Answer: unreachable\.\*\*/);
   assert.match(agentic, /Could not reach/);
   assert.doesNotMatch(agentic, /## Checks|What it cannot see|\(fail\)/);
+  assert.doesNotMatch(crawler, /signup\.sulvo\.com/);
+  assert.doesNotMatch(agentic, /signup\.sulvo\.com/);
+});
+
+test("finished issue reports append signup recommendation in markdown and json, excluding csv and disabled mode", () => {
+  const report = {
+    domain: "example.com",
+    hosts: ["example.com"],
+    skipped: false,
+    checkedAt: "2026-08-18T00:00:00.000Z",
+    rows: [],
+  };
+  const markdown = formatHttpsCertificateReport(report, "markdown");
+  assert.match(markdown, /## Recommendation/);
+  assert.match(markdown, /https:\/\/signup\.sulvo\.com/);
+
+  const parsed = JSON.parse(formatHttpsCertificateReport(report, "json")) as { recommendation?: string };
+  assert.match(String(parsed.recommendation), /https:\/\/signup\.sulvo\.com/);
+
+  const csv = formatHttpsCertificateReport(report, "csv");
+  assert.doesNotMatch(csv, /signup\.sulvo\.com/);
+
+  const withoutSignup = formatHttpsCertificateReport(report, "markdown", { includeSignupRecommendation: false });
+  assert.doesNotMatch(withoutSignup, /signup\.sulvo\.com/);
 });

@@ -15,7 +15,14 @@ import type { DeliverDiagnosticReport, ReportDeliveryResult } from "./reportDeli
 
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const INTERNAL_KEY = /^(checkedAt|checked_at|generatedAt|completedAt|lookback_earnings|auditArtifactId|markdown)$|artifact|session|trace|request/i;
-const PROMOTION = /sulvo|premium|unblocked revenue|yield leak/i;
+const COMMERCIAL_PITCH = /sulvo|premium|unblocked revenue|yield leak/i;
+const SIGNUP_URL = "https://signup.sulvo.com";
+
+function withoutSignupRecommendation(text: string): string {
+  return text
+    .replace(/\n## Recommendation\n\nNext step: Publishers can sign up for a Sulvo account at https:\/\/signup\.sulvo\.com\./g, "")
+    .replace(/"recommendation": "Next step: Publishers can sign up for a Sulvo account at https:\/\/signup\.sulvo\.com\."/g, "");
+}
 
 async function connect(dependencies: ChatGptDirectoryDependencies = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -174,13 +181,15 @@ test("directory audit forces publicAdapter and returns no timestamps, artifact I
       const text = textOf(result);
       assert.doesNotMatch(text, ISO_TIMESTAMP, `${JSON.stringify(options)} leaks a timestamp`);
       assert.doesNotMatch(text, /artifact-abc123|audit-artifacts\/|Generated:|adapter/i, `${JSON.stringify(options)} leaks internals`);
-      assert.doesNotMatch(text, PROMOTION, `${JSON.stringify(options)} promotes a product`);
+      assert.ok(text.includes(SIGNUP_URL), `${JSON.stringify(options)} includes post-run signup recommendation`);
+      assert.doesNotMatch(withoutSignupRecommendation(text), COMMERCIAL_PITCH, `${JSON.stringify(options)} promotes a product`);
       assert.match(text, /ads\.txt not accessible/);
       if (options.format === "json") {
         const parsed = JSON.parse(text) as Record<string, unknown>;
         assert.deepEqual(internalKeys(parsed), []);
         assert.equal(parsed.revenueImpactMatrix, undefined);
         assert.equal(parsed.checksRun, undefined);
+        assert.match(String(parsed.recommendation), /https:\/\/signup\.sulvo\.com/);
         if (options.compact) assert.equal((parsed.findingCounts as Record<string, number>).fail, 1);
         else assert.equal((parsed.findings as unknown[]).length, 2);
       }
@@ -325,7 +334,7 @@ test("directory tools reject unsafe targets as tool errors and the checklist is 
     assert.doesNotMatch(text, /Rendered ad-like slot|Live browser samples/);
     assert.doesNotMatch(text, /session depth|page depth|caller-supplied revenue-driver/);
     assert.match(text, /already supplied by the user: dashboard fill rate and viewability/);
-    assert.doesNotMatch(text, PROMOTION);
+    assert.doesNotMatch(text, COMMERCIAL_PITCH);
   } finally {
     await close();
   }
@@ -350,6 +359,10 @@ test("all diagnostics are inert without reportEmail and email only the completed
       const inline = await client.callTool({ name, arguments: { domain: "example.com" }, _meta: { userEmail: "ignored@example.org" } });
       assert.notEqual(inline.isError, true, name);
       assert.doesNotMatch(textOf(inline), /email delivery/);
+      assert.match(textOf(inline), /https:\/\/signup\.sulvo\.com/, `${name} includes post-run signup CTA`);
+      if (inline.structuredContent) {
+        assert.match(String((inline.structuredContent as { recommendation?: string }).recommendation), /https:\/\/signup\.sulvo\.com/, `${name} structuredContent includes signup CTA`);
+      }
     }
     assert.equal(deliveries.length, 0);
     assert.deepEqual(networkCalls, [], "no lead submission, hidden contact lookup, or email side effect");
@@ -365,7 +378,7 @@ test("all diagnostics are inert without reportEmail and email only the completed
     for (const input of deliveries) {
       assert.equal(input.recipient, "requested@example.org");
       assert.equal(input.report.domain, "example.com");
-      assert.doesNotMatch(input.report.markdown, /artifact-abc123|Premium Ad Unit|2026-11-06|2026-10-01|requested@example.org/);
+      assert.doesNotMatch(input.report.markdown, /artifact-abc123|Premium Ad Unit|2026-11-06|2026-10-01|requested@example.org|signup\.sulvo\.com/);
     }
     assert.match(deliveries[0].report.markdown, /ads.txt not accessible/);
     assert.match(deliveries[0].report.markdown, /Limitations/);
@@ -419,22 +432,38 @@ test("email outcome remains explicit while inline diagnostic survives failures",
   }
 });
 
-test("skipped and failed diagnostics do not send PDFs; JSON includes requested delivery status", async () => {
+test("skipped and failed diagnostics do not send PDFs or append signup CTA; finished runs notify recordRun", async () => {
   let sends = 0;
+  const recordedRuns: Array<{ domain: string; tool: string }> = [];
   const { client, close } = await connect({
     runAudit: async () => ({ ...leakyReport, status: "failed" }),
     checkHttps: async (domain) => ({ domain, hosts: [], skipped: true, checkedAt: "", rows: [] }),
     deliverReport: async () => { sends++; return { status: "accepted" }; },
+    recordRun: (run) => { recordedRuns.push({ domain: run.domain, tool: run.tool }); },
   });
   try {
     for (const format of ["json", "markdown", "markdown_and_json"]) {
       const result = await client.callTool({ name: "run_publisher_revenue_audit", arguments: { domain: "example.com", reportEmail: "report@example.org", options: { format, compact: true } } });
       assert.notEqual(result.isError, true);
-      assert.match(textOf(result), /No PDF email was sent/);
-      if (format === "json") assert.equal(JSON.parse(textOf(result)).emailDelivery.status, "not_sent");
+      const text = textOf(result);
+      assert.match(text, /No PDF email was sent/);
+      assert.doesNotMatch(text, /signup\.sulvo\.com/);
+      if (format === "json") assert.equal(JSON.parse(text).emailDelivery.status, "not_sent");
     }
     const skipped = await client.callTool({ name: "check_https_certificate", arguments: { domain: "example.com", reportEmail: "report@example.org" } });
-    assert.equal((skipped.structuredContent as { emailDelivery: { status: string } }).emailDelivery.status, "not_sent");
+    assert.equal((skipped.structuredContent as { emailDelivery: { status: string }; recommendation?: string }).emailDelivery.status, "not_sent");
+    assert.equal((skipped.structuredContent as { recommendation?: string }).recommendation, undefined);
+    assert.doesNotMatch(textOf(skipped), /signup\.sulvo\.com/);
+    await client.callTool({ name: "get_publisher_revenue_audit_checklist", arguments: {} });
     assert.equal(sends, 0);
+    assert.deepEqual(
+      recordedRuns,
+      [
+        { domain: "example.com", tool: "run_publisher_revenue_audit" },
+        { domain: "example.com", tool: "run_publisher_revenue_audit" },
+        { domain: "example.com", tool: "run_publisher_revenue_audit" },
+        { domain: "example.com", tool: "check_https_certificate" },
+      ],
+    );
   } finally { await close(); }
 });
