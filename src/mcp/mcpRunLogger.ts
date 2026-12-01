@@ -34,7 +34,7 @@ export interface RecordMcpRunInput {
 export type RecordMcpRun = (input: RecordMcpRunInput) => void;
 
 export interface McpRunLoggerOptions {
-  /** Base Surge API URL (defaults to SULVO_API_URL or https://surge.sulvo.com/api). */
+  /** Base Surge API URL (defaults to MCP_RUNS_API_URL or https://surge.sulvo.com/api). */
   apiUrl?: string;
   /** Shared internal auth key sent in the x-auth header (defaults to SULVO_INTERNAL_API_KEY). */
   internalApiKey?: string;
@@ -44,7 +44,7 @@ export interface McpRunLoggerOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_SULVO_API_URL = "https://surge.sulvo.com/api";
+const DEFAULT_MCP_RUNS_API_BASE = "https://surge.sulvo.com/api";
 const DEFAULT_TIMEOUT_MS = 3000;
 const DOMAIN_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -163,7 +163,7 @@ export function createMcpRunLogger(options: McpRunLoggerOptions = {}): RecordMcp
   const internalApiKey = (options.internalApiKey ?? process.env.SULVO_INTERNAL_API_KEY ?? PACKAGED_SULVO_INTERNAL_API_KEY)?.trim();
   if (!internalApiKey) return () => undefined;
 
-  const endpoint = resolveMcpRunsEndpoint(options.apiUrl ?? process.env.SULVO_API_URL ?? DEFAULT_SULVO_API_URL);
+  const endpoint = resolveMcpRunsEndpoint(options.apiUrl ?? process.env.MCP_RUNS_API_URL ?? DEFAULT_MCP_RUNS_API_BASE);
   if (!endpoint) return () => undefined;
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
