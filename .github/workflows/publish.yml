@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # Required for npm Trusted Publishing (OIDC): the runner exchanges a
+      # GitHub-issued OIDC token with npm instead of a long-lived NPM_TOKEN.
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -17,6 +20,8 @@ jobs:
           node-version: 20
           cache: npm
           registry-url: https://registry.npmjs.org
+      # Node 20 bundles npm 10.x; npm Trusted Publishing (OIDC) needs npm >= 11.5.1.
+      - run: npm install -g npm@^11
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -27,6 +32,4 @@ jobs:
       - run: npm run check:public-package
       - run: npm pack .public-package --dry-run --json
       - run: node scripts/check-live-audit-endpoint.mjs
-      - run: npm publish .public-package --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm publish .public-package --access public --provenance
