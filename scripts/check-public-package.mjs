@@ -48,6 +48,8 @@ const requiredFiles = [
   "dist/mcp/boostSetup.js",
   "dist/mcp/onboardingTools.js",
   "dist/mcp/stdio.js",
+  "dist/mcp/mcpRunLogger.js",
+  "dist/mcp/packagedInternalApiKey.js",
   "dist/audit/output.js",
   "dist/issues/httpsCertificate.js",
   "dist/issues/crawlerBlocks.js",

@@ -21,6 +21,7 @@ import { registerBoostTools } from "./boostSetup.js";
 import { registerOnboardingTools } from "./onboardingTools.js";
 import { MCP_AUDIT_BUDGET_MS, runWithinMcpBudget, withAuditProgress } from "./auditProgress.js";
 import { READ_BOUNDED, READ_PUBLIC_WEB, SEND_OUTSIDE, WRITE_ADDITIVE } from "./toolAnnotations.js";
+import type { RecordMcpRun } from "./mcpRunLogger.js";
 import type { PublisherVertical } from "../publicTypes.js";
 import { createStoredConnectorAccessTokenProvider, loadConnectorAccessToken } from "../client/connectorCredentials.js";
 import type { RevenueAuditInput } from "../publicTypes.js";
@@ -107,6 +108,7 @@ const sulvoSignupUserIdSchema = {
 
 export interface PublisherRevenuePublicMcpDependencies {
   runAudit?: typeof executePublisherRevenueAudit;
+  recordRun?: RecordMcpRun;
   applyForAccount?: typeof applyForSulvoAccount;
   startSignup?: typeof startSulvoSignup;
   createSignupAccount?: typeof createSulvoSignupAccount;
@@ -119,6 +121,7 @@ export interface PublisherRevenuePublicMcpDependencies {
 
 export function createPublicServer(dependencies: PublisherRevenuePublicMcpDependencies = {}): McpServer {
   const runAudit = dependencies.runAudit ?? executePublisherRevenueAudit;
+  const recordRun = dependencies.recordRun;
   const applyForAccount = dependencies.applyForAccount ?? applyForSulvoAccount;
   const startSignup = dependencies.startSignup ?? startSulvoSignup;
   const createSignupAccount = dependencies.createSignupAccount ?? createSulvoSignupAccount;
@@ -132,7 +135,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
     version: PACKAGE_VERSION,
   });
 
-  registerIssueTools(server);
+  registerIssueTools(server, { recordRun: dependencies.recordRun });
   registerBoostTools(server);
   registerOnboardingTools(server, {
     requestOptionsForRequest: async () => {
@@ -168,6 +171,7 @@ export function createPublicServer(dependencies: PublisherRevenuePublicMcpDepend
           runAudit(publicAuditInput(input), { mode: "remote", timeoutMs: MCP_AUDIT_BUDGET_MS, signal }),
         ),
       );
+      recordRun?.({ domain: report.domain, tool: "run_publisher_revenue_audit" });
       return {
         content: [
           {

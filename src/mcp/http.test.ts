@@ -475,6 +475,10 @@ test("/chatgpt/mcp serves the five directory tools anonymously and never challen
       "/.well-known/oauth-authorization-server/grok/mcp",
       "/grok/mcp/.well-known/oauth-protected-resource",
       "/grok/mcp/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/antigravity/mcp",
+      "/.well-known/oauth-authorization-server/antigravity/mcp",
+      "/antigravity/mcp/.well-known/oauth-protected-resource",
+      "/antigravity/mcp/.well-known/oauth-authorization-server",
     ]) {
       const response = await fetch(`${base}${path}`);
       assert.equal(response.status, 404, path);
@@ -531,6 +535,7 @@ test("all public paths share opt-in PDF delivery, log platform source, and accou
     gemini: { dependencies: directory },
     grokBot: { dependencies: directory },
     grokPlugin: { dependencies: directory },
+    antigravity: { dependencies: directory },
   });
   const server = app.listen(0);
   try {
@@ -572,6 +577,7 @@ test("all public paths share opt-in PDF delivery, log platform source, and accou
       ["/gemini/mcp"],
       ["/grok-bot/mcp"],
       ["/grok/mcp"],
+      ["/antigravity/mcp"],
     ] as const;
     const sessions: string[] = [];
 
@@ -618,7 +624,7 @@ test("all public paths share opt-in PDF delivery, log platform source, and accou
     assert.equal(deliveries.length, 0, "ordinary diagnostics have no delivery side effect");
     assert.deepEqual(
       recordedRuns.map((run) => run.resolvedSource),
-      ["GPT", "Claude", "Gemini", "Grok Bot", "Grok"],
+      ["GPT", "Claude", "Gemini", "Grok Bot", "Grok", "Antigravity"],
     );
 
     // Claude clients connecting via the live /chatgpt/mcp connector URL are classified as Claude.
