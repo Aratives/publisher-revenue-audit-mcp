@@ -146,6 +146,10 @@
   "author": "Sulvo",
   "license": "MIT",
   "homepage": "https://sulvo.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aratives/publisher-revenue-audit-mcp.git"
+  },
   "engines": {
     "node": ">=20"
   },

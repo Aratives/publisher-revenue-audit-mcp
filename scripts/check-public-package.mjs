@@ -235,6 +235,10 @@ async function assertNoSensitivePublicStrings(packedFiles, packageDir) {
   for (const file of textFiles) {
     const source = await readFile(join(packageDir, file), "utf8");
     for (const pattern of sensitivePatterns) {
+      // package.json metadata is the one place the public repository URL must
+      // appear: npm trusted publishing validates the publish identity against
+      // the repository field, so the repo-URL scrub does not apply to it.
+      if (file === "package.json" && /publisher-revenue-audit-mcp/i.test(String(pattern))) continue;
       if (pattern.test(source)) problems.push(`${file}: ${pattern}`);
     }
   }

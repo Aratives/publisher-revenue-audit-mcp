@@ -63,6 +63,13 @@ function buildPublicPackageJson(packageJson) {
     author: packageJson.author,
     license: packageJson.license,
     homepage: packageJson.homepage,
+    // npm trusted publishing validates the identity token against the
+    // repository declared in the published package.json; it must match the
+    // GitHub repository the workflow runs in (Aratives/publisher-revenue-audit-mcp).
+    repository: packageJson.repository ?? {
+      type: "git",
+      url: "git+https://github.com/Aratives/publisher-revenue-audit-mcp.git",
+    },
     engines: packageJson.engines,
     publishConfig: { access: "public" },
     dependencies,
