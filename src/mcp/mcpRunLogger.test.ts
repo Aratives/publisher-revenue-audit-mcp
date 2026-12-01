@@ -24,8 +24,16 @@ test("normalizeDiagnosticDomain extracts bare public hostnames and rejects inval
 test("detectMcpSource classifies explicit endpoints, shared path clientInfo/User-Agent, and fallbacks", () => {
   assert.equal(detectMcpSource({ path: "/claude/mcp" }), "Claude");
   assert.equal(detectMcpSource({ path: "/gemini/mcp" }), "Gemini");
+  assert.equal(detectMcpSource({ path: "/antigravity/mcp" }), "Antigravity");
   assert.equal(detectMcpSource({ path: "/grok-bot/mcp" }), "Grok Bot");
   assert.equal(detectMcpSource({ path: "/grok/mcp" }), "Grok");
+
+  // The Grok Bot listing also powers Cursor, and Antigravity users may paste the Gemini URL:
+  // a client that names itself wins over the dedicated path's fallback.
+  assert.equal(detectMcpSource({ path: "/grok-bot/mcp", clientInfo: { name: "cursor-vscode" } }), "Cursor");
+  assert.equal(detectMcpSource({ path: "/grok-bot/mcp", userAgent: "Cursor/2026.11" }), "Cursor");
+  assert.equal(detectMcpSource({ path: "/gemini/mcp", clientInfo: { name: "antigravity-cli" } }), "Antigravity");
+  assert.equal(detectMcpSource({ path: "/grok-bot/mcp", clientInfo: { name: "grok-bot/1.0" } }), "Grok Bot");
 
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", clientInfo: { name: "claude-ai" } }), "Claude");
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", userAgent: "Claude-User" }), "Claude");
@@ -33,6 +41,7 @@ test("detectMcpSource classifies explicit endpoints, shared path clientInfo/User
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", userAgent: "Google-AI-Gemini/1.0" }), "Gemini");
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", userAgent: "Grok-Bot/1.0" }), "Grok Bot");
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", clientInfo: { name: "grok" } }), "Grok");
+  assert.equal(detectMcpSource({ path: "/chatgpt/mcp", clientInfo: { name: "cursor-ide" } }), "Cursor");
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", clientInfo: { name: "openai-mcp" } }), "GPT");
   assert.equal(detectMcpSource({ path: "/chatgpt/mcp", clientInfo: { name: "generic-client" } }), "GPT");
 

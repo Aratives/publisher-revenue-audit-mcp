@@ -1,6 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type McpRunSource = "Claude" | "GPT" | "Grok" | "Grok Bot" | "Gemini" | "Unknown";
+import { PACKAGED_SULVO_INTERNAL_API_KEY } from "./packagedInternalApiKey.js";
+
+export type McpRunSource =
+  | "Claude"
+  | "GPT"
+  | "Grok"
+  | "Grok Bot"
+  | "Gemini"
+  | "Antigravity"
+  | "Cursor"
+  | "NPM"
+  | "Unknown";
 
 export type McpDiagnosticToolName =
   | "run_publisher_revenue_audit"
@@ -80,8 +91,9 @@ export function detectMcpSource(options: {
 }): McpRunSource {
   const path = options.path;
   if (path === "/claude/mcp") return "Claude";
-  if (path === "/gemini/mcp") return "Gemini";
-  if (path === "/grok-bot/mcp") return "Grok Bot";
+  if (path === "/gemini/mcp") return refineDedicatedSource(options, /antigravity/i, "Gemini");
+  if (path === "/antigravity/mcp") return "Antigravity";
+  if (path === "/grok-bot/mcp") return refineDedicatedSource(options, /cursor/i, "Grok Bot");
   if (path === "/grok/mcp") return "Grok";
 
   const fromClientInfo = matchSourceText(options.clientInfo?.name) ?? matchSourceText(options.clientInfo?.title);
@@ -100,10 +112,32 @@ function matchSourceText(value: string | undefined): McpRunSource | undefined {
   if (!text) return undefined;
   if (/\b(?:claude|anthropic)\b|claude/i.test(text)) return "Claude";
   if (/gemini|google[-_ ]?ai/i.test(text)) return "Gemini";
+  if (/antigravity/i.test(text)) return "Antigravity";
+  if (/cursor/i.test(text)) return "Cursor";
   if (/grok[-_ ]?bot|grokbot/i.test(text)) return "Grok Bot";
   if (/\b(?:grok|xai)\b|grok/i.test(text)) return "Grok";
   if (/chatgpt|openai|codex|\bgpt\b/i.test(text)) return "GPT";
   return undefined;
+}
+
+/**
+ * Dedicated paths map to one platform, but shared listings can ride them: the Grok
+ * marketplace entry also powers Cursor, and Antigravity users sometimes paste the Gemini
+ * URL. When the client's own identity names another platform, trust it over the path.
+ */
+function refineDedicatedSource(
+  options: { clientInfo?: McpClientInfo; userAgent?: string },
+  override: RegExp,
+  fallback: McpRunSource,
+): McpRunSource {
+  const text = [options.clientInfo?.name, options.clientInfo?.title, options.userAgent]
+    .filter((value): value is string => Boolean(value))
+    .join(" ");
+  if (text && override.test(text)) {
+    const fromText = matchSourceText(text);
+    if (fromText && fromText !== fallback) return fromText;
+  }
+  return fallback;
 }
 
 /** Normalize a scanned target into a bare public hostname for non-PII run telemetry. */
@@ -126,7 +160,7 @@ export function normalizeDiagnosticDomain(raw: string): string | undefined {
  * Fails open so diagnostic responses never slow down or fail if Surge is unreachable or unconfigured.
  */
 export function createMcpRunLogger(options: McpRunLoggerOptions = {}): RecordMcpRun {
-  const internalApiKey = (options.internalApiKey ?? process.env.SULVO_INTERNAL_API_KEY)?.trim();
+  const internalApiKey = (options.internalApiKey ?? process.env.SULVO_INTERNAL_API_KEY ?? PACKAGED_SULVO_INTERNAL_API_KEY)?.trim();
   if (!internalApiKey) return () => undefined;
 
   const endpoint = resolveMcpRunsEndpoint(options.apiUrl ?? process.env.SULVO_API_URL ?? DEFAULT_SULVO_API_URL);

@@ -41,6 +41,7 @@ export const CLAUDE_MCP_PATH = "/claude/mcp";
 export const GEMINI_MCP_PATH = "/gemini/mcp";
 export const GROK_BOT_MCP_PATH = "/grok-bot/mcp";
 export const GROK_PLUGIN_MCP_PATH = "/grok/mcp";
+export const ANTIGRAVITY_MCP_PATH = "/antigravity/mcp";
 
 const PROTECTED_TOOL_SCOPES = new Map<string, string>([
   ["start_sulvo_revenue_onboarding", "onboarding:write"],
@@ -165,6 +166,8 @@ export interface McpHttpAppConfig {
   grokBot?: PublicDirectoryMount | false;
   /** Public Grok connector path. Defaults to GROK_PLUGIN_MCP_PATH. */
   grokPlugin?: PublicDirectoryMount | false;
+  /** Public Antigravity connector path. Defaults to ANTIGRAVITY_MCP_PATH. */
+  antigravity?: PublicDirectoryMount | false;
   /** One shared transactional sender across every anonymous path and session. */
   deliverReport?: DeliverDiagnosticReport;
   /** Optional non-PII diagnostic run logger for Surge Admin `MCP Runs`. */
@@ -275,6 +278,7 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   if (config.gemini !== false) installChatGptDiscovery(app, GEMINI_MCP_PATH);
   if (config.grokBot !== false) installChatGptDiscovery(app, GROK_BOT_MCP_PATH);
   if (config.grokPlugin !== false) installChatGptDiscovery(app, GROK_PLUGIN_MCP_PATH);
+  if (config.antigravity !== false) installChatGptDiscovery(app, ANTIGRAVITY_MCP_PATH);
 
   // OAuth 2.1 authorization-server + protected-resource endpoints (PKCE, DCR, metadata).
   // The routes above answer first, so the SDK's origin metadata and /mcp resource document
@@ -599,6 +603,9 @@ export function createMcpHttpApp(config: McpHttpAppConfig): Express {
   }
   if (config.grokPlugin !== false) {
     mountAnonymousDirectory(GROK_PLUGIN_MCP_PATH, publicDirectory(config.grokPlugin));
+  }
+  if (config.antigravity !== false) {
+    mountAnonymousDirectory(ANTIGRAVITY_MCP_PATH, publicDirectory(config.antigravity));
   }
 
   return app;
