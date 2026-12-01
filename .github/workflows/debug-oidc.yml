@@ -1,0 +1,22 @@
+name: Debug OIDC claims
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  claims:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print decoded OIDC claims
+        run: |
+          TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
+          URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}"
+          if [ -z "$TOKEN" ] || [ -z "$URL" ]; then
+            echo "OIDC request env not present"; exit 1
+          fi
+          JWT=$(curl -sS -H "Authorization: Bearer $TOKEN" "$URL" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.parse(d).value))")
+          PAYLOAD=$(echo "$JWT" | cut -d. -f2 | tr '_-' '/+' | awk '{l=length($0);p=$0;while(l%4){p=p"=";l++}}1' | base64 -d)
+          echo "$PAYLOAD" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);for(const k of ['iss','aud','sub','repository','repository_owner','job_workflow_ref','workflow','enterprise','issuer_scope'])console.log(k+': '+(j[k]??'<absent>'))})"
