@@ -32,13 +32,19 @@ jobs:
       - run: npm run check:public-package
       - run: npm pack .public-package --dry-run --json
       - run: node scripts/check-live-audit-endpoint.mjs
-      # npm Trusted Publishing (OIDC) is blocked on GitHub Enterprise Cloud hosts
-      # with include_enterprise_slug enabled: the OIDC iss claim becomes
-      # https://token.actions.githubusercontent.com/<enterprise-slug>, which npm
-      # does not trust yet (npm/cli#9203, community discussion #191896). Until
-      # npm accepts enterprise-scoped issuers, publish with NPM_TOKEN. When
-      # npm fixes this, drop NODE_AUTH_TOKEN and re-add --provenance.
-      - run: npm publish .public-package --access public
+      # This workflow runs on both hosts. On github.com the OIDC issuer is
+      # the standard token.actions.githubusercontent.com, which npm trusts, so
+      # we publish via Trusted Publishing with provenance. On this GHE host
+      # (include_enterprise_slug enabled) the iss claim becomes
+      # https://token.actions.arative.ghe.com/<enterprise-slug>, which npm
+      # does not trust yet (npm/cli#9203, community discussion #191896), so we
+      # publish with NPM_TOKEN.
+      - name: Publish (github.com — Trusted Publishing via OIDC)
+        if: startsWith(github.server_url, 'https://github.com')
+        run: npm publish .public-package --access public --provenance
+      - name: Publish (GHE — NPM_TOKEN until npm accepts enterprise OIDC issuers)
+        if: ${{ !startsWith(github.server_url, 'https://github.com') }}
+        run: npm publish .public-package --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # empty => npm skips OIDC auto-detection and uses the token above

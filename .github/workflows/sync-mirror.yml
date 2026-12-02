@@ -1,0 +1,33 @@
+name: Sync github.com mirror
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    # Trusted Publishing (npm OIDC) only validates from github.com, where the
+    # OIDC issuer is the standard token.actions.githubusercontent.com. This
+    # GHE host has include_enterprise_slug enabled, so its issuer is
+    # https://token.actions.arative.ghe.com/<slug> (npm/cli#9203) and npm
+    # rejects it. The github.com mirror publishes via OIDC; this job keeps
+    # the mirror's main and tags identical to GHE main.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Push main and tags to the github.com mirror
+        run: |
+          git config user.name "mirror-sync bot"
+          git config user.email "actions@arative.ghe.com"
+          git remote add mirror "https://x-access-token:${GH_MIRROR_TOKEN}@github.com/Aratives/publisher-revenue-audit-mcp.git"
+          git push mirror --force origin/main:main
+          git push mirror --force "refs/tags/v*:refs/tags/v*"
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
