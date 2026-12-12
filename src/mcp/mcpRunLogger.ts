@@ -11,6 +11,7 @@ export type McpRunSource =
   | "Antigravity"
   | "Cursor"
   | "NPM"
+  | "Website"
   | "Unknown";
 
 export type McpDiagnosticToolName =
@@ -110,6 +111,10 @@ function matchSourceText(value: string | undefined): McpRunSource | undefined {
   if (!value) return undefined;
   const text = value.trim();
   if (!text) return undefined;
+  // First-party traffic: sulvo.com's own revenue diagnostics page calls the shared
+  // /mcp root with this clientInfo. Without a match it would land in "Unknown"
+  // and erase the platform attribution signal in Surge Admin's MCP Runs.
+  if (/sulvo[-_ ]?website|revenue[-_ ]?diagnostic|sulvo[-_ ]?diagnostic/i.test(text)) return "Website";
   if (/\b(?:claude|anthropic)\b|claude/i.test(text)) return "Claude";
   if (/gemini|google[-_ ]?ai/i.test(text)) return "Gemini";
   if (/antigravity/i.test(text)) return "Antigravity";
