@@ -48,6 +48,13 @@ test("detectMcpSource classifies explicit endpoints, shared path clientInfo/User
   assert.equal(detectMcpSource({ path: "/mcp", clientInfo: { name: "anthropic-claude" } }), "Claude");
   assert.equal(detectMcpSource({ path: "/mcp", userAgent: "gemini-code-assist" }), "Gemini");
   assert.equal(detectMcpSource({ path: "/mcp", clientInfo: { name: "generic-client" } }), "Unknown");
+
+  // First-party traffic from sulvo.com's revenue diagnostics page must not land in
+  // "Unknown": it rides the shared /mcp root with its own clientInfo.
+  assert.equal(detectMcpSource({ path: "/mcp", clientInfo: { name: "sulvo-website", version: "2.0.0" } }), "Website");
+  assert.equal(detectMcpSource({ path: "/mcp", userAgent: "Sulvo-Diagnostic-Server/1.0" }), "Website");
+  assert.equal(detectMcpSource({ path: "/mcp", clientInfo: { title: "Revenue Diagnostic" } }), "Website");
+  assert.equal(detectMcpSource({ path: "/gemini/mcp", clientInfo: { name: "sulvo-website" } }), "Gemini");
 });
 
 test("extractInitializeClientInfo reads single and batched JSON-RPC initialize requests", () => {
